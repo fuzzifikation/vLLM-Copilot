@@ -10,6 +10,10 @@ temp/
 *.db
 .vllm/
 
+# Host-specific task briefs dropped into the workspace from a browser. They name
+# internal machines and are not product documentation, so they do not belong in docs/.
+notes/
+
 # Local connection settings and credentials must never be committed.
 .env
 .env.*

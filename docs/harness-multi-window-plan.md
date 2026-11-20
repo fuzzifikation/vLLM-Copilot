@@ -2,6 +2,12 @@
 
 Status: **plan, not implemented.** Decided 2026-11-16. This is the third shape of the design and the previous two are recorded under *Rejected* so nobody redoes the reasoning.
 
+**State of play, 2026-11-20.** No code has been written against this plan; `src/vscode/harness/` is still the single-shared-harness code with the five defects listed under *Verified*. Next action is step 1 of *Order of work* — kill rights — which nothing blocks. Two gates still open: prove the tool address can come from the process environment before step 4, and enumerate which settings rows a secondary may disable before step 5.
+
+The benchmark that measured the two harnesses on one local model — the numbers behind the cost decision — is `bench/`, a SWE-bench-style suite with its own [README](../bench/README.md) and [PLAN](../bench/PLAN.md). Benching finished on 2026-11-16. All run data, task clones and agent worktrees live **outside** this repository in `G:\harness-bench-data`, by that suite's design; `bench/` holds only the tooling and the task provenance. Anything committed under `bench/` that looks like a run result is a mistake.
+
+Host-specific working briefs — setup tasks naming internal machines — belong in `notes/`, which is ignored, and never in `docs/`, which is published with the extension.
+
 ## The finding
 
 A harness dials exactly one editor window. The editor tools ride one MCP connection whose URL and bearer header are fixed when the harness starts (`dsh/shared/overlay.mjs` 92-120 splices one `vllmc-editor-mcp` child into every tool-bearing preset), and the call itself carries nothing identifying the session or its folder — the server accepts any request with the harness-wide token (`src/vscode/harness/control-server.ts` 84-95). Two VS Code windows therefore cannot share one harness's tools; whichever window prepared last owns everybody's editor.

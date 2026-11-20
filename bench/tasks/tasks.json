@@ -1,0 +1,191 @@
+{
+  "_template": {
+    "id": "repo-short-slug",
+    "repo_name": "local-clone-dir-name",
+    "repo_url": "https://github.com/owner/repo",
+    "base_commit": "commit immediately BEFORE the fix",
+    "fix_commit": "the fix commit (provenance only)",
+    "issue": "https://github.com/owner/repo/issues/123",
+    "prompt": "User-style task text derived only from the issue. No file names from the fix, no mention of tests.",
+    "fail_to_pass": ["tests.test_module.TestClass.test_method"],
+    "pass_to_pass": ["... at least 10, verified green at base AND fix ..."],
+    "pip_install": "extra args appended to `pip install -e <worktree>` inside a fresh run .venv; empty list = stdlib-only, no venv created",
+    "setup_hook": null,
+    "active": true
+  },
+  "_provenance": "Prompts, test lists and SHAs: tasks/curation-report.json (curator agent, 2026-11-15; 165 per-id checks on this box, 0 mismatches). Suggested difficulty order: setext < rrcache < toc < autolink < endtag < backtick.",
+  "tasks": [
+    {
+      "id": "markdown-setext-mixed-chars",
+      "repo_name": "markdown",
+      "repo_url": "https://github.com/Python-Markdown/markdown",
+      "base_commit": "e7a0efb3a7c36d6b8005403122705662bc17c904",
+      "fix_commit": "ddead47873e7918829e1d8b0eaee6ab725793cc9",
+      "issue": "https://github.com/Python-Markdown/markdown/issues/1604",
+      "prompt": "Python-Markdown wrongly recognizes underline lines that mix '=' and '-' characters as Setext-style headings. Given 'Some text' followed by '=-=-=-=-=' it renders an <h1>, and 'Some text' followed by '-=-=-=-=-' renders an <h2>. Neither should be a heading: a Setext underline must consist of a single repeated character - all '=' for H1 or all '-' for H2 - so mixed runs like '=-', '-=' or '=-=-' should just stay an ordinary paragraph (with the run as part of the text). Fix the Setext heading detection so mixed-character underlines are not turned into headings, while normal all-'=' and all-'-' underlines keep working.",
+      "fail_to_pass": [
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_mixed_chars_not_h1",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_mixed_chars_not_h2",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_mixed_multiple_chars"
+      ],
+      "pass_to_pass": [
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1_followed_by_p",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1_mismatched_length",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h2",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h2_followed_by_p",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h2_mismatched_length",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_h1_open",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_h2_closed",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_followed_by_p",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_escaped_hash",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_gt6_open",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_h1_leading_space"
+      ],
+      "pip_install": [],
+      "active": true
+    },
+    {
+      "id": "cachetools-rrcache-empty-popitem",
+      "repo_name": "cachetools",
+      "repo_url": "https://github.com/tkem/cachetools",
+      "base_commit": "eadb91cc9d54a57d6738386bc5c575ff3c7d22ec",
+      "fix_commit": "bcf9e8176ebe16da58751fce971c98ffe045ede1",
+      "issue": "https://github.com/tkem/cachetools/issues/423",
+      "prompt": "RRCache.popitem() on an empty cache is supposed to raise KeyError, the way the other cache classes do. Today it calls the 'choice' function first and only works by accident with the default random.choice, which happens to raise IndexError on an empty sequence. With any other valid choice callable - for example min or max - popping an empty RRCache instead leaks that callable's own exception (e.g. ValueError: min() iterable argument is empty). The documented contract for 'choice' only requires it to handle non-empty sequences, so the cache itself must detect emptiness before calling choice. Minimal repro: cache = RRCache(maxsize=2, choice=min); cache.popitem() should raise KeyError - and after cache[1] = 1 followed by popping the single item, popping once more must again raise KeyError while normal pops still return the stored items.",
+      "fail_to_pass": [
+        "tests.test_rr.RRCacheTest.test_rr_popitem_empty_custom_choice"
+      ],
+      "pass_to_pass": [
+        "tests.test_rr.RRCacheTest.test_rr",
+        "tests.test_rr.RRCacheTest.test_rr_getsizeof",
+        "tests.test_rr.RRCacheTest.test_rr_update_existing",
+        "tests.test_rr.RRCacheTest.test_rr_bad_choice",
+        "tests.test_rr.RRCacheTest.test_rr_default_choice",
+        "tests.test_rr.RRCacheTest.test_clear",
+        "tests.test_rr.RRCacheTest.test_clear_empty",
+        "tests.test_rr.RRCacheTest.test_defaults",
+        "tests.test_rr.RRCacheTest.test_delete",
+        "tests.test_rr.RRCacheTest.test_insert",
+        "tests.test_rr.RRCacheTest.test_getsizeof_param",
+        "tests.test_rr.RRCacheTest.test_getsizeof_replace_grow"
+      ],
+      "pip_install": [],
+      "active": true
+    },
+    {
+      "id": "markdown-toc-valueless-id",
+      "repo_name": "markdown",
+      "repo_url": "https://github.com/Python-Markdown/markdown",
+      "base_commit": "a4d442886060b28f5b51458b00c9c48ca27fe82c",
+      "fix_commit": "dc26ab5c5926bcce53bddf715c590511c8a55dce",
+      "issue": "https://github.com/Python-Markdown/markdown/issues/1705",
+      "prompt": "Using both the toc and attr_list extensions, converting a heading that carries a bare, valueless attribute crashes with \"TypeError: expected string or bytes-like object, got 'NoneType'\". The simplest repro is markdown.markdown(\"#d {id}\", extensions=[attr_list.AttrListExtension(), toc.TocExtension()]); any heading whose id attribute has no value fails. With attr_list alone (no toc) the same input renders fine, because the attribute really is valueless - and as an HTML id, a valueless id is no id at all. Expected: a falsy/empty id must be treated exactly like a missing id, so the extension generates a slug id and anchor for the heading instead of crashing; \"#d {id}\" should render like any other heading without an explicit id.",
+      "fail_to_pass": [
+        "tests.test_syntax.extensions.test_toc.TestTOCWithAttrList.testBareIdAttribute",
+        "tests.test_syntax.extensions.test_toc.TestTOCWithAttrList.testBareIdAttributeWithTOCMarker"
+      ],
+      "pass_to_pass": [
+        "tests.test_syntax.extensions.test_toc.TestTOC.testAnchorLink",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testAnchorLinkWithCustomClass",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testPermalink",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testTOCMarker",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testNoTOCMarker",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testTOCReset",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testTOCBaseLevel",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testUniqueIds",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testMaxLevel",
+        "tests.test_syntax.extensions.test_toc.TestTOC.testMinMaxLevel",
+        "tests.test_syntax.extensions.test_toc.testStripTags.testStripComment",
+        "tests.test_syntax.extensions.test_toc.testStripTags.testStripElement"
+      ],
+      "pip_install": [],
+      "active": true
+    },
+    {
+      "id": "markdown-autolink-schemes",
+      "repo_name": "markdown",
+      "repo_url": "https://github.com/Python-Markdown/markdown",
+      "base_commit": "b97b56cb3d65b46eb976ef69c8718fc8de431b69",
+      "fix_commit": "527b81ee8add2782e97db5c27e35ba46c1779b71",
+      "issue": "https://github.com/Python-Markdown/markdown/issues/1244",
+      "prompt": "Automatic links are only recognized for HTTP/FTP URLs. An absolute URI with any other scheme written as an autolink - for example <ssh://example.org> or <git://example.org/repo> - does not become a link; instead the raw '<ssh://example.org>' is passed through as if it were a tag, producing broken, invalid HTML output. Per the CommonMark autolink rules, a <...> containing an absolute URI should become a link whenever the scheme starts with a letter, continues with letters/digits/'.'/'+'/'-', and is followed by '://' - so <ssh://example.org> must render as <p><a href=\"ssh://example.org\">ssh://example.org</a></p>, and this must also work with userinfo (ssh://user@example.org/path), with query strings (their '&' escaped as &amp; in the output), and for several adjacent autolinks. Existing behavior must be preserved for email autolinks (including the obfuscated mailto: encoding), for things that are not URI/tag-like (they stay raw, e.g. <urn:foo>), and for autolink text inside code spans.",
+      "fail_to_pass": [
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_url_schemes",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_url_schemes_with_userinfo",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_url_scheme_with_query",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_adjacent_url_schemes"
+      ],
+      "pass_to_pass": [
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_url_scheme_without_closing_bracket",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_url_scheme_in_code_span",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_invalid_url_schemes",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_email_address",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_mailto_email_address",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_email_address_with_ampersand",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_invalid_email_address_local_part",
+        "tests.test_syntax.inline.test_autolinks.TestAutomaticLinks.test_invalid_email_address_domain",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h2"
+      ],
+      "pip_install": [],
+      "active": true
+    },
+    {
+      "id": "markdown-html-endtag-eof",
+      "repo_name": "markdown",
+      "repo_url": "https://github.com/Python-Markdown/markdown",
+      "base_commit": "7a29324e03725fe279790c2f59d13ebda0eecbe1",
+      "fix_commit": "7c265bc79d8946ac42bb61a39f9052c8e261340f",
+      "issue": "https://github.com/Python-Markdown/markdown/issues/1651",
+      "prompt": "On recent Python (3.13.6+/3.14), an unterminated end tag - '</' followed by a letter with no closing '>' - causes everything after it to be silently dropped from the rendered output. For example markdown('Run `cmd 2</dev/null` here.\\n\\nThis paragraph disappears.') outputs only '<p>Run `cmd 2</p>' and the rest of the document is gone; people writing shell redirects like 2</dev/null or cat </etc/hosts get pages that silently lose their second half. The unterminated end tag and everything after it must instead be preserved as text (with < and > escaped normally) and the rest of the document must render as usual. Cases that currently lose the tail and must be fixed include '</dev' z > q', '</ab c` z' and '</dev/` > q', while well-formed '</a>' or '</ab c>' and '</dev/null` z > q' already work. The root cause is a CPython html.parser change (gh-135462): its close() now consumes an unfinished end tag instead of leaving it in rawdata, so the custom HTML parser wrapper must account for that when the buffer is closed out.",
+      "fail_to_pass": [
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_unterminated_endtag_in_code_span",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_additional_tail_cases",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_unterminated_endtag"
+      ],
+      "pass_to_pass": [
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_adjacent_raw_blocks",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_adjacent_raw_blocks_with_blank_lines",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_amperstand",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_auto_links_dont_break_parser",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_blank_lines_in_raw",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_bogus_comment",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_bogus_comment_endtag",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_charref",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_closed_startendtag",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_closed_startendtag_with_attrs",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_code_span",
+        "tests.test_syntax.blocks.test_html_blocks.TestHTMLBlocks.test_code_span_open_gt"
+      ],
+      "pip_install": [],
+      "active": true
+    },
+    {
+      "id": "markdown-code-backtick-unmatched",
+      "repo_name": "markdown",
+      "repo_url": "https://github.com/Python-Markdown/markdown",
+      "base_commit": "3d70cfccdc0b54c0783edd5e7d168c5d8bfc0b1e",
+      "fix_commit": "59f6dbc53bf4688c66ca832abb66c6a424f0626f",
+      "issue": "https://github.com/Python-Markdown/markdown/issues/1668",
+      "prompt": "Since 3.11, an inline code span whose opening backtick run has no matching closing run of equal length silently swallows text instead of being output literally. Input 'a ``` b ````` c' renders as <p>a <code></code> c</p> - the content '``` b `````' is lost from the document - while the correct (3.10.x) output is the literal <p>a ``` b ````` c</p>. Other inputs showing the same bug: '`a`` b' should stay the literal paragraph '<p>`a`` b</p>' (not '<p><code></code> b</p>'), and '```abc`````' should render the literal text '```abc`````' (not '<p><code>c</code></p>'). Per the Markdown syntax rules a code span is opened and closed by backtick runs of equal length: the parser must pair the opening run only with a closing run of the same length, and when no such closer exists the backticks and all surrounding text must be output literally with no content lost.",
+      "fail_to_pass": [
+        "tests.test_syntax.inline.test_code.TestCode.test_bigger_end"
+      ],
+      "pass_to_pass": [
+        "tests.test_syntax.inline.test_code.TestCode.test_code_comments",
+        "tests.test_syntax.inline.test_code.TestCode.test_code_html",
+        "tests.test_syntax.inline.test_code.TestCode.test_noname_tag",
+        "tests.test_syntax.inline.test_code.TestCode.test_smaller_end",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_h1_open",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_h2_closed",
+        "tests.test_syntax.blocks.test_headers.TestHashHeaders.test_hash_followed_by_p",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h2",
+        "tests.test_syntax.blocks.test_headers.TestSetextHeaders.test_setext_h1_mismatched_length"
+      ],
+      "pip_install": [],
+      "active": true
+    }
+  ]
+}

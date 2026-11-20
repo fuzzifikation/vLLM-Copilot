@@ -1,0 +1,33 @@
+{
+  "model_pin": {
+    "model": "Qwen3.8-Flash-Next (the vLLM-Copilot model entry — same picker entry on both sides)",
+    "mode": "xhigh (defaultMode; thinking on, temp=1.0 top_p=0.95 from the preset — never override per-run)",
+    "output_length": "same rung in both harnesses if the picker exposes one (default ladder 32768)",
+    "personality": "Default / none — personality prompt replacement is a harness-side variable; keep it off for the headline comparison",
+    "mcp_servers": "none on either side",
+    "note": "Both harnesses run through the SAME vLLM-Copilot request pipeline (DSH uses the adapter snapshot, Copilot the BYOK bridge), so server-side params are identical by construction. The only fair-play knobs are: model entry, mode/effort, output length, personality, MCP."
+  },
+  "access": {
+    "rule": "IDENTICAL maximal permissions on both sides — measured condition is 'harness with full access', not 'harness vs sandbox'.",
+    "dsh": "permission mode: full access / auto-approve all (workspace-write blocks git TLS (schannel), named pipes, some subprocess spawns — artificial failure noise on coding tasks).",
+    "copilot": "auto-approve / always-run for terminal commands and edits in the cell window (its full-access equivalent; no sandbox exists there anyway once approved).",
+    "risk_note": "With full access the documented 'agent invents the data-root path' residual risk stands; mitigated by clean window, worktree-only folder, self-contained prompts. Git-store sealing holds regardless of access level."
+  },
+  "harnesses": [
+    {
+      "id": "rehearsal",
+      "name": "M2 grader rehearsal — applies the KNOWN fix commit as a fake agent patch",
+      "how": "setup.py <task> --harness rehearsal, then: git -C <worktree> checkout <fix_commit> -- <source files (NOT tests)>, then finalize.py rehearsal <task>. Must print RESOLVED. Runs under this id are logged and excluded from report.py."
+    },
+    {
+      "id": "copilot",
+      "name": "VS Code Copilot harness (Agent Host) via vLLM-Copilot BYOK",
+      "how": "Open the prepared worktree folder in a clean VS Code window (other extensions off). New chat (Agents window or Chat view — the Copilot harness runs either). Model picker -> vLLM-Copilot tab -> Qwen3.8-Flash-Next, effort = the pinned mode. If a Session Target picker shows, keep the default Copilot harness (not Local) — or grade Local as a separate harness id later. Fully-approve edits, paste the prompt, let it run to its own 'done'."
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness (built into vLLM-Copilot) over the same entry",
+      "how": "Open the same worktree folder in the editor, open the DSH panel, start a NEW session, pick the same model entry + mode, personality Default. Paste the prompt, let it run to its own 'done'. NOTE: dsh here is fed by the extension's snapshot — a standalone `dsh` CLI profile is a different route and only suitable for automation spot-checks, not the headline runs."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+# All benchmark DATA (task clones, hidden tests, agent worktrees, results)
+# lives outside this repo by design: G:\harness-bench-data  (see bench/_bench.py).
+# Nothing under bench/ should be generated at run time.
+
+# ...except Python's own bytecode cache, which appears as soon as anything here is imported.
+__pycache__/
+*.pyc
