@@ -1,0 +1,89 @@
+// Qwen4-35B-A3B (Qwen) — Model configuration
+// Source: https://huggingface.co/Qwen/Qwen4-35B-A3B (uploaded 2026-12-03)
+// Verified 2026-12-10 against the model card, config.json, generation_config.json
+// and the vLLM recipe. 35B total / 3B active MoE, model_type "qwen4_moe",
+// vision encoder, 1,048,576 tokens natively.
+//
+// NOTE: Substring matching means this preset also covers the quantized serving
+// variants (the card's own FP8 build and the NVFP4 KV-cache path). The longer
+// pattern wins over the short one; the user model entry keeps its exact server
+// model id either way.
+//
+// Thinking control — BOTH knobs are chat-template kwargs, not top-level params:
+//   - `reasoning_effort`: "xhigh" | "high" (default) | "low" | "off". The card
+//     shows it INSIDE chat_template_kwargs, so that is where it goes; an unknown
+//     level is a template error, which is why only these strings ship.
+//   - `enable_thinking: false` is documented as equivalent to
+//     reasoning_effort="off", so the `none` rung uses it and sends no effort
+//     string — a mode named `none` must never claim an effort.
+//   - `preserve_thinking` is ON by default (card), so nothing sends it.
+//
+// Sampling — the card gives two recipes; generation_config.json ships the
+// thinking set (temp 1.0, top_p 0.95, top_k 20), which is why it is the
+// baseline and only the deviating values move into `none`:
+//   - Thinking:    temp=1.0, top_p=0.95, top_k=20, min_p=0.0, presence=0.0, rep=1.0
+//   - No-think:    temp=0.7, top_p=0.80, top_k=20, min_p=0.0, presence=1.5, rep=1.0
+//
+// Output budget: the card asks for 262,144 tokens of reasoning or 131,072 of
+// final response, and the ladder's default 131,072 matches the response
+// recommendation while leaving ~917K input on the native 1M window.
+//
+// Serving: vLLM needs `--tool-call-parser qwen4 --reasoning-parser qwen4` and
+// `--trust-remote-code` (recipe; vLLM 0.36+). Video input works too — the
+// capability surface here only tracks image input.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+
+{
+  "presetVersion": 1,
+  "match": ["Qwen4-35B-A3B", "Qwen4"],
+  "meta": {
+    "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+    "verified": "2026-12-10",
+    "notes": "Qwen4-35B-A3B (qwen4_moe, vision, 1M context). chat_template_kwargs reasoning_effort xhigh/high/low with enable_thinking=false as the off switch; card sampling for thinking and no-think. Serves with --tool-call-parser qwen4 --reasoning-parser qwen4."
+  },
+  "config": {
+    "displayName": "Qwen4-35B-A3B",
+    "family": "qwen4_moe",
+    "maxOutputTokens": [131072, 65536, 32768, 16384],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "modelModes": {
+      "xhigh": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      // The card's default level, so this rung sends nothing but the baseline.
+      "high": {},
+      "low": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "low"
+        }
+      },
+      // The card's no-think recipe. chat_template_kwargs merges per top-level
+      // key, so this object replaces the whole kwargs object it overrides.
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "presence_penalty": 1.5
+      }
+    },
+    "defaultMode": "high"
+  }
+}

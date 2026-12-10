@@ -1,0 +1,74 @@
+// MiniCPM5-15B-A2.5B (OpenBMB) — Model configuration
+// Source: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B (uploaded 2026-11-18)
+// Verified 2026-12-10 against the model card, config.json,
+// generation_config.json and the card's vLLM section. 15B total / 2.5B active
+// MoE, model_type "minicpm5_moe", text-only, 524,288 context.
+//
+// Match is deliberately size-specific: MiniCPM5-2B is a DIFFERENT model
+// (model_type "llama", 131,072 context, its own chat template, and the card's
+// serving line has no reasoning parser). Sweeping it under this preset would
+// send a 512K-model recipe to a 131K dense model.
+//
+// Thinking control — one binary chat-template kwarg:
+//   - `enable_thinking: false` disables thinking for lower latency; thinking is
+//     ON by default, and the OpenAI example passes it through extra_body.
+//   - The template retains reasoning from earlier assistant turns, so there is
+//     no preserve_thinking knob to send.
+//   - No effort ladder exists, so the rungs are `high` (template default) and
+//     `none`.
+//
+// Sampling — the card's Quickstart splits by task type and thinking mode. The
+// GENERAL-task pair is what ships (creative writing gets its own colder set):
+//   - Thinking:    temp=1.0, top_p=0.95, min_p=0.0  (add repetition_penalty=1.05
+//     if output loops — deliberately not shipped as a default)
+//   - Non-thinking: temp=0.7, top_p=0.80, top_k=20, min_p=0.0,
+//                   presence_penalty=1.5, repetition_penalty=1.0
+// generation_config.json agrees with the thinking pair (temp 1.0, top_p 0.95).
+//
+// Serving: card's vLLM section uses --enable-auto-tool-choice
+// --tool-call-parser minicpm5 --reasoning-parser qwen3 with a 524,288 default
+// context, and needs the MiniCPM5 support merged in vLLM (nightly at
+// verification). A -DSpark draft checkpoint adds speculative decoding. The card
+// also lists the DeepSeek Harness among its verified harnesses.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+
+{
+  "presetVersion": 1,
+  "match": ["MiniCPM5-15B"],
+  "meta": {
+    "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+    "verified": "2026-12-10",
+    "notes": "MiniCPM5-15B-A2.5B (minicpm5_moe, 512K context). Thinking is on by default; enable_thinking=false is the only control, with the card's non-thinking sampling on that rung. Card general-task sampling temp=1.0, top_p=0.95, min_p=0. Serves with --tool-call-parser minicpm5 --reasoning-parser qwen3. Not MiniCPM5-2B, which is a different architecture."
+  },
+  "config": {
+    "displayName": "MiniCPM5-15B-A2.5B",
+    "family": "minicpm5_moe",
+    "maxOutputTokens": [32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": false
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "min_p": 0.0
+    },
+    "modelModes": {
+      // Thinking on is the model's own default, so this rung adds nothing.
+      "high": {},
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "presence_penalty": 1.5
+      }
+    },
+    "defaultMode": "high"
+  }
+}

@@ -1,0 +1,74 @@
+// Nanbeige4.3 (Nanbeige / Beike) — Model configuration
+// Source: https://huggingface.co/Nanbeige/Nanbeige4.3-3B (uploaded 2026-12-08)
+// Verified 2026-12-10 against the model card, config.json,
+// generation_config.json and the card's vLLM section. Looped Transformer,
+// model_type "nanbeige", text-only, 524,288 context, agentic-first.
+//
+// One preset for the family, and the evidence is the template: the chat_template
+// in tokenizer_config.json is byte-identical between Nanbeige4.3-3B and
+// Nanbeige4.3-33B (SHA-256 F2B1E2A1BE25D277E8C903A2AA4D69CA5FD8A0FCB37D4792088E72426DF5B91C
+// for both, 8,003 characters), while the older Nanbeige4.2-3B differs and stays
+// out of the match. Note the 33B reports model_type "llama" in its config.json;
+// this preset's family declaration is authoritative, so a reconfigured 33B is
+// labelled "nanbeige" rather than the misleading "llama".
+//
+// Thinking control — two chat-template kwargs, no effort ladder:
+//   - `enable_thinking` decides whether the CURRENT response reasons. True by
+//     default; false is the documented fast non-thinking mode.
+//   - `preserve_thinking` decides whether earlier assistant turns keep their
+//     reasoning in history. The card recommends False for chat/QA and True for
+//     agentic work (its own evals run with it true). Deliberately not pinned
+//     here: Copilot users run both kinds of work, so let the template default
+//     stand and set it per model entry if you want one or the other.
+//   - Because there is no depth ladder, the rungs are `high` (default) and
+//     `none`.
+//
+// Sampling — the card's scenario table overrides the checkpoint default
+// (generation_config.json ships temp 0.6, top_k 20, top_p 0.95):
+//   | Agentic / tool-use          | temp 1.0 | top_p 0.95 | 65,536 new tokens |
+//   | Reasoning and chat          | temp 0.6 | top_p 0.95 | 131,072 new tokens |
+// The agentic row is the baseline, because this extension exists to drive tool
+// loops. For plain chat, set temperature 0.6 on the model entry.
+//
+// Serving: card's vLLM section uses --enable-auto-tool-choice
+// --reasoning-parser qwen3 --tool-call-parser qwen3_coder. The template also
+// takes tool_call_format ("xml" recommended by the card for best tool-calling,
+// "json" for compatibility); it is a server/template choice, not a request
+// parameter, so it is not set here.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+
+{
+  "presetVersion": 1,
+  "match": ["Nanbeige4.3"],
+  "meta": {
+    "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+    "verified": "2026-12-10",
+    "notes": "Nanbeige4.3-3B and 4.3-33B share a byte-identical chat template, so one preset covers both (512K context, looped transformer). Thinking is on by default; enable_thinking=false is the fast mode. Card agentic sampling temp=1.0, top_p=0.95 with 65K output; chat is temp 0.6. Serves with --reasoning-parser qwen3 --tool-call-parser qwen3_coder."
+  },
+  "config": {
+    "displayName": "Nanbeige4.3",
+    "family": "nanbeige",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": false
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95
+    },
+    "modelModes": {
+      // Thinking on is the template's own default, so this rung adds nothing.
+      "high": {},
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

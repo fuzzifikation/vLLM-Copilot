@@ -38,6 +38,11 @@ Ready-to-use model configurations shipped with the extension. **Add or Reconfigu
 | `Mistral-Small-4.json` | Mistral Small 4 (Mistral AI) | `high`, `none` | ✅ | ✅ |
 | `Poolside-Laguna-XS-M.json` | Laguna XS.2 / M.1 / XS-2.1 (Poolside — no `preserve_thinking` on these) | `high`, `none` | ❌ | ✅ |
 | `StepFun-Step-3.5-Flash.json` | Step 3.5 Flash (StepFun) | Agent, Chat-Fast | ❌ | ✅ (always on) |
+| `Qwen-Qwen4-35B-A3B.json` | Qwen4-35B-A3B (Qwen) | `xhigh`, `high`, `low`, `none` | ✅ (image + video) | ✅ (effort in `chat_template_kwargs`) |
+| `Amazon-FMR-Ergo.json` | Ergo (Amazon FMR) | `high`, `none` | ❌ (template rejects images) | ✅ (binary switch only) |
+| `ThinkingMachines-Inkling-2-Mini.json` | Inkling-2-Mini (Thinking Machines) | `xhigh`, `high`, `medium`, `low`, `none` | ✅ | ✅ (named effort maps to 0.0-0.99) |
+| `OpenBMB-MiniCPM5-15B-A2.5B.json` | MiniCPM5-15B-A2.5B (OpenBMB; not the 2B, which is another architecture) | `high`, `none` | ❌ | ✅ (binary switch only) |
+| `Nanbeige-Nanbeige4.3.json` | Nanbeige4.3-3B / Nanbeige4.3-33B (identical template, one preset) | `high`, `none` | ❌ | ✅ (binary switch only) |
 
 To apply a preset manually, merge its **`config`** fields into an existing entry in your `vllm-copilot.models` array (no reload needed). Preserve that entry's `id`, `server` and optional `vllmModelId`; a preset never supplies model identity. The surrounding `presetVersion`/`match`/`meta` envelope is preset-format only, not user settings.
 

@@ -1,0 +1,84 @@
+// Inkling-2-Mini (Thinking Machines Lab) — Model configuration
+// Source: https://huggingface.co/thinkingmachines/Inkling-2-Mini (uploaded 2026-11-20)
+// Verified 2026-12-10 against the model card, config.json,
+// generation_config.json, chat_template.jinja and the vLLM recipe. Apache 2.0.
+// 24-layer decoder MoE where the middle 12 layers run three times with shared
+// weights (26.4B total / 3.4B active per token), model_type "inkling2_loop",
+// text + image input, 1M context. Weights ship NVFP4 + MXFP8.
+//
+// NOTE: Substring matching covers this repo only. An "Inkling" model from
+// another generation is not covered, and should not be: the effort ladder below
+// is this template's own map.
+//
+// Thinking control — reasoning_effort as a chat-template kwarg. The template
+// maps names to numbers and writes "Thinking effort level: <n>" into a system
+// message, then rejects anything outside the map:
+//   none 0.0 | minimal 0.1 | low 0.2 | medium 0.7 | high 0.9 | xhigh 0.99 | max 0.99
+// Absent the kwarg the template uses 0.9, i.e. `high`, which is why `high` is
+// the default mode and sends nothing. The template also takes raw numbers in
+// [0.0, 0.99]; the name tokens ship instead, because they are what the harness
+// vocabulary already means and the template converts them itself.
+//
+// Sampling: generation_config.json carries temperature 1.0 and nothing else, and
+// the card gives no further sampling advice — so top_p and friends stay at the
+// server's own defaults rather than being invented here.
+//
+// Output budget: the model advertises 1M context, but the vLLM recipe runs
+// 262,144 on H100 and DGX Spark because of the NVFP4/MXFP8 memory layout. A
+// 65,536 default still leaves ~196K input at that ceiling and ~983K on a full
+// 1M server.
+//
+// Serving: vLLM recipe uses --reasoning-parser inkling; tool calling is opt-in
+// via --tool-call-parser inkling. Needs vLLM 0.35+ (nightly at verification).
+// The repo bundles a DSpark draft model for speculative decoding.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+
+{
+  "presetVersion": 1,
+  "match": ["Inkling-2-Mini", "Inkling-2"],
+  "meta": {
+    "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+    "verified": "2026-12-10",
+    "notes": "Inkling-2-Mini (inkling2_loop, looped MoE, multimodal, 1M context, Apache 2.0). chat_template_kwargs reasoning_effort maps none/minimal/low/medium/high/xhigh to 0.0-0.99; template default 0.9 = high. Only temperature 1.0 is official. Serves with --reasoning-parser inkling and opt-in --tool-call-parser inkling."
+  },
+  "config": {
+    "displayName": "Inkling-2-Mini",
+    "family": "inkling2_loop",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0
+    },
+    "modelModes": {
+      "xhigh": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      // The template's own default (0.9), so this rung sends nothing extra.
+      "high": {},
+      "medium": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "medium"
+        }
+      },
+      "low": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "low"
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "none"
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

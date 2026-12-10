@@ -1,12 +1,18 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-11-10",
+  "updated": "2026-12-10",
   "presets": [
     {
       "match": [
         "Agents-A1"
       ],
       "file": "Agents-A1-config.json"
+    },
+    {
+      "match": [
+        "Ergo"
+      ],
+      "file": "Amazon-FMR-Ergo.json"
     },
     {
       "match": [
@@ -133,6 +139,18 @@
     },
     {
       "match": [
+        "Nanbeige4.3"
+      ],
+      "file": "Nanbeige-Nanbeige4.3.json"
+    },
+    {
+      "match": [
+        "MiniCPM5-15B"
+      ],
+      "file": "OpenBMB-MiniCPM5-15B-A2.5B.json"
+    },
+    {
+      "match": [
         "Ornith-1.5",
         "Ornith-1.0"
       ],
@@ -185,6 +203,13 @@
     },
     {
       "match": [
+        "Qwen4-35B-A3B",
+        "Qwen4"
+      ],
+      "file": "Qwen-Qwen4-35B-A3B.json"
+    },
+    {
+      "match": [
         "Step-3.5-Flash"
       ],
       "file": "StepFun-Step-3.5-Flash.json"
@@ -200,6 +225,13 @@
         "Hy4"
       ],
       "file": "Tencent-Hy4.json"
+    },
+    {
+      "match": [
+        "Inkling-2-Mini",
+        "Inkling-2"
+      ],
+      "file": "ThinkingMachines-Inkling-2-Mini.json"
     },
     {
       "match": [

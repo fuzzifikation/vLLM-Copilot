@@ -1,0 +1,68 @@
+// Ergo (Amazon Frontier Model Research) — Model configuration
+// Source: https://huggingface.co/Amazon-FMR/Ergo (uploaded 2026-12-01)
+// Verified 2026-12-10 against the model card, config.json,
+// generation_config.json, chat_template.jinja and the vLLM recipe.
+// 1.1T total / 55B active MoE (256 experts + 1 shared), model_type "ergo",
+// text-only, 1,048,576 context. MXFP4 by default, with -mxfp8 and -bf16 builds.
+//
+// NOTE: The match word is distinctive enough to also cover the quant builds
+// (Ergo-mxfp8, Ergo-bf16). The user model entry keeps its exact server model id.
+//
+// Thinking control — the template offers ONE binary switch, no depth ladder:
+//   - `enable_thinking: false` closes the reasoning block in the generation
+//     prompt immediately, so the answer arrives without chain-of-thought.
+//     Absent the kwarg, thinking is on. There is no reasoning_effort variable in
+//     the template, so the only rung that can be named honestly is `none`.
+//   - Every assistant turn keeps a reasoning block (empty when there was none),
+//     so history needs no preservation kwarg.
+//
+// Sampling: the card recommends temperature=1.0, top_p=0.99 and 131,072 output
+// tokens; generation_config.json ships the same temperature and top_p plus
+// max_new_tokens 131072, so nothing else gets pinned.
+//
+// Text-only on purpose: the template raises on any non-text content part
+// ("Ergo supports text content only"), so imageInput stays false rather than
+// trusting the pipeline tag.
+//
+// Serving: vLLM recipe uses --max-model-len 1048576,
+// --override-generation-config '{"max_new_tokens":131072}',
+// --enable-auto-tool-choice --tool-call-parser ergo --tool-strict-level function
+// --reasoning-parser ergo. The bf16 build additionally needs
+// --quantization online --quantization-config '{"moe":"mxfp8"}'.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+
+{
+  "presetVersion": 1,
+  "match": ["Ergo"],
+  "meta": {
+    "source": "https://huggingface.co/Amazon-FMR/Ergo",
+    "verified": "2026-12-10",
+    "notes": "Ergo (ergo, 1.1T/55B active, text-only, 1M context). Thinking is binary: enable_thinking=false is the only control, so the rungs are high (template default) and none. Card sampling temp=1.0, top_p=0.99, 131K output. Serves with --tool-call-parser ergo --reasoning-parser ergo."
+  },
+  "config": {
+    "displayName": "Ergo",
+    "family": "ergo",
+    "maxOutputTokens": [131072, 65536, 32768, 16384],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": false
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.99
+    },
+    "modelModes": {
+      // Thinking on is the template's own default, so this rung adds nothing.
+      "high": {},
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}
