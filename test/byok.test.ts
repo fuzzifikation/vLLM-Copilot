@@ -168,23 +168,38 @@ describe('startup update page', () => {
 
   const run = () => maybeShowUpdatePage(context as vscode.ExtensionContext);
 
-  it('opens the packaged Markdown on a fresh install and does not repeat for that version', async () => {
+  it('ships an update page stamped with the release it belongs to', () => {
+    // The stamp is what the marker key is built from, so a page without one
+    // silently regresses to the old per-version nag on every bump.
+    const text = readFileSync(join(import.meta.dirname, '..', 'resources', 'update.md'), 'utf8');
+    expect(/^<!-- updatePage: [0-9]+\.[0-9]+\.[0-9]+/.test(text),
+      'resources/update.md must open with an updatePage stamp').toBe(true);
+  });
+
+  it('opens the packaged Markdown on a fresh install and does not repeat for that page revision', async () => {
     await run();
     await run();
     expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(1);
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
       'markdown.showPreview', expect.anything(), undefined, { locked: true },
     );
-    expect(vscode.workspace.fs.readFile).toHaveBeenCalledTimes(1);
+    // The revision stamp lives in the page, so every start reads the (small,
+    // packaged) file; what stays unique per revision is the preview itself.
+    expect(vscode.workspace.fs.readFile).toHaveBeenCalledTimes(2);
     expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
   });
 
-  it('shows after an upgrade despite the old picker notice and remembers each installed version', async () => {
+  it('stays quiet across a version bump and returns when the page itself changes', async () => {
     flags.set('vllmCopilot.newPickerNotice.v1', 'seen');
     await run();
     context.extension.packageJSON.version = '1.38.1';
     await run();
-    context.extension.packageJSON.version = '1.38.0';
+    expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(1);
+    // A rewritten page is news again, and news again exactly once.
+    vi.mocked(vscode.workspace.fs.readFile).mockResolvedValueOnce(
+      new TextEncoder().encode('<!-- updatePage: 9.9.9 -->\n\n# news'));
+    await run();
+    expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
     await run();
     expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
   });

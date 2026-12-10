@@ -132,18 +132,29 @@ export async function ensureAgentHostModelsEnabled(): Promise<void> {
 }
 
 /**
- * Show the packaged guide once per installed version, including first installs.
- * Commit the marker only after the resource read and preview command succeed.
+ * Show the packaged guide once per PAGE revision, including first installs.
+ *
+ * The marker key comes from the `<!-- updatePage: X.Y.Z -->` stamp at the top of
+ * `resources/update.md`, which names the release that page belongs to - not from
+ * `package.json`. A page's news says "what shipped in X", so re-showing it after
+ * a patch bump that changed nothing on the page would announce stale news as
+ * what's new; rewriting the page is what brings it back, exactly once. Stamping
+ * the page with the release it ships in reuses that release's existing marker,
+ * so anyone who already saw it stays quiet through every later patch. A page
+ * with no stamp falls back to the old per-version behavior.
+ *
+ * Commit the marker only after the preview command succeeds, so a window that
+ * failed to open the page retries on the next start.
  */
 export async function maybeShowUpdatePage(context: vscode.ExtensionContext): Promise<void> {
-  const version: unknown = context.extension.packageJSON.version;
-  if (typeof version !== 'string' || version.length === 0) {
-    throw new Error('Cannot show the update page without an extension version.');
-  }
-  const flag = `vllmCopilot.updatePage.${version}`;
-  if (context.globalState.get<boolean>(flag) === true) return;
   const uri = vscode.Uri.joinPath(context.extensionUri, 'resources', 'update.md');
-  await vscode.workspace.fs.readFile(uri);
+  const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+  // Value shape only: trailing prose on the stamp line is tolerated, a value
+  // that does not start with a digit is not a stamp.
+  const stamp = /<!--\s*updatePage:\s*([0-9][\w.+-]*)/.exec(text)?.[1]
+    ?? context.extension.packageJSON.version;
+  const flag = `vllmCopilot.updatePage.${stamp}`;
+  if (context.globalState.get<boolean>(flag) === true) return;
   await vscode.commands.executeCommand('markdown.showPreview', uri, undefined, { locked: true });
   await context.globalState.update(flag, true);
 }

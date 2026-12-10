@@ -1,3 +1,5 @@
+<!-- updatePage: 1.40.0 -->
+
 # BIG NEWS for vLLM-Copilot: the DeepSeek Harness (DSH) is built into this extension.
 
 The agent harness that used to be a separate extension now lives here. It runs the servers and models you configured in this extension, in a tab, with **no vendor login** - and every request it makes lands in your dashboard totals like any other model. DSH is fully VS Code aware, but still in beta. It is already super usable!
