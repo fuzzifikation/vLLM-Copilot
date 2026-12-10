@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.40.2
+
+Two things you could not see got fixed: the newest models on HuggingFace had no preset here, and nothing in Connection Diagnostics told you which VS Code features are allowed to upload your chat text.
+
+### Added
+
+- **Five presets for the November and December 2026 models.** Qwen4-35B-A3B (vision, 1M context, `xhigh`/`high`/`low`/`none`), Amazon-FMR/Ergo (1.1T MoE, text-only, 1M context), Thinking Machines Inkling-2-Mini (multimodal, its own effort names mapped onto the template's 0.0-0.99 scale), OpenBMB MiniCPM5-15B-A2.5B, and Nanbeige4.3, where the 3B and the 33B ship a byte-identical chat template so one preset covers both. Sampling, thinking switches and tool-call parsing come from each model's own card, `config.json`, `generation_config.json`, chat template and vLLM recipe. Presets are served live from GitHub, so these reach you even before this VSIX.
+- **Connection Diagnostics now names what can still leave your machine.** A "Work-content egress" section lists the VS Code settings that post chat content to Microsoft - the Inbox "Needs You" and priority list, opening sessions on web and mobile, BYOK direct endpoints, and the Copilot model router - and counts how many are on. The report only reads them; nothing here touches your editor settings, and your prompts still go only to your own server. The README and Manual carry the same list plus the JSON that keeps them off.
+
+### Changed
+
+- **A version bump no longer reopens the what's-new page.** The page carries its own revision marker now, so it appears when the page is rewritten rather than on every release, and patch updates stay quiet.
+
 ## v1.40.1
 
 A cleanup release that turned up a real one: the workaround for a VS Code quirk that no longer exists is gone, the quirks that still exist are counted honestly, and holding your own recording open could silently eat a captured prompt.
