@@ -51,12 +51,25 @@ Both windows run the **Copilot harness** on current VS Code, and the main window
 - VS Code 1.146 (2026-11-11) deprecated the **Local harness** and dates its removal to **February 2027**, calling it functionally frozen until then. Select **Local** in the Session Target picker while it exists to get the full mode and output-length controls; the enterprise opt-out `vscode.temporaryDefaultToLocalHarness` disappears with it.
 - On the Copilot harness our provider answers through the BYOK bridge, so VS Code replaces our model entry with its own picker row: effort choices come from `copilotHarnessMapping`, and the tool ceiling and missing metadata are the upstream ones listed below.
 
-Bridge limits, all upstream and all open as of 2026-11-11:
+Bridge limits, all upstream and all re-verified open on 2026-12-10 against VS Code 1.150:
 
 - **Remote sessions get no BYOK.** VS Code warns that BYOK models are unsupported in remote Copilot sessions ([microsoft/vscode#325738](https://github.com/microsoft/vscode/issues/325738)).
 - **Subagents refuse BYOK models.** A BYOK model works as the session model, and the harness rejects it for subagents ([microsoft/vscode#333802](https://github.com/microsoft/vscode/issues/333802)).
 - **Signed-out users still get pushed to sign in** even with our models visible ([microsoft/vscode#345315](https://github.com/microsoft/vscode/issues/345315)); the chat itself works once you are in.
 - **The bridge has no commitment attached.** [microsoft/vscode#340335](https://github.com/microsoft/vscode/issues/340335) tracks Agent Host BYOK and names plugin-owned model providers as the intended long-term shape. Nothing there is implemented.
+
+## Direct endpoints (VS Code 1.150)
+
+`chat.agentHost.byokModels.directEndpoints.enabled` (experimental, off by default) hands the providers you keyed in **Manage Models** (OpenAI, Anthropic, Azure, Gemini, xAI, OpenRouter, Ollama, and your custom endpoints) to each Agent Host, which then calls those endpoints with your stored key instead of routing every request through the VS Code window.
+
+Two consequences for vLLM-Copilot users:
+
+- **Our models never take that path.** VS Code registers only its own vendor list, and `vllm-copilot` is not on it, so our requests keep running through this extension and your personality, tool rewriting, and dashboard accounting keep working. There is nothing to configure.
+- **Keys you typed for other providers start traveling.** Each Agent Host you connect to receives those groups' keys and keeps them in memory. A host only receives models whose endpoint it can reach, which means `https` on a public name, so `http://localhost:8000` and LAN addresses such as `192.168.1.20` are filtered out. A key stored in `settings.json` instead of secret storage is never forwarded, and models past 512 in one group fall back to the old route.
+
+## Inbox AI features send text to Microsoft
+
+**Needs you** and **Inbox priorities** (1.150 previews, `sessions.list.needsYou.enabled` and `sessions.list.inboxPriorities.enabled`) post your session titles and the last agent message to a Copilot decision model, whatever model wrote that message. Administrators gate both behind the `ChatSessionsDecisionModels` policy. Leave both off when nothing may leave the machine.
 
 ## Personalities work there too
 
