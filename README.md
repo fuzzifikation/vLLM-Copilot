@@ -456,7 +456,7 @@ The full command list, including auth rotation, model/server removal, log tools,
 
 ## Known Issues
 
-The extension opens a short Markdown update guide once per installed version, including on fresh installations. It replaces the old picker-explainer notification.
+The extension opens a short Markdown update guide on a fresh install and whenever that guide is rewritten; it replaces the old picker-explainer notification. A version bump alone no longer reopens it, so a patch release cannot serve last release's news as what's new.
 
 **The Agents window sends at most 128 tools to your model.** VS Code's Agent Host hard-codes a 128-tool ceiling for every BYOK request, no matter what your model or server can actually take. When built-in, MCP and extension tools exceed 128, VS Code drops the overflow silently and shows "The model only supports 128 tools". That number is not your model's limit: local vLLM servers accept far more. No extension setting changes it, and "Configure Tools" in the warning is the only lever inside the Agents window. The cap lives in VS Code's Agent Host, not in the provider API, so a chat switched to **Local** sends every tool you have enabled, and Local is on Microsoft's removal list for February 2027. Upstream: [microsoft/vscode#347351](https://github.com/microsoft/vscode/issues/347351).
 
