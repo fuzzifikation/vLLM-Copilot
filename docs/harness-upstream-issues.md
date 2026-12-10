@@ -30,7 +30,7 @@ Current workaround: one chromeless panel per desired view, each a full GUI over 
 
 ## 6. Any patch content at boot permanently breaks live profile reload: every plugin toggle then fails
 
-Version observed: dsh 0.2.2-rc.1 (latest published), Windows, plain `dsh --profile <p> --no-open` boot, standard `--from-default-profile web` template.
+Version observed: dsh 0.2.2-rc.1 (the certified pin when this was measured), Windows, plain `dsh --profile <p> --no-open` boot, standard `--from-default-profile web` template.
 
 Reproduce (no vLLM-Copilot, no custom bundles, no `--patch`):
 
@@ -46,6 +46,20 @@ What we verified by bisection across three temp homes and five boots: the failur
 Expected: live profile reload keeps working when the profile has patch content, since patch content is the normal state of any profile whose plugins have been toggled at all. Requested: record the root include regardless of the patches config (or otherwise make `recomposeProfile` find it), plus a regression test that toggles twice across a restart.
 
 vLLM-Copilot posture (none of this fixes the bug, all of it reduces blast radius): the harness stopped booting with `--patch` and now writes its generated rows into the profile's own patch layer between sentinel comments (same precedence, one less poison source); it watches for the manager's writes to `cordis.patch.yml`/`package.json` while the harness runs and offers a draining restart, which is the path that actually converges. Users of the plain CLI should be told, once confirmed, to expect toggle persistence-on-restart.
+
+## 7. `web_search` stays offered to the model when no search provider can answer it
+
+Version observed: `@deepseek-ai/dsh` 0.2.2-rc.1 (the certified pin then), plain headless boot (`--profile … --no-open --port 0`), no DeepSeek account and no DeepSeek API key  -  the composition every self-hosted deployment ends up in.
+
+What happened: the stock profile pinned `web.searchProvider: deepseek-official` while that provider's bundle row was unavailable without an account, so no provider was registered at all. Every call failed with `WEB_PROVIDER_CONFIGURED_MISSING: configured web provider "deepseek-official" is not registered`  -  a message we saw live. The part that makes this a bug rather than a missing feature is that the tool was nevertheless **offered to the model**: readiness answers "ready" when provider selection throws, because `selectedProviderReady()` swallows the selection error that `selectedProvider()` reports (both in `@deepseek-ai/dsh-web`). A model given a tool that cannot fail any other way burns a turn, gets an error string, and usually apologizes to the user for a capability the deployment never had.
+
+The second half of the same gap: nothing keyless ships upstream. The web bundles are `dsh-web`, `dsh-tool-web`, `dsh-web-search-deepseek`, `dsh-web-fetch-http` and `dsh-web-deepseek-api`, and the third-party provider published for npm is keyed, so a deployment that disables vendor egress has no web search whatsoever  -  despite the provider seam (`ctx.web.registerSearchProvider`) being public, documented, and clean to implement.
+
+Expected: a selection failure answers "not ready", so the tool is withheld from the offered list instead of offered and guaranteed to fail, and the diagnostic names the row the operator should enable. Requested: a keyless reference provider, or a documented worked example, so "no account, no keys" gets search without having to write one.
+
+Not re-verified on a newer version: 0.2.2-rc.5 removed the `web.searchProvider` pin from `@deepseek-ai/dsh-base` (only `fetchProvider: http` remains), so a single registered provider now auto-selects and our own pin-missing case is gone. We have not re-run the offered-and-doomed symptom with zero providers registered on rc.5; the readiness branch reads the same.
+
+vLLM-Copilot posture (fixes our composition, not the readiness answer): we ship a provider row of our own, `dsh/plugin/search.js` registering `search-engines.js`  -  keyless DuckDuckGo with a keyless Bing behind it, self-hosted SearXNG and keyed Brave/Tavily ahead of that floor when configured, environment-only settings, no dependency, and no query ever sent to DeepSeek. A deployment with our plugin disabled still gets the offered-and-doomed tool.
 
 ---
 

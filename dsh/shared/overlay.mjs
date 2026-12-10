@@ -31,7 +31,8 @@ export const PRIVACY_ROWS = [
   'llm-deepseek-account', // same provider, account-bound
   'session-log-deepseek', // session transcripts to DeepSeek
   'plugin-package-inventory-deepseek', // installed-plugin inventory to DeepSeek
-  'web-search-deepseek', // web search queries to DeepSeek (default searchProvider)
+  'web-search-deepseek', // web search queries to DeepSeek
+  'web-deepseek-api', // the Search/Fetch API rows: api.deepseek.com/v1/tools, inert only while no DeepSeek key exists
   'session-telemetry-otel', // OTLP session telemetry exporter
   'desktop-product-telemetry', // OTLP product telemetry (present only in web/desktop compositions)
 ]

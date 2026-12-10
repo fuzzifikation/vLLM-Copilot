@@ -219,6 +219,8 @@ The whale pill in the status bar is the short route to a harness view once somet
 
 Settings, their defaults and their meaning: [Configuration Reference → DeepSeek Harness settings](configuration-reference.md#deepseek-harness-settings). Harness traffic is metered into the same dashboard totals as Copilot traffic. Providers you add inside dsh itself never pass through us, so they stay out of those totals ([README FAQ](../README.md#can-i-add-other-providers-inside-the-harness)).
 
+**Web search.** The harness lets the model look things up with **no DeepSeek account and no API key**: `web_search` runs on this extension's own provider, which asks DuckDuckGo first and Bing's RSS feed behind it, and sends the query to that one engine and never to DeepSeek. Your own SearXNG or a free Brave/Tavily key takes over the moment you set the matching `VLLMC_SEARCH_*` environment variable  -  there is deliberately no settings entry for them, because a key in a setting is a key in plaintext: [Configuration Reference → DeepSeek Harness settings](configuration-reference.md#deepseek-harness-settings).
+
 ### Session personality & prompt recording
 
 The two interfaces own independent prompt choices. Copilot's per-model personality (presets, `personalities/` folder, `.vllm/system-messages.json` capture) stays exactly as described in [Personalities & system prompts](#personalities--system-prompts) and never reaches dsh; the harness carries its own session-wide personality and its own recording, and neither borrows from the other.
@@ -346,4 +348,4 @@ Deep dive into how the extension plugs into Copilot, sessions, and tool calls: [
 | [Agents window](agents-window.md) | Using vLLM models in the VS Code "Open in Agents" window (Agent Host BYOK). |
 | [Copilot integration](copilot-integration.md) | How the extension plugs into Copilot, sessions, tool calls. |
 
-**Maintainer-only docs:** [OpenRouter architecture](openrouter-integration.md) · [SGLang compat plan](sglang-compat-plan.md) · [Feature ideas](feature-ideas.md) · [Code review](code-review.md).
+**Maintainer-only docs:** [OpenRouter architecture](openrouter-integration.md) · [SGLang compat plan](sglang-compat-plan.md) · [Feature ideas](feature-ideas.md) · [Code review](code-review.md) · [One harness per window, design plan](harness-multi-window-plan.md) · [Dashboard tree drag-and-drop facts](dashboard-dnd.md).

@@ -85,3 +85,63 @@ export function textChunks(text = 'mock reply', usage) {
   }
   return chunks
 }
+
+/**
+ * The same wire shape for a turn that asks for a tool instead of text: the
+ * arguments stream in fragments, exactly as vLLM sends them, and the calls
+ * finalise on `finish_reason: tool_calls` (src/core/request/sseParser.ts).
+ *
+ * @param name - the tool the model is calling.
+ * @param args - the arguments object, serialised and then split on the wire.
+ * @param usage - token usage, or null to omit the usage chunk.
+ * @returns SSE chunks for `script()`.
+ */
+export function toolCallChunks(name, args, usage) {
+  const wire = JSON.stringify(args)
+  const chunks = [
+    { choices: [{ delta: { role: 'assistant', tool_calls: [{ index: 0, id: `call-${name}`, type: 'function', function: { name, arguments: '' } }] } }] },
+  ]
+  for (let i = 0; i < wire.length; i += 12) {
+    chunks.push({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: wire.slice(i, i + 12) } }] } }] })
+  }
+  chunks.push({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })
+  if (usage !== null) {
+    chunks.push({ choices: [], usage: usage ?? { prompt_tokens: 600, completion_tokens: 20, total_tokens: 620 } })
+  }
+  return chunks
+}
+
+/**
+ * Loopback SearXNG stand-in: answers `GET /search?q=…&format=json` the way a
+ * self-hosted SearXNG does. A rail points `VLLMC_SEARCH_SEARXNG_URL` here, which
+ * certifies a search turn end to end - provider registered, engine dialed, result
+ * back on the model's wire - without the rail touching the internet and without a
+ * green gate depending on whether some engine feels like serving us today.
+ *
+ * @param sources - the results to hand back; each carries a citeable URL.
+ * @returns `{ url, requests, close }`.
+ */
+export async function startFakeSearchEngine({ sources } = {}) {
+  const cited = sources ?? [
+    { title: 'Cited by the rail', url: 'http://127.0.0.1:9/rail-citation', content: 'The engine the rail controls.', published_date: '2026-01-02' },
+  ]
+  const requests = []
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (!url.pathname.endsWith('/search')) {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    const query = url.searchParams.get('q') ?? ''
+    requests.push({ q: query, format: url.searchParams.get('format') ?? '', headers: req.headers })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ query, results: cited }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  }
+}

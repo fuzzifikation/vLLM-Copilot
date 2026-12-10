@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startDemoBackend } from '../../test/harness/demo-backend.mjs'
+import { startDemoBackend, startFakeSearchEngine, toolCallChunks } from '../../test/harness/demo-backend.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
 
 const { version: DSH_VERSION, overridden } = describeDshVersion()
@@ -66,7 +66,22 @@ const backend = await startDemoBackend({
     { id: 'wire-cheap', max_model_len: 8192 },
   ],
 })
-backend.script({ reply: 'VLLMC-STEP2-MARKER: bridge reached the wiretap through the real core' }, { reply: 'short title' })
+// The search engine this rail controls. The composed provider is pointed at it by
+// environment, so a search turn is certified without the internet - and without a
+// green gate betting on whether a public engine feels like answering today
+// (DuckDuckGo serves this machine an image challenge and calls it HTTP 202).
+const engine = await startFakeSearchEngine()
+const SEARCH_QUERY = 'vllm kv cache offload rail probe'
+const CITED_URL = 'http://127.0.0.1:9/rail-citation'
+
+// Turn one asks for the tool, turn two answers with the marker. Both follow-up
+// specs carry the marker so the check below never depends on which request (main
+// or aux title call) consumed which spec.
+backend.script(
+  { chunks: toolCallChunks('web_search', { queries: [SEARCH_QUERY] }) },
+  { reply: `VLLMC-STEP2-MARKER: ${CITED_URL}` },
+  { reply: 'VLLMC-STEP2-MARKER: short title' },
+)
 
 // Prompt recording rides the REAL integration: the snapshot names a
 // WORKSPACE target file (the bridge's job in production) and consent is the
@@ -124,6 +139,7 @@ try {
   const dumpFile = path.join(work, 'dump-config.yml')
   writeFileSync(dumpFile, dumped.stdout)
   if (!dumped.stdout.includes('vllmc-adapter')) fail('composed tree missing the vllmc-adapter bundle row', dumped)
+  if (!dumped.stdout.includes('web-search-vllmc')) fail('composed tree missing the web-search-vllmc bundle row', dumped)
 
   const overlay = path.join(work, 'overlay.yml')
   const gen = run(process.execPath, [path.join(root, 'scripts', 'harness', 'generate-overlay.mjs'), '--dump', dumpFile, '--out', overlay, '--model', 'probe'])
@@ -135,7 +151,7 @@ try {
   const boot = await new Promise((resolve) => {
     const child = spawn(process.execPath, [dshBin, '--profile', PROFILE, '--patch', overlay, 'ping'], {
       cwd: work,
-      env: { ...process.env, DSH_HOME: dshHome },
+      env: { ...process.env, DSH_HOME: dshHome, VLLMC_SEARCH_SEARXNG_URL: engine.url },
     })
     let stdout = ''
     let stderr = ''
@@ -164,6 +180,23 @@ try {
   const records = existsSync(outboxDir) ? readdirSync(outboxDir).filter((f) => f.endsWith('.json')) : []
   if (records.length === 0) fail('usage outbox received no completed-request record', boot)
 
+  // web_search, end to end through the composition: the row mounted, the provider
+  // registered, the tool reached the model, our provider dialed the engine the rail
+  // controls, and what came back went back out on the model's wire as a citation.
+  const offered = (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name).filter(Boolean)
+  if (!offered.includes('web_search')) fail(`web_search was not offered to the model (offered: ${offered.join(', ') || 'nothing'})`, boot)
+  if (engine.requests.length === 0) {
+    fail('the harness never dialed the search engine: the vllmc provider did not register, or the tool call never ran', boot)
+  }
+  if (engine.requests[0].q !== SEARCH_QUERY) fail(`the search engine saw the wrong query: ${engine.requests[0].q}`, boot)
+  const toolResults = chat.flatMap((request) => request.body.messages ?? []).filter((message) => message.role === 'tool')
+  if (!toolResults.some((message) => String(message.content).includes(CITED_URL))) {
+    fail(
+      `the search result never reached the model (${toolResults.length} tool result(s) on the wire, none citing ${CITED_URL})`,
+      { stdout: JSON.stringify(toolResults.map((message) => String(message.content).slice(0, 160))) },
+    )
+  }
+
   // Recording, end to end through the staged plugin: consent `on` beside the
   // snapshot + a workspace target named IN the snapshot must produce the
   // workspace file, and the harness home must stay free of recording debris.
@@ -189,6 +222,8 @@ try {
   console.log('PASS: real dsh routed a turn through the staged vLLM-Copilot core')
   console.log(`       wire body: model=${body.model} temperature=${body.temperature} top_k=${body.top_k}, server header present, compat unset`)
   console.log(`       usage outbox records: ${records.length}`)
+  console.log(`       web_search: the vllmc provider dialed the rail engine (${engine.requests.length} request(s)) and the citation came back to the model`)
 } finally {
   await backend.close()
+  await engine.close()
 }

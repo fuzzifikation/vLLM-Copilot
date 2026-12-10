@@ -5,7 +5,15 @@
 # agent preset children, so the upstream dsh-mcp-client rides the generated
 # overlay as a preset child (shared/overlay.mjs), the way upstream mounts
 # plugin-manager/tools.
+#
+# web-search-vllmc is a sibling row, not extra code in the adapter entry: cordis
+# activates a plugin only once its `inject` services exist, so a web seam that is
+# absent (or a provider that never registers) can never take chat routing with it.
+# `web` is a profile-root row in dsh-base (all 99 base rows share one level), which
+# is what makes a root-level inject of it legal.
 - insert:
     - id: vllmc-adapter
       name: '@fuzzifikation/dsh-adapter-vllmc'
       config: {}
+    - id: web-search-vllmc
+      name: '@fuzzifikation/dsh-adapter-vllmc/search'

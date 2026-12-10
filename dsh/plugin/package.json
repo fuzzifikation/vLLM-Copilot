@@ -1,12 +1,13 @@
 {
   "name": "@fuzzifikation/dsh-adapter-vllmc",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "dsh adapter plugin routing every generation through the vLLM-Copilot core.",
   "private": true,
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
+    "./search": "./search.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -17,7 +18,7 @@
     "vllm-copilot-core": "file:../vllm-copilot-core"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.3"
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5"
   },
   "dsh": {
     "manifestVersion": 1,
