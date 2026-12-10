@@ -1,4 +1,4 @@
-// Nanbeige4.3 (Nanbeige / Beike) — Model configuration
+// Nanbeige4.3 (Nanbeige / Beike): Model configuration
 // Source: https://huggingface.co/Nanbeige/Nanbeige4.3-3B (uploaded 2026-12-08)
 // Verified 2026-12-10 against the model card, config.json,
 // generation_config.json and the card's vLLM section. Looped Transformer,
@@ -12,7 +12,7 @@
 // this preset's family declaration is authoritative, so a reconfigured 33B is
 // labelled "nanbeige" rather than the misleading "llama".
 //
-// Thinking control — two chat-template kwargs, no effort ladder:
+// Thinking control (two chat-template kwargs, no effort ladder):
 //   - `enable_thinking` decides whether the CURRENT response reasons. True by
 //     default; false is the documented fast non-thinking mode.
 //   - `preserve_thinking` decides whether earlier assistant turns keep their
@@ -23,7 +23,7 @@
 //   - Because there is no depth ladder, the rungs are `high` (default) and
 //     `none`.
 //
-// Sampling — the card's scenario table overrides the checkpoint default
+// Sampling: the card's scenario table overrides the checkpoint default
 // (generation_config.json ships temp 0.6, top_k 20, top_p 0.95):
 //   | Agentic / tool-use          | temp 1.0 | top_p 0.95 | 65,536 new tokens |
 //   | Reasoning and chat          | temp 0.6 | top_p 0.95 | 131,072 new tokens |

@@ -1,4 +1,4 @@
-// Ergo (Amazon Frontier Model Research) — Model configuration
+// Ergo (Amazon Frontier Model Research): Model configuration
 // Source: https://huggingface.co/Amazon-FMR/Ergo (uploaded 2026-12-01)
 // Verified 2026-12-10 against the model card, config.json,
 // generation_config.json, chat_template.jinja and the vLLM recipe.
@@ -8,7 +8,7 @@
 // NOTE: The match word is distinctive enough to also cover the quant builds
 // (Ergo-mxfp8, Ergo-bf16). The user model entry keeps its exact server model id.
 //
-// Thinking control — the template offers ONE binary switch, no depth ladder:
+// Thinking control (one binary switch, no depth ladder):
 //   - `enable_thinking: false` closes the reasoning block in the generation
 //     prompt immediately, so the answer arrives without chain-of-thought.
 //     Absent the kwarg, thinking is on. There is no reasoning_effort variable in

@@ -1,4 +1,4 @@
-// MiniCPM5-15B-A2.5B (OpenBMB) — Model configuration
+// MiniCPM5-15B-A2.5B (OpenBMB): Model configuration
 // Source: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B (uploaded 2026-11-18)
 // Verified 2026-12-10 against the model card, config.json,
 // generation_config.json and the card's vLLM section. 15B total / 2.5B active
@@ -9,7 +9,7 @@
 // serving line has no reasoning parser). Sweeping it under this preset would
 // send a 512K-model recipe to a 131K dense model.
 //
-// Thinking control — one binary chat-template kwarg:
+// Thinking control (one binary chat-template kwarg):
 //   - `enable_thinking: false` disables thinking for lower latency; thinking is
 //     ON by default, and the OpenAI example passes it through extra_body.
 //   - The template retains reasoning from earlier assistant turns, so there is
@@ -17,10 +17,10 @@
 //   - No effort ladder exists, so the rungs are `high` (template default) and
 //     `none`.
 //
-// Sampling — the card's Quickstart splits by task type and thinking mode. The
+// Sampling: the card's Quickstart splits by task type and thinking mode. The
 // GENERAL-task pair is what ships (creative writing gets its own colder set):
 //   - Thinking:    temp=1.0, top_p=0.95, min_p=0.0  (add repetition_penalty=1.05
-//     if output loops — deliberately not shipped as a default)
+//     if output loops, deliberately not shipped as a default)
 //   - Non-thinking: temp=0.7, top_p=0.80, top_k=20, min_p=0.0,
 //                   presence_penalty=1.5, repetition_penalty=1.0
 // generation_config.json agrees with the thinking pair (temp 1.0, top_p 0.95).

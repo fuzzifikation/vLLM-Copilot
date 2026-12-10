@@ -1,4 +1,4 @@
-// Inkling-2-Mini (Thinking Machines Lab) — Model configuration
+// Inkling-2-Mini (Thinking Machines Lab): Model configuration
 // Source: https://huggingface.co/thinkingmachines/Inkling-2-Mini (uploaded 2026-11-20)
 // Verified 2026-12-10 against the model card, config.json,
 // generation_config.json, chat_template.jinja and the vLLM recipe. Apache 2.0.
@@ -10,7 +10,7 @@
 // another generation is not covered, and should not be: the effort ladder below
 // is this template's own map.
 //
-// Thinking control — reasoning_effort as a chat-template kwarg. The template
+// Thinking control: reasoning_effort as a chat-template kwarg. The template
 // maps names to numbers and writes "Thinking effort level: <n>" into a system
 // message, then rejects anything outside the map:
 //   none 0.0 | minimal 0.1 | low 0.2 | medium 0.7 | high 0.9 | xhigh 0.99 | max 0.99
@@ -20,7 +20,7 @@
 // vocabulary already means and the template converts them itself.
 //
 // Sampling: generation_config.json carries temperature 1.0 and nothing else, and
-// the card gives no further sampling advice — so top_p and friends stay at the
+// the card gives no further sampling advice, so top_p and friends stay at the
 // server's own defaults rather than being invented here.
 //
 // Output budget: the model advertises 1M context, but the vLLM recipe runs
