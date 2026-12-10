@@ -19,6 +19,7 @@ function makeReport(overrides: Partial<DiagnosticReport> = {}): DiagnosticReport
     targetUrl: 'https://host:8000',
     settings: {},
     env: {},
+    egress: {},
     nodeFetch: { ok: false, error: 'fetch failed', backend: 'OpenSSL (Node)' },
     nodeDirectFetch: { ok: true, status: 200, backend: 'Node https.request (direct transport)' },
     conclusion:
@@ -54,5 +55,32 @@ describe('formatReport credential redaction', () => {
     expect(text).not.toContain('pw@');
     expect(text).toContain('https://<redacted>@host:8000');
     expect(text).toContain('http://<redacted>@proxy.corp:8080');
+  });
+});
+
+/**
+ * The egress section is the report's answer to "does anything besides my server
+ * see my chat". VS Code can flip these features on through an experiment, so a
+ * report that hides an enabled one is worse than no report.
+ */
+describe('formatReport egress section', () => {
+  it('flags an enabled upload path and names what leaves', () => {
+    const text = formatReport(makeReport({
+      egress: {
+        'sessions.list.needsYou.enabled': true,
+        'chat.copilot.modelRouter.enabled': false,
+      },
+    }));
+    expect(text).toContain('sessions.list.needsYou.enabled = true');
+    expect(text).toContain('\u26a0 session titles and the last agent message');
+    expect(text).toContain('1 of 5 enabled');
+    expect(text).toContain('chat.copilot.modelRouter.enabled = false');
+    expect(text).not.toContain('\u26a0 your model-router text');
+  });
+
+  it('reports no enabled feature when every flag is off', () => {
+    const text = formatReport(makeReport({ egress: {} }));
+    expect(text).toContain('None of these is enabled.');
+    expect(text).not.toContain('\u26a0');
   });
 });

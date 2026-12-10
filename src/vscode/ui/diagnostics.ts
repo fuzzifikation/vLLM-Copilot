@@ -107,6 +107,8 @@ export interface DiagnosticReport {
   proxyInfo?: ProxyInfo;
   /** Internet Explorer proxy settings (Windows registry). */
   ieProxyInfo?: IeProxyInfo;
+  /** VS Code features that move chat content or provider keys off this machine, by setting id. */
+  egress: Record<string, boolean>;
   /** Neutral one-line conclusion / recommendation. */
   conclusion: string;
 }
@@ -147,6 +149,34 @@ function collectSettings(): Record<string, unknown> {
     'http.systemCertificatesNode': config.get('systemCertificatesNode', false),
     'http.proxyStrictSSL': config.get('proxyStrictSSL', true),
   };
+}
+
+/**
+ * VS Code and Copilot features that move chat content or provider keys off this
+ * machine. This extension writes none of these keys, and a user who never
+ * opened Settings can still have them turned on by a VS Code experiment rollout
+ * (all but the router toggle carry `experiment: { mode: 'auto' }`). The
+ * report is meant to be pasted into a bug report, so it names the features and
+ * their effective values instead of leaving the privacy question to memory.
+ * Keys and payloads verified against microsoft/vscode tag 1.150.0; every
+ * default there is `false`.
+ */
+const EGRESS_SETTINGS: readonly { key: string; leaves: string }[] = [
+  { key: 'sessions.list.needsYou.enabled', leaves: 'session titles and the last agent message go to a Copilot decision model, billed to the Copilot account' },
+  { key: 'sessions.list.inboxPriorities.enabled', leaves: 'session titles, last agent messages, and the priorities in ~/.copilot/inbox.md go to a Copilot decision model' },
+  { key: 'chat.agentHost.openOnWebAndMobile.enabled', leaves: 'local sessions can be relayed to GitHub Mobile or the browser' },
+  { key: 'chat.agentHost.byokModels.directEndpoints.enabled', leaves: 'the stored API keys of your Copilot provider groups go to every agent host you connect to' },
+  { key: 'chat.copilot.modelRouter.enabled', leaves: 'your model-router text is registered with remote agent hosts, where every connected client can read it' },
+];
+
+/** Effective value of each EGRESS_SETTINGS key. Read-only: the extension never writes them. */
+function collectEgressFlags(): Record<string, boolean> {
+  const config = vscode.workspace.getConfiguration();
+  const flags: Record<string, boolean> = {};
+  for (const { key } of EGRESS_SETTINGS) {
+    flags[key] = config.get<boolean>(key, false) === true;
+  }
+  return flags;
 }
 
 /**
@@ -616,6 +646,7 @@ export async function runDiagnostics(
       targetUrl: url,
       settings: collectSettings(),
       env: collectEnv(),
+      egress: collectEgressFlags(),
       nodeFetch: { ok: false, error: 'Invalid URL' },
       nodeDirectFetch: { ok: false, error: 'Invalid URL', backend: 'Node direct transport' },
       conclusion: 'Invalid URL - cannot diagnose.',
@@ -753,6 +784,7 @@ export async function runDiagnostics(
     targetUrl: redactUrlCredentials(url),
     settings,
     env: collectEnv(),
+    egress: collectEgressFlags(),
     dns,
     tcp,
     systemFetch,
@@ -806,6 +838,19 @@ export function formatReport(r: DiagnosticReport): string {
   for (const [k, v] of Object.entries(r.env)) {
     lines.push(`  ${k} = ${v === undefined ? '(unset)' : redactUrlCredentials(v)}`);
   }
+  lines.push('');
+  // Egress: VS Code features that hand chat content or keys to someone else.
+  const openEgress = EGRESS_SETTINGS.filter(({ key }) => r.egress[key]);
+  lines.push('- Work-content egress (VS Code settings, read-only here) -');
+  for (const { key, leaves } of EGRESS_SETTINGS) {
+    lines.push(`  ${key} = ${r.egress[key] ? 'true' : 'false'}`);
+    if (r.egress[key]) {
+      lines.push(`    ⚠ ${leaves}`);
+    }
+  }
+  lines.push(openEgress.length
+    ? `  ${openEgress.length} of ${EGRESS_SETTINGS.length} enabled: work content can reach someone besides your server.`
+    : '  None of these is enabled.');
   lines.push('');
   // Only show DNS/TCP sections when something failed — they're noise when all fetches succeed.
   const nodeSucceeded = r.nodeFetch?.ok ?? false;

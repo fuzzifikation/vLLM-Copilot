@@ -296,6 +296,7 @@ vLLM-Copilot implements the VS Code **Language Model Chat Provider** interface. 
 
 - The **Configure Utility Model** command switches which model backs MCP servers (`mainAgent` / `copilot` / `none`).
 - Model modes and personalities are switched from the Copilot model picker and the extension's own sidebar UI.
+- **What can still leave your machine:** VS Code's own features (the inbox decision models, continue-on-web/mobile, provider direct endpoints, and router sharing) upload chat text, your priority file, or provider keys. All five ship disabled and four are experiment-controlled, so VS Code can enable one later. **Diagnose Connection** prints their effective values. The payloads and the lock-off JSON: [README → What can still leave your machine](../README.md#what-can-still-leave-your-machine).
 
 Deep dive into how the extension plugs into Copilot, sessions, and tool calls: [copilot-integration.md](copilot-integration.md).
 

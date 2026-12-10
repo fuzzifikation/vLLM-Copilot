@@ -186,6 +186,31 @@ vLLM-Copilot gives companies (and individuals) access to GitHub Copilot through 
 - **Cost tracking per model**: cumulative token and USD spend (Today / Overall), with OpenRouter models preferring their **actual reported cost** (`usage.cost`).
 - **Retries and diagnostics**: bounded `Retry-After` handling, TLS/proxy/cert diagnostics, chat session cleanup, and the recovery attempts in [Robustness](#robustness).
 
+### What can still leave your machine
+
+vLLM-Copilot sends nothing beyond the server you configure. VS Code has its own features that do. All five ship disabled, and four carry an experiment flag that lets VS Code enable them without asking you. **Diagnose Connection** reads all five and prints their effective values, so one report answers the question instead of trusting memory.
+
+| Setting | What it sends |
+|---------|---------------|
+| `sessions.list.needsYou.enabled` | Session titles and the last agent message, to a Copilot decision model |
+| `sessions.list.inboxPriorities.enabled` | Session titles, last agent messages, and the priorities in `~/.copilot/inbox.md` |
+| `chat.agentHost.openOnWebAndMobile.enabled` | A local session relayed to GitHub Mobile or the browser, once your machine is shared as a GitHub environment |
+| `chat.agentHost.byokModels.directEndpoints.enabled` | The stored API keys of your Copilot provider groups, to each agent host you connect to |
+| `chat.copilot.modelRouter.enabled` | Your model-router text, to remote agent hosts; every client there can read it |
+
+Signed-out users send nothing: the decision-model features need a Copilot account, and each answer spends that account's requests. Organizations can enforce the disabled state with the `ChatSessionsDecisionModels` policy. To hold the door yourself, write the values down, because an explicit user setting outranks an experiment assignment.
+
+```json
+{
+  "sessions.list.needsYou.enabled": false,
+  "sessions.list.inboxPriorities.enabled": false,
+  "chat.agentHost.openOnWebAndMobile.enabled": false,
+  "chat.agentHost.byokModels.directEndpoints.enabled": false
+}
+```
+
+None of these features change where our requests go. VS Code registers only its own provider vendors as direct endpoints, and `vllm-copilot` is not one of them, so our requests always run through this extension.
+
 ### Server Dashboard
 Open it with the **V** icon in the activity bar (left sidebar).
 
