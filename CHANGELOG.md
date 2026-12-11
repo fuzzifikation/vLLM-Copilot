@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.40.4
+
+### Added
+
+- **Privacy sidebar section (under the V icon, collapsed by default).** Shows live read-only status for VS Code/Copilot egress flags, debug file logging, and `.vllm/` prompt recording (with an opt-in `.gitignore` fix), puts **Clean Copilot Sessions…**, **Clean Harness Sessions…** (when installed), and **Clear Debug Log Files** one click away without adding Command Palette entries, and adds an on-demand **Where My Data Lives…** report listing paths and sizes on this machine (including sibling editor installs and `~/.dsh`).
+- **Delete DeepSeek Harness sessions for real (`DeepSeek Harness: Clean Sessions…`).** DSH's own session menu stops at Archive (which hides conversations while keeping every byte). Lists every session and subagent run with title, size, turn count, and last-used date, stops the harness first, and removes the transcript along with its projection cache and per-session tool spills — plus explicit opt-ins for orphaned caches, OS-temp snapshots/dead logs, harness `.vllm/dsh-system-messages.json` recordings, attachments once 0 sessions remain, and sidebar registry tidying.
+- **Opt-in `.gitignore` protection for prompt recordings.** Enabling **Toggle Harness Prompt Recording** in a git repository where `.vllm/` is not ignored offers an **Add `.vllm/` to `.gitignore`** button (writes nothing unless clicked).
+
+### Changed
+
+- **Cleaner Command Palette.** Before the DeepSeek Harness is installed, `Ctrl+Shift+P` shows only **Install or Update Harness…** instead of eleven harness commands; pure sidebar/toolbar actions (**Start Harness**, **Open Another Harness View**, **Open Harness Settings**, **Close Stale Harness Browser Tabs**) stay out of the palette; and **Open Log File**, **Clear Log Files**, and **Reset Usage** move under **vLLM-Copilot: Utilities**.
+
+### Fixed
+
+- **Thinking mode on new DeepSeek Harness sessions.** Local models now start on one of their own modes instead of carrying an unsupported thinking level from another provider's model (which previously failed the first message with `does not support reasoning effort …` until you picked a mode by hand). A deliberately chosen mode still sticks whenever the default model offers it.
+
 ## v1.40.3
 
 ### Added

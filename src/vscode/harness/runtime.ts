@@ -73,6 +73,11 @@ const execAsync = promisify(exec)
  */
 export const INSTALL_STAMP_FILE = '.install-complete'
 
+/** The one check for whether the harness runtime is installed on disk; never creates folders. */
+export function isDshRuntimeInstalled(runtimeDir: string): boolean {
+  return existsSync(path.join(runtimeDir, INSTALL_STAMP_FILE))
+}
+
 /**
  * Awaited, not `spawnSync`: this runs on the extension host during a first
  * boot, and a synchronous npm install of the whole dsh tree would freeze the

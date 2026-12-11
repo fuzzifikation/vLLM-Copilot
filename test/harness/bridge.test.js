@@ -903,6 +903,95 @@ describe('overlay: editor tools mount as an MCP preset child', () => {
   })
 })
 
+describe('overlay: the default model row carries only a thinking level its model offers', () => {
+  // Named breakage (live report 2026-12-11): the bridge aims the row at the
+  // snapshot model every prepare but carried `reasoningEffort` in from the dump
+  // verbatim, so a level last picked for another model (a Copilot `high`, a
+  // DeepSeek level, or a mode since renamed in Model Settings) survived onto a
+  // model that does not offer it. dsh cannot validate a default it never
+  // validates at create time, so every NEW session opened on the local model
+  // displayed that level in its picker and died on the first message with
+  // `does not support reasoning effort "high"` until the user hand-picked one.
+  const dump = [
+    '- id: deepseek-account',
+    '  name: dsh-deepseek-account',
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: github-copilot',
+    '    model: gpt-6-sol',
+    '    reasoningEffort: high',
+    '    permissionPreset: default',
+    '    routing:',
+    '      reasoningEffort: deep-value',
+  ].join('\n')
+  const local = { model: 'Qwen3.8-Flash-Next', efforts: ['Think-Deep', 'Think-Balanced', 'none'] }
+
+  it('drops a level the aimed-at model does not offer and says so', () => {
+    const { yml, effort, effortDropped } = buildOverlay(dump, local)
+    expect(yml).toContain('model: "Qwen3.8-Flash-Next"')
+    expect(yml).not.toMatch(/^ {4}reasoningEffort:/m)
+    expect(effort).toBeUndefined()
+    expect(effortDropped).toBe('high')
+    // Only the level goes: the row's other keys still ride along verbatim, and
+    // so does a deeper level inside a nested map, which is not this row's field.
+    expect(yml).toContain('permissionPreset: default')
+    expect(yml).toContain('reasoningEffort: deep-value')
+  })
+
+  it('keeps a level the aimed-at model does offer, so a real choice survives', () => {
+    const carried = dump.replace('reasoningEffort: high', 'reasoningEffort: "none"')
+    const { yml, effort, effortDropped } = buildOverlay(carried, local)
+    expect(yml).toContain('reasoningEffort: "none"')
+    expect(effort).toBe('none')
+    expect(effortDropped).toBeUndefined()
+  })
+
+  it('handles single-quoted reasoningEffort scalars (drops unsupported, keeps offered, carries escaped quotes verbatim)', () => {
+    const dropped = buildOverlay(dump.replace('reasoningEffort: high', "reasoningEffort: 'high'"), local)
+    expect(dropped.yml).not.toMatch(/^ {4}reasoningEffort:/m)
+    expect(dropped.effort).toBeUndefined()
+    expect(dropped.effortDropped).toBe('high')
+
+    const kept = buildOverlay(dump.replace('reasoningEffort: high', "reasoningEffort: 'none'"), local)
+    expect(kept.yml).toContain('reasoningEffort: "none"')
+    expect(kept.effort).toBe('none')
+    expect(kept.effortDropped).toBeUndefined()
+
+    const escaped = buildOverlay(dump.replace('reasoningEffort: high', "reasoningEffort: 'a''b'"), local)
+    expect(escaped.yml).toContain("reasoningEffort: 'a''b'")
+    expect(escaped.effort).toBeUndefined()
+    expect(escaped.effortDropped).toBeUndefined()
+  })
+
+  it('certifies nothing when the model\'s levels are unknown', () => {
+    // The rails CLI knows the model id but not its modes. No certification means
+    // no level, which lets the model's own advertised default apply; guessing a
+    // level from another model's vocabulary is exactly the bug above.
+    const { yml, effortDropped } = buildOverlay(dump, { model: 'm-1' })
+    expect(yml).not.toMatch(/^ {4}reasoningEffort:/m)
+    expect(effortDropped).toBe('high')
+  })
+
+  it('is a fixed point: a restated layer regenerates byte-identically', () => {
+    const kept = buildOverlay(dump, { model: 'm-1', efforts: ['high', 'none'] }).yml
+    expect(buildOverlay(kept, { model: 'm-1', efforts: ['high', 'none'] }).yml).toBe(kept)
+    const dropped = buildOverlay(dump, local).yml
+    expect(buildOverlay(dropped, local).yml).toBe(dropped)
+  })
+
+  it('carries a value it cannot read verbatim instead of orphaning its block', () => {
+    // A hand-written folded value owns the indented lines under it; deleting
+    // just the key line would leave `high` dangling at the row level, and dsh
+    // would refuse the whole composition at boot.
+    const folded = dump.replace('reasoningEffort: high', 'reasoningEffort: >\n      high')
+    const { yml, effort, effortDropped } = buildOverlay(folded, local)
+    expect(yml).toContain('reasoningEffort: >')
+    expect(yml).toContain('      high')
+    expect(effort).toBeUndefined()
+    expect(effortDropped).toBeUndefined()
+  })
+})
+
 describe('editor control channel (MCP)', () => {
   // Named breakages: an unauthenticated loopback server lets any local
   // process drive the user's editor; a lost drain marker lets a registry edit

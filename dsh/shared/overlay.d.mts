@@ -11,6 +11,14 @@ export interface OverlayInput {
   provider?: string
   /** Snapshot model id to aim the harness agent at. Required. */
   model: string
+  /**
+   * Thinking levels (mode names) `model` offers. The dumped row's
+   * `reasoningEffort` is restated only when it names one of them; a level the
+   * aimed-at model does not offer would break its first request. Omit only when
+   * they are genuinely unknown — the safe answer then is no level at all, which
+   * lets that model's own advertised default apply.
+   */
+  efforts?: readonly string[]
 }
 
 export interface OverlayResult {
@@ -22,6 +30,10 @@ export interface OverlayResult {
   skipped: string[]
   provider: string
   model: string
+  /** Thinking level restated on the default-model row, when one was kept. */
+  effort?: string
+  /** Thinking level the dump carried and this run removed as unofferable. */
+  effortDropped?: string
 }
 
 export declare const PRIVACY_ROWS: readonly string[]

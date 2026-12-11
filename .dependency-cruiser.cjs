@@ -80,16 +80,16 @@ module.exports = {
       name: 'harness-node-only',
       severity: 'error',
       comment:
-        'Every harness module except the five editor-glue files (harness.ts, settings.ts, editor-tools.ts, promptCommands.ts, copilotCommands.ts) runs in plain Node from scripts/ and the unit tests, with no extension host. It must not import host source outside src/vscode/harness/ (src/core and its own directory are fine). copilotCommands.ts joined in 2026-12-10: a palette-command wizard of the same kind as promptCommands.ts - its vscode-free logic lives in copilotSetup.ts and stays Node-only.',
-      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands)\\.ts$' },
+        'Every harness module except the six editor-glue files (harness.ts, settings.ts, editor-tools.ts, promptCommands.ts, copilotCommands.ts, sessionCommands.ts) runs in plain Node from scripts/ and the unit tests, with no extension host. It must not import host source outside src/vscode/harness/ (src/core and its own directory are fine). copilotCommands.ts joined in 2026-12-10: a palette-command wizard of the same kind as promptCommands.ts - its vscode-free logic lives in copilotSetup.ts and stays Node-only. sessionCommands.ts is that shape again (its reading and cutting live in sessionStore.ts). The exemption is per FILE and grudging: a new module with no vscode in it, gitignore.ts for instance, belongs to the Node-only half and must pass this rule.',
+      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands|sessionCommands)\\.ts$' },
       to: { path: '^src/(?!core/|vscode/harness/)' },
     },
     {
       name: 'harness-node-only-no-packages',
       severity: 'error',
       comment:
-        'The Node-only half of the harness may pull no npm package at all, which is also how the editor itself is banned: `vscode` resolves to node_modules/@types/vscode as npm-dev (same trick as core-no-undeclared-deps). Anything the harness needs from npm belongs in the core or in the dsh runtime it drives. This is why the GitHub Copilot credentials merge is a text merge (JSON is YAML by inclusion) and no yaml dependency rides in the package set.',
-      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands)\\.ts$' },
+        'The Node-only half of the harness may pull no npm package at all, which is also how the editor itself is banned: `vscode` resolves to node_modules/@types/vscode as npm-dev (same trick as core-no-undeclared-deps). Anything the harness needs from npm belongs in the core or in the dsh runtime it drives. This is why the GitHub Copilot credentials merge is a text merge (JSON is YAML by inclusion) and no yaml dependency rides in the package set. The six editor-glue files are exempt for the editor import ONLY — a module that keeps to node: built-ins, like harness/gitignore.ts, stays inside this rule and must keep passing it.',
+      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands|sessionCommands)\\.ts$' },
       to: { dependencyTypes: ['npm', 'npm-dev', 'npm-optional', 'npm-peer', 'npm-no-pkg', 'npm-unknown'] },
     },
     {

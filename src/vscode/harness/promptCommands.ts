@@ -16,7 +16,9 @@
  * - Set Harness Personality...  (Default / bundled voices / detected files / Load / Create / Edit current)
  * - Toggle Harness Prompt Recording (setting + live consent marker; refuses
  *   to turn ON with no workspace folder, because an opt-in with no legal
- *   destination would be a lie waiting for a victim)
+ *   destination would be a lie waiting for a victim; and when the workspace
+ *   IS a git repository whose `.vllm/` nothing ignores, says so and offers the
+ *   `.gitignore` line as a button - a tracked file is never edited quietly)
  * - Open Harness Recording    (this window's workspace recording; when the
  *   shared harness was prepared by another window's workspace, says exactly
  *   where the running recording lives instead of inventing an empty success)
@@ -45,9 +47,17 @@ import { readBridgeSettings } from './settings.js';
 import { HARNESS_VOICE_PRESETS } from './harnessPersonalities.js';
 import { readPidRecord } from './supervisor.js';
 import { isProcessAlive } from './ingest.js';
+import { addVllmToGitignore, checkVllmGitignore } from './gitignore.js';
 
 /** Subdirectory of global storage holding the user's harness personality files. */
 export const HARNESS_PERSONALITIES_DIR = 'harness-personalities';
+
+/** Said out loud on the ON answer whenever the workspace `.vllm/` is not
+ *  ignored, and the ONLY affordance this extension offers that edits a
+ *  repository: a button. A tracked file is never rewritten quietly - no click,
+ *  no write, however obviously the line belongs there. */
+const GITIGNORE_TIP = 'Tip: .vllm/ is not in .gitignore yet.';
+const GITIGNORE_ADD_BUTTON = 'Add .vllm/ to .gitignore';
 
 const isEnoent = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
 
@@ -373,10 +383,34 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
     log.info(headline);
   }
 
+  /**
+   * The one door through which this extension edits a repository, and it only
+   * ever opens on the click of `GITIGNORE_ADD_BUTTON`. The writer re-checks on
+   * its own, keeps every existing byte, and refuses a `.gitignore` that is a
+   * symlink - so a notification clicked twice, or clicked after another window
+   * already fixed the file, changes nothing a second time.
+   */
+  function addVllmIgnoreLine(workspaceRoot: string): void {
+    const added = addVllmToGitignore(workspaceRoot);
+    if (added.status === 'added') {
+      log.info(`added .vllm/ to ${added.path ?? path.join(workspaceRoot, '.gitignore')}`);
+      void vscode.window.showInformationMessage('DeepSeek Harness: added .vllm/ to .gitignore. Nothing else in that file was touched.');
+      return;
+    }
+    if (added.status === 'already-ignored') {
+      void vscode.window.showInformationMessage('DeepSeek Harness: .vllm/ is already ignored by this repository - nothing was written.');
+      return;
+    }
+    const reason = added.error ?? 'not a git repository';
+    log.error(`adding .vllm/ to .gitignore failed: ${reason}`);
+    void vscode.window.showWarningMessage(`DeepSeek Harness: could not add .vllm/ to .gitignore: ${reason}`);
+  }
+
   async function runToggleRecording(): Promise<void> {
     const cfg = vscode.workspace.getConfiguration('vllm-copilot.harness');
     const was = readBridgeSettings().captureSystemMessages;
     const next = !was;
+    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const dest = workspaceRecordingFile();
     if (next && !dest) {
       // An opt-in with no destination would only manufacture a confident lie.
@@ -424,9 +458,20 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
           `DeepSeek Harness prompt recording: ON in settings and consent. Heads-up: the running harness records to ANOTHER window's workspace (${owner}) - toggling here does not move the pen. Run **DeepSeek Harness: Restart** in this window to rebind recording to ${dest} (Start adopts the survivor and rebinds nothing).`,
         );
       } else {
-        void vscode.window.showInformationMessage(
-          `DeepSeek Harness prompt recording: ON. ${running ? 'The running harness records from its next request' : `Recording starts when the harness next starts${sync.folderExists ? '' : ' (its consent marker seeds at prepare)'}`}. ${where}.`,
-        );
+        // The recordings live in `.vllm/`, and `git add .` does not ask. The
+        // check is a read and costs nothing; the WRITE is the part that never
+        // happens without the click, so the ON answer names what is missing
+        // and hands the fix over as a button.
+        const offer = workspaceRoot !== undefined && checkVllmGitignore(workspaceRoot) === 'not-ignored';
+        const tip = offer ? ` ${GITIGNORE_TIP}` : '';
+        void vscode.window
+          .showInformationMessage(
+            `DeepSeek Harness prompt recording: ON. ${running ? 'The running harness records from its next request' : `Recording starts when the harness next starts${sync.folderExists ? '' : ' (its consent marker seeds at prepare)'}`}. ${where}.${tip}`,
+            ...(offer ? [GITIGNORE_ADD_BUTTON] : []),
+          )
+          .then((choice) => {
+            if (choice === GITIGNORE_ADD_BUTTON && workspaceRoot) addVllmIgnoreLine(workspaceRoot);
+          });
       }
     } else {
       const flag = readCaptureConsent(paths.captureFlag);

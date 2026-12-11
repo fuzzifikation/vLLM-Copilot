@@ -10,7 +10,7 @@ import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
 import { acquireStartLock } from './start-lock.js'
-import { INSTALL_STAMP_FILE, isSafeVersionSpec } from './runtime.js'
+import { INSTALL_STAMP_FILE, isDshRuntimeInstalled, isSafeVersionSpec } from './runtime.js'
 import { readPidRecord, probeHarness } from './supervisor.js'
 import { deletableWithin, directorySize, formatBytes } from './disk.js'
 import { spawn } from 'node:child_process'
@@ -25,6 +25,7 @@ import { runPreflight, type PrereqCheck } from './preflight.js'
 import { registryAdmission } from './snapshot.js'
 import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
+import { registerHarnessSessionCommands } from './sessionCommands.js'
 import { registerCopilotCommands } from './copilotCommands.js'
 import { recordExternalRequests } from '../state/externalUsage.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
@@ -459,7 +460,10 @@ async function openHarnessUrl(url: string, fresh = false): Promise<void> {
   await vscode.env.openExternal(vscode.Uri.parse(url))
 }
 
-export async function activateHarness(context: vscode.ExtensionContext): Promise<void> {
+export async function activateHarness(
+  context: vscode.ExtensionContext,
+  opts?: { onInstalledChange?: () => void },
+): Promise<void> {
   const logger = log()
   const version = String(context.extension.packageJSON.version ?? '0.0.0')
   const paths = bridgePaths(context.globalStorageUri.fsPath)
@@ -469,7 +473,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
   // arms no timer. The runtime stamp is the whole of the installed state, so it
   // gets exactly one reader, and that reader drives the pill, the ingest timer
   // and the sidebar section.
-  const isInstalled = (): boolean => existsSync(path.join(paths.runtime, INSTALL_STAMP_FILE))
+  const isInstalled = (): boolean => isDshRuntimeInstalled(paths.runtime)
   if (oldBridgeInstalled()) announceOldBridge()
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90)
@@ -752,6 +756,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
     if (installed || bridge.supervisor.running || starting) status.show()
     else status.hide()
     harnessTree.refresh()
+    opts?.onInstalledChange?.()
   }
 
   syncInstalledState()
@@ -1664,6 +1669,13 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
     // the harness, not on the per-model form. They answer even while the
     // harness is uninstalled (files and settings only; nothing starts itself).
     ...registerHarnessPromptCommands({ context, paths, log: logger, isInstalled }),
+    // The transcripts dsh's own menu can only archive: one janitor command,
+    // destructive behind one modal, and silent until it is called. It gets the
+    // ownership answer too - `running` is true exactly when THIS window spawned
+    // or adopted the process, so it is the honest test for whether the stop the
+    // janitor offers would do anything. A window that never took the harness
+    // has to send the user to the one that did.
+    ...registerHarnessSessionCommands({ paths, log: logger, canStopHere: () => bridge.supervisor.running }),
     // "Extra doors" (docs/harness.md law 8): the GitHub Copilot sign-in that
     // turns the always-enabled zero-route pi-ai adapter into a model source.
     ...registerCopilotCommands({

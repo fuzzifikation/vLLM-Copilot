@@ -39,6 +39,7 @@ import { maybeRunModelModeMigration } from './vscode/migrations/modelModeMigrati
 import { DashboardTreeProvider, DashboardDndController, registerOpenDashboardWebCommand } from './vscode/ui/dashboard.js';
 import { registerStatusBar } from './vscode/ui/statusBar.js';
 import { ServerSettingsViewProvider } from './vscode/ui/serverSettingsView.js';
+import { PrivacyTreeProvider } from './vscode/ui/privacyView.js';
 import { registerOpenDeepDiveCommand } from './vscode/ui/deepDiveView.js';
 import { registerOpenModelSelectorCommand } from './vscode/ui/modelSelectorView.js';
 import { registerConfigSchemaTool } from './vscode/copilot/configSchemaTool.js';
@@ -353,9 +354,21 @@ export async function activate(context: vscode.ExtensionContext) {
       vscode.window.registerWebviewViewProvider('vllm-copilot.serverSettings', serverSettingsView)
     );
 
+    // Privacy sidebar section (starts collapsed at the bottom of the V container):
+    // passive status over VS Code egress flags, debug logging & recording, plus
+    // one-click session cleanup and the on-demand "Where My Data Lives…" report.
+    // Dormant at rest: reads settings + one stamp, walks disk only on click.
+    const privacyTree = new PrivacyTreeProvider({
+      storageDir: context.globalStorageUri.fsPath,
+    });
+    context.subscriptions.push(
+      privacyTree,
+      vscode.window.createTreeView('vllm-copilot.privacy', { treeDataProvider: privacyTree }),
+    );
+
     // The DeepSeek Harness is an optional feature: its failure must not fail vLLM-Copilot.
     try {
-      await activateHarness(context);
+      await activateHarness(context, { onInstalledChange: () => privacyTree.refresh() });
     } catch (err) {
       outputChannel.appendLine(`[ERROR] DeepSeek Harness failed to activate: ${err instanceof Error ? err.message : String(err)}`);
     }

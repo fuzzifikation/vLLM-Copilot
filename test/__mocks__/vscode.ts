@@ -260,15 +260,39 @@ export class EventEmitter<T> {
   dispose(): void { this.listeners = []; }
 }
 
-// ── Theme / markdown classes ───────────────────────────────────────────────
-// Only what test-graph modules construct: hfDiscovery builds ThemeIcons.
-// The tree API (TreeItem/TreeDataProvider/ThemeColor/Command) left with CR-110 —
-// its only consumer, dashboard.ts, has no tests by design.
-export class ThemeIcon {
+// ── Theme / tree / markdown classes ────────────────────────────────────────
+export class ThemeColor {
   constructor(public readonly id: string) {}
+}
+export class ThemeIcon {
+  constructor(public readonly id: string, public readonly color?: ThemeColor) {}
 }
 export class MarkdownString {
   constructor(public readonly value?: string) {}
+}
+export enum TreeItemCollapsibleState { None = 0, Collapsed = 1, Expanded = 2 }
+export interface Command {
+  title: string;
+  command: string;
+  tooltip?: string;
+  arguments?: any[];
+}
+export class TreeItem {
+  id?: string;
+  description?: string | boolean;
+  tooltip?: string | MarkdownString;
+  iconPath?: ThemeIcon | string | Uri;
+  command?: Command;
+  contextValue?: string;
+  constructor(
+    public label: string,
+    public collapsibleState: TreeItemCollapsibleState = TreeItemCollapsibleState.None,
+  ) {}
+}
+export interface TreeDataProvider<T> {
+  readonly onDidChangeTreeData?: Event<T | undefined | null | void>;
+  getTreeItem(element: T): TreeItem | Thenable<TreeItem>;
+  getChildren(element?: T): ProviderResult<T[]>;
 }
 
 // ── workspace ──────────────────────────────────────────────────────────────
@@ -277,6 +301,8 @@ export const workspace: {
   workspaceFolders: readonly WorkspaceFolder[] | undefined;
   fs: { readDirectory(uri: Uri): Promise<[string, FileType][]>; readFile(uri: Uri): Promise<Uint8Array>; };
   onDidChangeConfiguration(listener: (e: ConfigurationChangeEvent) => any): Disposable;
+  onDidChangeWorkspaceFolders(listener: (e: unknown) => any): Disposable;
+  onDidSaveTextDocument(listener: (doc: { fileName: string }) => any): Disposable;
   openTextDocument(uri: Uri | string | { language?: string; content?: string }): Thenable<unknown>;
   // Test hooks (typed so tests can set them without casts).
   _mockConfig: any;
@@ -317,6 +343,8 @@ export const workspace: {
     },
   },
   onDidChangeConfiguration: () => ({ dispose: () => {} }),
+  onDidChangeWorkspaceFolders: () => ({ dispose: () => {} }),
+  onDidSaveTextDocument: () => ({ dispose: () => {} }),
   openTextDocument: (_uri: Uri | string | { language?: string; content?: string }) => Promise.resolve({}),
 };
 

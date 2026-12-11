@@ -5,8 +5,12 @@
  * isolation clause that matters most: these handlers may only ever touch
  * vllm-copilot.harness.* settings - never a Copilot model field. Synthetic
  * strings only.
+ *
+ * The `.gitignore` door is under test here too, and its rule is one line: an
+ * OFFER is not a WRITE. The recording answer may say that `.vllm/` is
+ * committable; only the click on its button may put a line into a repository.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -25,6 +29,11 @@ import {
 import { bridgePaths, type BridgePaths } from '../../src/vscode/harness/paths.js'
 
 const quietLog = { info: () => {}, warn: () => {}, error: () => {} }
+
+/** Let a toast's click handler run. A command resolves once it has SHOWN the
+ *  notification; whatever hangs off the button click lands one macrotask
+ *  later, exactly as it does in the editor. */
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 const w = vscode.window as any
 const c = vscode.commands as any
@@ -49,6 +58,10 @@ let paths: BridgePaths
 let context: { globalStorageUri: { fsPath: string } }
 let updates: { section: string; key: string; value: unknown; target: unknown }[]
 let infos: string[]
+/** The action buttons handed to every information toast. */
+let infoItems: string[]
+/** What the next information toast resolves to: the button this "user" clicked. */
+let infoChoice: string | undefined
 let warnings: string[]
 let errors: string[]
 let errorItems: string[]
@@ -106,18 +119,20 @@ beforeEach(() => {
   context = { globalStorageUri: { fsPath: path.join(root, 'globalStorage') } }
   updates = []
   infos = []
+  infoItems = []
   warnings = []
   errors = []
   errorItems = []
   logErrors = []
   opened = []
+  infoChoice = undefined
   quickPickResult = undefined
   installed = false
   ws.workspaceFolders = [{ uri: { fsPath: path.join(root, 'workspace') } }]
   mockSettings({})
   w.showQuickPick = async (items: any[]) => (quickPickResult ? quickPickResult(items) : undefined)
   w.showOpenDialog = async () => undefined
-  w.showInformationMessage = async (m: string) => { infos.push(m); return undefined }
+  w.showInformationMessage = async (m: string, ...items: string[]) => { infos.push(m); infoItems.push(...items); return infoChoice }
   w.showWarningMessage = async (m: string) => { warnings.push(m); return undefined }
   w.showErrorMessage = async (m: string, ...items: string[]) => { errors.push(m); errorItems.push(...items); return undefined }
   ws.openTextDocument = async (arg: any) => ({ untitled: true, arg })
@@ -449,6 +464,89 @@ describe('Toggle Harness Prompt Recording command', () => {
     await c._run('vllm-copilot.harness.toggleRecording')
     expect(infos.some((m) => m.includes('recording: ON') && m.includes('next starts'))).toBe(true)
     expect(warnings).toEqual([])
+  })
+
+  it('no offer outside a repository: the plain ON answer carries no button at all', async () => {
+    mkdirSync(paths.vllmc, { recursive: true })
+    register()
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    expect(infos.some((m) => m.includes('recording: ON'))).toBe(true)
+    expect(infoItems).toEqual([])
+    expect(existsSync(path.join(root, 'workspace', '.gitignore'))).toBe(false)
+  })
+
+  it('ON in a git workspace whose .vllm/ nothing ignores: OFFERS the fix and writes NOTHING until the click', async () => {
+    const workspaceRoot = path.join(root, 'workspace')
+    mkdirSync(path.join(workspaceRoot, '.git'), { recursive: true })
+    mkdirSync(paths.vllmc, { recursive: true })
+    const settings: any = { captureSystemMessages: false }
+    mockSettings(settings)
+    register()
+
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    // The whole honest ON answer is still there - the tip is an addition, not a
+    // replacement, and it never pushes the recording truth off the toast.
+    expect(infos.some((m) => m.includes('recording: ON') && m.includes('uninstalling the harness does not touch it'))).toBe(true)
+    expect(infos.some((m) => m.includes('.vllm/ is not in .gitignore yet'))).toBe(true)
+    expect(infoItems).toEqual(['Add .vllm/ to .gitignore'])
+    // An offer is not a write: no .gitignore, and still exactly one setting write.
+    expect(existsSync(path.join(workspaceRoot, '.gitignore'))).toBe(false)
+    expect(updates).toEqual([{ section: 'vllm-copilot.harness', key: 'captureSystemMessages', value: true, target: vscode.ConfigurationTarget.Global }])
+    expect(logErrors).toEqual([])
+
+    // The click is the door. Same command from OFF again, this time clicked.
+    infoChoice = 'Add .vllm/ to .gitignore'
+    infoItems = []
+    settings.captureSystemMessages = false
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    expect(readFileSync(path.join(workspaceRoot, '.gitignore'), 'utf8')).toBe('.vllm/\n')
+    expect(infos.some((m) => m.includes('added .vllm/ to .gitignore'))).toBe(true)
+    expect(logErrors).toEqual([])
+
+    // And the next ON has nothing left to say: the repo covers the folder now,
+    // so neither the tip nor the button returns, and the file is left alone.
+    infoChoice = undefined
+    infoItems = []
+    infos.length = 0
+    settings.captureSystemMessages = false
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    expect(infoItems).toEqual([])
+    expect(infos.some((m) => m.includes('.gitignore'))).toBe(false)
+    expect(readFileSync(path.join(workspaceRoot, '.gitignore'), 'utf8')).toBe('.vllm/\n')
+  })
+
+  it('ON in a repository that already ignores .vllm: no tip, no button, no byte moved', async () => {
+    const workspaceRoot = path.join(root, 'workspace')
+    mkdirSync(path.join(workspaceRoot, '.git'), { recursive: true })
+    writeFileSync(path.join(workspaceRoot, '.gitignore'), 'build/\n.vllm/\n', 'utf8')
+    mkdirSync(paths.vllmc, { recursive: true })
+    register()
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    expect(infos.some((m) => m.includes('recording: ON'))).toBe(true)
+    expect(infos.some((m) => m.includes('.gitignore'))).toBe(false)
+    expect(infoItems).toEqual([])
+    expect(readFileSync(path.join(workspaceRoot, '.gitignore'), 'utf8')).toBe('build/\n.vllm/\n')
+  })
+
+  it('a .gitignore this click may not write: the refusal is said and logged, never swallowed', async () => {
+    const workspaceRoot = path.join(root, 'workspace')
+    mkdirSync(path.join(workspaceRoot, '.git'), { recursive: true })
+    mkdirSync(path.join(workspaceRoot, '.gitignore')) // a DIRECTORY where the file belongs
+    mkdirSync(paths.vllmc, { recursive: true })
+    infoChoice = 'Add .vllm/ to .gitignore'
+    register()
+    await c._run('vllm-copilot.harness.toggleRecording')
+    await settled()
+    expect(warnings.some((m) => m.includes('could not add .vllm/ to .gitignore') && m.includes('not a regular file'))).toBe(true)
+    expect(logErrors.some((m) => m.includes('adding .vllm/ to .gitignore failed'))).toBe(true)
+    // Nothing half-written next door, and the directory is still an empty one.
+    expect(readdirSync(workspaceRoot).filter((name) => name.includes('.vllm-copilot-'))).toEqual([])
+    expect(readdirSync(path.join(workspaceRoot, '.gitignore'))).toEqual([])
   })
 })
 

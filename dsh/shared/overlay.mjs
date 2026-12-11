@@ -14,6 +14,10 @@
  * the WHOLE `config` of the targeted row. Restating `agent-default-model`
  * therefore has to carry every key it already had, not just provider+model, or
  * a future key added upstream would be silently dropped from the composed tree.
+ * One key is deliberately NOT carried blind: `reasoningEffort` names a thinking
+ * mode of the model the row names, and this generator is about to name its own,
+ * so that level is restated only when the model now aimed at offers it (see
+ * `restateDefaultModelEffort`).
  */
 
 /**
@@ -51,6 +55,92 @@ export const DEPENDENT_ROWS = [
 ]
 
 export const DEFAULT_MODEL_ROW = 'agent-default-model'
+
+/**
+ * The thinking level the default-model row pins, at exactly the row config's
+ * indent (a deeper one belongs to a nested map and stays verbatim, like the
+ * row's provider/model keys).
+ */
+const DEFAULT_EFFORT_KEY_LINE = /^ {4}['"]?reasoningEffort['"]?[ \t]*:[ \t]*(.*)$/
+
+/**
+ * Read one plain YAML scalar (`off`, "off", 'off'), or nothing at all. Anything
+ * structured, folded, anchored, commented, or otherwise unverifiable returns
+ * undefined, because the caller's fallback is to keep the line verbatim rather
+ * than guess at a shape it cannot rewrite.
+ * @param raw {string} the text after the colon
+ * @returns {string|undefined} the scalar's value, or undefined when unreadable
+ */
+function yamlScalar(raw) {
+  const text = String(raw ?? '').trim()
+  if (text === '' || '#&*|>{['.includes(text[0])) return undefined
+  const quote = text[0]
+  if (quote === '"' || quote === "'") {
+    if (text.length < 2 || text[text.length - 1] !== quote) return undefined
+    if (quote === "'") {
+      const inner = text.slice(1, -1)
+      return inner.includes("'") ? undefined : inner
+    }
+    try {
+      const parsed = JSON.parse(text)
+      return typeof parsed === 'string' ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }
+  // A trailing ` #` comment may or may not belong to the value; unreadable.
+  return /[ \t]#/.test(text) ? undefined : text
+}
+
+/**
+ * Decide what the restated default-model row says about the thinking level.
+ *
+ * `reasoningEffort` is the only key in that row that belongs to a MODEL rather
+ * than to the route, and the dump carries whatever the user last picked for
+ * whatever model the harness aimed at then - a Copilot model's `high`, a
+ * DeepSeek level, or a mode of this very model since renamed in Model Settings.
+ * The bridge re-aims provider and model every prepare, so carrying that name
+ * across restates a level the newly named model may not offer; dsh then starts
+ * the next new session with a thinking mode its own picker will not list, and
+ * the first message dies with `does not support reasoning effort "high"` until
+ * the user hand-picks one. So a level survives only when the target model
+ * actually offers it; otherwise the key is dropped and dsh falls back to the
+ * level the adapter publishes as that model's default.
+ * @param carried {string[]} the row's config lines, verbatim
+ * @param efforts {string[]|undefined} level ids the target model offers; absent
+ *   means unknown, which certifies nothing, so no level is restated
+ * @returns {{ lines: string[], effort: string|undefined, dropped: string|undefined }}
+ *   the lines to carry, the level to restate, and the level removed
+ */
+function restateDefaultModelEffort(carried, efforts) {
+  const lines = []
+  const seen = []
+  for (let i = 0; i < carried.length; i++) {
+    const match = carried[i].match(DEFAULT_EFFORT_KEY_LINE)
+    if (!match) {
+      lines.push(carried[i])
+      continue
+    }
+    // The key owns every more-indented line under it (a folded scalar, a
+    // sequence): dropping the key alone would orphan them into broken YAML.
+    let end = i + 1
+    while (end < carried.length && /^ {5,}\S/.test(carried[end])) end++
+    const value = yamlScalar(match[1])
+    if (value === undefined) {
+      for (; i < end; i++) lines.push(carried[i])
+      i--
+      continue
+    }
+    // An empty string IS a readable value (and a broken one: dsh would name it
+    // as a level), so it goes without a word. Only a real level name is reported.
+    if (value !== '') seen.push(value)
+    i = end - 1 // drop the key line and its continuation
+  }
+  // A duplicated key is last-one-wins for every YAML loader, so certify the last.
+  const last = seen.length ? seen[seen.length - 1] : undefined
+  const effort = last !== undefined && Array.isArray(efforts) && efforts.includes(last) ? last : undefined
+  return { lines, effort, ...((last !== undefined && effort === undefined) ? { dropped: last } : {}) }
+}
 
 /**
  * The Preview Notice row and the acknowledgement the client renders against.
@@ -215,10 +305,14 @@ export function rowConfigLines(dumpText, rowId) {
  * @param dumpText `--dump-config` output
  * @param opts.provider route provider id (default the bridge's `vllmc`)
  * @param opts.model snapshot model id to aim the agent at
+ * @param opts.efforts the thinking levels `opts.model` offers (its mode names);
+ *   a carried `reasoningEffort` is restated only when it names one of them.
+ *   Omit only when they are genuinely unknown: the safe answer then is no level
+ *   at all, which makes that model's own default apply.
  * @param opts.mcpEndpoint { url, token } of the editor control channel; omit
  *   to compose a harness without editor tools (rails, headless prepares)
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, mcpEndpoint } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mcpEndpoint } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -248,19 +342,23 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, mcpEndpoint 
   // Drop only the row's OWN provider/model keys (exactly the row config's
   // indent). A deeper provider/model belongs to a nested map and must travel
   // verbatim; an indent-blind filter used to delete those silently.
-  const carried = rowConfigLines(dumpText, DEFAULT_MODEL_ROW).filter(
-    (l) => !/^ {4}(provider|model):/.test(l),
-  )
+  const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
+  const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
+  // The thinking level travels through its own gate: it names a mode of a
+  // model, and this row is about to name a different one. See
+  // `restateDefaultModelEffort`.
+  const level = restateDefaultModelEffort(carried, efforts)
   lines.push(
     `- id: ${DEFAULT_MODEL_ROW}`,
     '  config:',
-    ...carried,
+    ...level.lines,
     // JSON quoting is YAML quoting: the model is a user-chosen display name,
     // and an unquoted "gpt: fast" turns the row into a broken mapping while
     // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
     // model; neither is acceptable for a name typed by a user.
     `    provider: ${JSON.stringify(provider)}`,
     `    model: ${JSON.stringify(model)}`,
+    ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
   )
 
   // State the Preview Notice acknowledgement (owner ruling 2026-10-05, see
@@ -300,7 +398,16 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, mcpEndpoint 
     presetMounts.push(row)
   }
 
-  return { yml: lines.join('\n') + '\n', disabled, skipped, presetMounts, provider, model }
+  return {
+    yml: lines.join('\n') + '\n',
+    disabled,
+    skipped,
+    presetMounts,
+    provider,
+    model,
+    ...level.effort === undefined ? {} : { effort: level.effort },
+    ...level.dropped === undefined ? {} : { effortDropped: level.dropped },
+  }
 }
 
 /**

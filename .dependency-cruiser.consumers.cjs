@@ -63,16 +63,16 @@ module.exports = {
       name: 'harness-node-only',
       severity: 'error',
       comment:
-        'Pre-compilation variant: harness modules other than the five editor-glue files (harness.ts, settings.ts, editor-tools.ts, promptCommands.ts, copilotCommands.ts) run in plain Node from scripts/ and the unit tests, so a type-only import of host source would still drag the editor into their graph. src/core and their own directory are fine.',
-      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands)\\.ts$' },
+        'Pre-compilation variant: harness modules other than the six editor-glue files (harness.ts, settings.ts, editor-tools.ts, promptCommands.ts, copilotCommands.ts, sessionCommands.ts) run in plain Node from scripts/ and the unit tests, so a type-only import of host source would still drag the editor into their graph. src/core and their own directory are fine. sessionCommands.ts joined as the sixth: same palette-command shape as promptCommands.ts and copilotCommands.ts, with its vscode-free logic in sessionStore.ts. The list is per FILE and grudging — a module with no vscode in it (gitignore.ts) stays under this rule.',
+      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands|sessionCommands)\\.ts$' },
       to: { path: '^src/(?!core/|vscode/harness/)' },
     },
     {
       name: 'harness-node-only-no-packages',
       severity: 'error',
       comment:
-        'Pre-compilation package gate for the same Node-only modules: no npm dependency of any kind, which is also how `vscode` is banned — it resolves to node_modules/@types/vscode as npm-dev (same trick as core-no-undeclared-deps).',
-      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands)\\.ts$' },
+        'Pre-compilation package gate for the same Node-only modules — the six editor-glue files excepted: no npm dependency of any kind, which is also how `vscode` is banned — it resolves to node_modules/@types/vscode as npm-dev (same trick as core-no-undeclared-deps). A harness module that keeps to node: built-ins, harness/gitignore.ts for instance, is not glue and stays inside this gate.',
+      from: { path: '^src/vscode/harness/', pathNot: '^src/vscode/harness/(harness|settings|editor-tools|promptCommands|copilotCommands|sessionCommands)\\.ts$' },
       to: { dependencyTypes: ['npm', 'npm-dev', 'npm-optional', 'npm-peer', 'npm-no-pkg', 'npm-unknown'] },
     },
   ],

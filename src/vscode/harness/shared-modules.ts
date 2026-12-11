@@ -14,13 +14,21 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 
 export interface OverlayModule {
-  buildOverlay(dumpText: string, input: { provider?: string; model: string; mcpEndpoint?: { url: string; token: string } }): {
+  buildOverlay(dumpText: string, input: {
+    provider?: string
+    model: string
+    /** Thinking levels the aimed-at model offers; see `dsh/shared/overlay.mjs`. */
+    efforts?: readonly string[]
+    mcpEndpoint?: { url: string; token: string }
+  }): {
     yml: string
     disabled: number
     skipped: string[]
     presetMounts: string[]
     provider: string
     model: string
+    effort?: string
+    effortDropped?: string
   }
   stripMcpChildLines(cfgLines: string[]): string[]
   mergePatchLayer(existing: string, overlayYml: string): string

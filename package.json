@@ -2,7 +2,7 @@
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
   "description": "vLLM (& OpenRouter) integration for GitHub Copilot & Agents window on self-hosted and remote servers (supports full featureset of vLLM, OpenRouter and Copilot). No subscription, no telemetry, no work content to any third party. Dashboard UI with full statistics of your servers. Optionally runs the same models in the built-in DeepSeek Harness agent, Copilot not required.",
-  "version": "1.40.3",
+  "version": "1.40.4",
   "type": "module",
   "license": "MIT",
   "author": "Dieter Schwarzmann <info@systemwissenschaften.de>",
@@ -96,6 +96,12 @@
           "type": "webview",
           "name": "Model Settings",
           "icon": "$(settings-gear)"
+        },
+        {
+          "id": "vllm-copilot.privacy",
+          "name": "Privacy",
+          "icon": "$(shield)",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -198,7 +204,7 @@
       {
         "command": "vllm-copilot.openLogFile",
         "title": "Open Log File",
-        "category": "vLLM-Copilot"
+        "category": "vLLM-Copilot: Utilities"
       },
       {
         "command": "vllm-copilot.configureUtilityModel",
@@ -208,7 +214,7 @@
       {
         "command": "vllm-copilot.clearLogFiles",
         "title": "Clear Log Files",
-        "category": "vLLM-Copilot"
+        "category": "vLLM-Copilot: Utilities"
       },
       {
         "command": "vllm-copilot.cleanCopilotSessions",
@@ -273,7 +279,7 @@
       {
         "command": "vllm-copilot.resetUsage",
         "title": "Reset Usage",
-        "category": "vLLM-Copilot"
+        "category": "vLLM-Copilot: Utilities"
       },
       {
         "command": "vllm-copilot.configureCost",
@@ -289,6 +295,12 @@
         "command": "vllm-copilot.harness.uninstall",
         "title": "Uninstall Harness",
         "category": "DeepSeek Harness"
+      },
+      {
+        "command": "vllm-copilot.harness.cleanSessions",
+        "title": "Clean Sessions…",
+        "category": "DeepSeek Harness",
+        "icon": "$(trash)"
       },
       {
         "command": "vllm-copilot.harness.start",
@@ -430,8 +442,12 @@
           "when": "vllm-copilot.harness.installed"
         },
         {
+          "command": "vllm-copilot.harness.cleanSessions",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
           "command": "vllm-copilot.harness.start",
-          "when": "!vllm-copilot.harness.running"
+          "when": "false"
         },
         {
           "command": "vllm-copilot.harness.stop",
@@ -447,11 +463,43 @@
         },
         {
           "command": "vllm-copilot.harness.openNewView",
-          "when": "vllm-copilot.harness.running"
+          "when": "false"
         },
         {
           "command": "vllm-copilot.harness.openInBrowser",
           "when": "vllm-copilot.harness.running || vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.showLogs",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.report",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.sweepStaleTabs",
+          "when": "false"
+        },
+        {
+          "command": "vllm-copilot.harness.openSettings",
+          "when": "false"
+        },
+        {
+          "command": "vllm-copilot.harness.setPersonality",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.toggleRecording",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.openRecording",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.addCopilotModels",
+          "when": "vllm-copilot.harness.installed"
         }
       ],
       "view/title": [

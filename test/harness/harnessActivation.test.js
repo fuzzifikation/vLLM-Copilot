@@ -1168,3 +1168,28 @@ describe('openInBrowser and optional autoStart', () => {
     expect(edges.preflight).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('manifest commandPalette gating (dormant until installed)', () => {
+  it('exposes only Install or Update Harness in the Command Palette before the harness is installed', () => {
+    const pkg = JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8'))
+    const harnessCmds = pkg.contributes.commands
+      .map((entry) => entry.command)
+      .filter((id) => id.startsWith('vllm-copilot.harness.'))
+    const paletteById = new Map(
+      pkg.contributes.menus.commandPalette.map((entry) => [entry.command, entry.when]),
+    )
+    // Every harness command other than Install/Update must carry an explicit
+    // palette gate (installed, running, or false) so a user who never installed
+    // the harness is not greeted by a wall of harness commands in Ctrl+Shift+P.
+    const ungated = harnessCmds.filter((id) => {
+      if (id === 'vllm-copilot.harness.installOrUpdate') return false
+      const when = paletteById.get(id)
+      return !when || (when !== 'false' && !when.includes('vllm-copilot.harness.installed') && !when.includes('vllm-copilot.harness.running')) || when === '!vllm-copilot.harness.running'
+    })
+    expect(ungated).toEqual([])
+    expect(paletteById.get('vllm-copilot.harness.start')).toBe('false')
+    expect(paletteById.get('vllm-copilot.harness.openNewView')).toBe('false')
+    expect(paletteById.get('vllm-copilot.harness.openSettings')).toBe('false')
+    expect(paletteById.get('vllm-copilot.harness.sweepStaleTabs')).toBe('false')
+  })
+})

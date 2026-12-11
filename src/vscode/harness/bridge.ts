@@ -382,7 +382,15 @@ export class Bridge {
     })).stdout
     const snapshot = this.readSnapshotDefault()
     const mcpEndpoint = this.deps.controlEndpoint?.()
-    const result = overlay.buildOverlay(dump, { provider: 'vllmc', model: snapshot.defaultModelId, ...(mcpEndpoint ? { mcpEndpoint } : {}) })
+    const result = overlay.buildOverlay(dump, {
+      provider: 'vllmc',
+      model: snapshot.defaultModelId,
+      // The dump carries whatever thinking level the user last picked for
+      // whatever model the harness aimed at then. The row is about to name THIS
+      // model, so only this model's own modes may travel into it.
+      ...(snapshot.efforts.length ? { efforts: snapshot.efforts } : {}),
+      ...(mcpEndpoint ? { mcpEndpoint } : {}),
+    })
     const patchFile = path.join(this.deps.paths.profile, 'cordis.patch.yml')
     const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
     const merged = overlay.mergePatchLayer(existing, result.yml)
@@ -403,6 +411,15 @@ export class Bridge {
       `patch layer regenerated: ${result.disabled} rows disabled, default model "${snapshot.wireLabel}", ` +
         (mcpEndpoint ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (no control channel)'),
     )
+    // The invisible half of aiming a default model. Without the drop the user
+    // meets the stale level as their first message of every new session:
+    // `does not support reasoning effort "high"`, with a mode to pick by hand.
+    if (result.effortDropped !== undefined) {
+      this.deps.log.info(
+        `default model "${snapshot.wireLabel}" does not offer the thinking mode "${result.effortDropped}" the profile carried, ` +
+          `so new sessions start on its own default${snapshot.efforts.length ? ` (it offers: ${snapshot.efforts.join(', ')})` : ''}`,
+      )
+    }
     // A module namespace object is frozen, so the row count travels beside it
     // rather than being stamped onto it.
     return { ...overlay, disabled: result.disabled }
@@ -411,12 +428,15 @@ export class Bridge {
   /**
    * Read the default model back from the snapshot we just wrote instead of
    * re-deriving it, so the overlay's `agent-default-model` row and the
-   * snapshot's `defaultModelId` can never disagree.
+   * snapshot's `defaultModelId` can never disagree. The model's mode names come
+   * along for the same reason: they are the thinking levels dsh may put on that
+   * row, and re-deriving them from the editor registry would let the row and
+   * the adapter's advertised ladder disagree by however the registry drifted.
    */
-  private readSnapshotDefault(): { defaultModelId: string; wireLabel: string } {
+  private readSnapshotDefault(): { defaultModelId: string; wireLabel: string; efforts: string[] } {
     const parsed = JSON.parse(readFileSync(this.deps.paths.snapshot, 'utf8')) as {
       defaultModelId?: string
-      config?: { models?: Array<{ id?: string; vllmModelId?: string; displayName?: string }> }
+      config?: { models?: Array<{ id?: string; vllmModelId?: string; displayName?: string; modelModes?: Record<string, unknown> }> }
     }
     const defaultModelId = parsed.defaultModelId
     if (typeof defaultModelId !== 'string' || !defaultModelId) {
@@ -424,7 +444,9 @@ export class Bridge {
     }
     const model = parsed.config?.models?.find((m) => m.id === defaultModelId)
     const wireLabel = model?.vllmModelId || model?.displayName || 'configured default'
-    return { defaultModelId, wireLabel }
+    const modes = model?.modelModes
+    const efforts = modes && typeof modes === 'object' && !Array.isArray(modes) ? Object.keys(modes) : []
+    return { defaultModelId, wireLabel, efforts }
   }
 
   /**

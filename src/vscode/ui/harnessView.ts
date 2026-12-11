@@ -85,6 +85,9 @@ const GROUPS: readonly GroupSpec[] = [
     commands: [
       'vllm-copilot.harness.installOrUpdate',
       'vllm-copilot.harness.openSettings',
+      // Sessions go before the whole home does: this is the one a user reaches
+      // for when the harness sidebar will only ever archive.
+      'vllm-copilot.harness.cleanSessions',
       'vllm-copilot.harness.uninstall',
     ],
   },
@@ -111,6 +114,7 @@ const SIDEBAR_META: Record<string, { label?: string; description?: string; icon:
   [FEEDBACK_COMMAND]: { label: 'Report an Issue', icon: 'comment-discussion' },
   'vllm-copilot.harness.installOrUpdate': { label: 'Install or Update\u2026', icon: 'cloud-download' },
   'vllm-copilot.harness.openSettings': { label: 'Settings', icon: 'gear' },
+  'vllm-copilot.harness.cleanSessions': { label: 'Clean Sessions\u2026', icon: 'clear-all' },
   'vllm-copilot.harness.uninstall': { label: 'Uninstall', icon: 'trash' },
 };
 
