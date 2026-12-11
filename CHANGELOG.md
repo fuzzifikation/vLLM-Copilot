@@ -2,17 +2,10 @@
 
 ## v1.40.3
 
-DeepSeek Harness now opens clicked files and diffs directly in your active editor window (VS Code, VS Code Insiders, VSCodium, etc.) as pinned tabs beside the harness panel instead of inside DSH's preview sidebar or spawning a separate VS Code instance.
-
 ### Added
 
-- **Host editor as the default file opener inside DeepSeek Harness (`vllm-copilot.harness.openFilesInEditor`).** Clicking a file link in harness chat (preserving `#L24` line jumps), in the harness workspace tree, or on deliverable preview links opens the file directly in the current editor window via the authenticated extension control channel — working identically across Windows, macOS, Linux, WSL, Remote-SSH, VS Code Insiders, and VSCodium with zero sidebar flicker and automatic fallback to DSH preview when offline or disabled. Defaults to `code` (code and text files open in your editor while images, PDFs, and Office documents stay in DSH's built-in preview); also supports `all` and `off`, applied on the next click with no harness restart.
-- **Editor-aware context menus and toolbar controls.** Adds **Open in VS Code** / **Open in VSCodium** (dynamically named from the running editor) and **Open Git Diff** to harness file context menus, plus DSH-themed open buttons in the Document Preview toolbar, Edited Files cards, and Changed-Files review tab.
-
-### Changed
-
-- **Side-by-side, non-replacing file opens from the harness.** Files and diffs opened from the harness (both user clicks and agent `editor_open_file` / `editor_open_diff` calls) open with `preview: false` in a non-DSH editor group — splitting beside the harness panel (or VSCodium Simple Browser) when needed, reusing an existing code group for subsequent files, and reusing an existing tab for the same file so consecutive opens never cover DSH or replace each other.
-- **DSH's own native "Open in Visual Studio Code" / default-app file actions route to the current window.** Intercepts `sessionController.openWorkspacePath` for VS Code-family applications and OS-default file opens so clicking DSH's built-in file-open actions no longer spawns a new window or launches regular VS Code when working in VS Code Insiders or VSCodium, while **Reveal in File Explorer** / Finder and non-editor apps continue to run natively.
+- **Open DeepSeek Harness files directly in your editor (`vllm-copilot.harness.openFilesInEditor`).** Clicking code or text file links in harness chat (with line jumps) or the workspace tree now opens them in your current VS Code, VS Code Insiders, or VSCodium window as separate tabs beside the harness panel, instead of covering the chat or launching a second window. Images, PDFs, and Office files stay in DSH preview by default (`code`); switch to `all` or `off` anytime with no harness restart.
+- **Quick editor actions in DSH.** Adds **Open in VS Code** / **VSCodium** and **Open Git Diff** to harness file context menus, plus open buttons on Document Preview, Edited Files cards, and the review tab.
 
 ## v1.40.2
 
