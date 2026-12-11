@@ -121,6 +121,11 @@ describe('the prerequisite probe', () => {
     expect(nodeCheck(checks).summary).toMatch(/^v?\d+\.\d+\.\d+ at /)
   })
 
+  // Five real preflight runs, each spawning node, npm and pnpm through a shell,
+  // which on Windows is ~1s per tool: comfortably past vitest's 5s default on a
+  // warm machine and over it the moment the box is busy. The generosity hides
+  // nothing, because every spawn inside runPreflight carries its own 15-20s
+  // timeout, so a wedged tool still fails loudly, just on its own clock.
   it('refuses to guess when the certification states no readable floor', async () => {
     const broken = [
       { case: 'no field at all', contents: { pinned: '0.2.2-rc.1' } },
@@ -140,7 +145,7 @@ describe('the prerequisite probe', () => {
       expect(node.fix, label).toMatch(/[Uu]pdate or reinstall vLLM-Copilot/)
       expect(node.fix, label).not.toMatch(/scripts[\\/]/)
     }
-  })
+  }, 60_000)
 
   it('names the missing metadata file instead of defaulting to a number', async () => {
     const missing = mkdtempSync(path.join(tmpdir(), 'dsh-empty-'))

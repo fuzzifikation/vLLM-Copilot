@@ -20,8 +20,8 @@
  * that fails mid-action is explained rather than swallowed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -194,7 +194,10 @@ const mock = vi.hoisted(() => {
     showWarningMessage: async (message, ...args) => {
       const options = typeof args[0] === 'string' || args.length === 0 ? undefined : args[0]
       rec.warnings.push({ message, options, items: options ? args.slice(1) : args })
-      return rec.warningReply
+      // A case whose flow opens two modals in a row needs to answer each one
+      // differently, so a function is asked per message; anything else is the
+      // single answer every existing case uses.
+      return typeof rec.warningReply === 'function' ? rec.warningReply(message, options) : rec.warningReply
     },
     showErrorMessage: async (message, ...items) => {
       rec.errors.push({ message, items })
@@ -347,6 +350,17 @@ const edges = vi.hoisted(() => ({
   url: undefined,
   /** Whether it pretends that live harness belongs to ANOTHER window. */
   adopted: false,
+  /** Pids the fake process table reports as running from the harness home. */
+  holders: [],
+  /** Every sweep an uninstall asked for, so the consent gate can be asserted. */
+  swept: vi.fn(async () => {}),
+  /**
+   * A stand-in for the real tree delete, for the reporting cases: an uninstall
+   * can be shown a walk that "failed" while the folder did or did not go, with
+   * no real process parked anywhere (removeTree.test.ts owns that ground).
+   * Null means the real walk.
+   */
+  removeTree: null,
 }))
 
 vi.mock('../../src/vscode/harness/preflight.js', async (importOriginal) => ({
@@ -380,10 +394,21 @@ vi.mock('../../src/vscode/harness/supervisor.js', async (importOriginal) => {
       return edges.adopted
     }
     setBinPath() {}
-    adopt() {}
-    dropAdoption() {}
+    adopt() {
+      // Model what adoption does to the real supervisor's state, so the
+      // uninstall take-over flow can be driven end to end: a window that
+      // adopted sees the harness as running and as borrowed.
+      edges.running = true
+      edges.adopted = true
+    }
+    dropAdoption() {
+      edges.running = false
+      edges.adopted = false
+    }
     recordOwnProfileWrite() {}
     release() {
+      edges.running = false
+      edges.adopted = false
       edges.released()
     }
     start() {
@@ -393,7 +418,27 @@ vi.mock('../../src/vscode/harness/supervisor.js', async (importOriginal) => {
       return edges.stopped()
     }
   }
-  return { ...real, Supervisor: DisarmedSupervisor }
+  return {
+    ...real,
+    Supervisor: DisarmedSupervisor,
+    // The real query walks the live process table through a shell; no suite may
+    // run it, and an uninstall must still be testable with holders named.
+    findHarnessProcesses: () => Promise.resolve(edges.holders),
+    sweepDetachedHarnesses: (home) => {
+      edges.swept(home)
+      return Promise.resolve()
+    },
+  }
+})
+
+vi.mock('../../src/vscode/harness/disk.js', async (importOriginal) => {
+  const real = await importOriginal()
+  return {
+    ...real,
+    // Real walk by default; the reporting cases swap in a delete that fails
+    // with the folder gone, emptied, or holding survivors.
+    removeTree: (root, opts) => (edges.removeTree ?? real.removeTree)(root, opts),
+  }
 })
 
 const { INSTALL_STAMP_FILE } = await import('../../src/vscode/harness/runtime.js')
@@ -499,6 +544,10 @@ beforeEach(() => {
   // And a leaked adoption would make it believe that harness belongs to someone
   // else, which silences every stop the cases below expect.
   edges.adopted = false
+  // And a leaked process table would make every uninstall believe strangers
+  // still live in its folder.
+  edges.holders = []
+  edges.swept.mockClear()
   recorder.openedExternal = []
   recorder.asExternalCalls = 0
   storage = mkdtempSync(path.join(tmpdir(), 'dsh-activation-'))
@@ -1070,14 +1119,42 @@ describe('a harness another window owns', () => {
     edges.running = false
   })
 
-  it('refuses Uninstall while that pid lives and leaves the tree standing', async () => {
-    await runCommand('vllm-copilot.harness.uninstall')
-    await settle()
-    expect(recorder.warnings.map((w) => w.message)).toEqual(['The DeepSeek Harness is running (started from another window); stop it there first.'])
-    // No modal was offered, no stop was ordered, nothing was deleted.
-    expect(recorder.warnings.some((w) => w.options?.modal)).toBe(false)
+  // These cross the stop confirmation, so they run the command directly:
+  // `runCommand` swallows a rejection, and a takeover that died for a boring
+  // reason must not look like a pass.
+  const uninstall = () =>
+    recorder.commands.get('vllm-copilot.harness.uninstall')().then(
+      () => undefined,
+      (err) => String(err),
+    )
+
+  it('asks to stop a harness this window never started, and hands it back untouched when the user declines', async () => {
+    expect(await uninstall()).toBeUndefined()
+    const stop = recorder.warnings.find((w) => w.items?.includes('Stop and continue'))
+    expect(stop).toBeDefined()
+    expect(stop.options.modal).toBe(true)
+    // It says plainly who really runs it - the other window, or one that has
+    // already closed - and that the stop happens HERE, which is the whole
+    // point: "stop it there first" used to be a dead end when there was no
+    // there any more.
+    expect(stop.message).toContain('not this one')
     expect(edges.stopped).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([])
+    // The take-over made for this modal goes straight back: harness, record
+    // and tree all untouched.
+    expect(edges.released).toHaveBeenCalledTimes(1)
     expect(existsSync(path.join(storage, 'dsh-home', 'runtime', INSTALL_STAMP_FILE))).toBe(true)
+  })
+
+  it('stops a harness another window started once the user says so, then deletes the home', async () => {
+    recorder.warningReply = (message) =>
+      message === 'Uninstall the DeepSeek Harness?' ? 'Uninstall' : message.includes('not this one') ? 'Stop and continue' : undefined
+    expect(await uninstall()).toBeUndefined()
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    expect(edges.released).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([])
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(true)
   })
 
   it('refuses Install or Update before the prereq probe, the picker and any write', async () => {
@@ -1191,5 +1268,236 @@ describe('manifest commandPalette gating (dormant until installed)', () => {
     expect(paletteById.get('vllm-copilot.harness.openNewView')).toBe('false')
     expect(paletteById.get('vllm-copilot.harness.openSettings')).toBe('false')
     expect(paletteById.get('vllm-copilot.harness.sweepStaleTabs')).toBe('false')
+  })
+})
+
+describe('opening a harness that is not installed', () => {
+  // Every start path installs a missing runtime from npm, which is right for
+  // Start and Install and wrong for "show me what is there". The palette and the
+  // sidebar gate these commands on `installed || running`, and that context key
+  // refreshes only when a window regains focus, so a second window nobody has
+  // looked at since another window uninstalled still offers them - and running one
+  // pulled the whole harness back down, which reads as an uninstall that failed.
+  const openers = ['vllm-copilot.harness.open', 'vllm-copilot.harness.openNewView', 'vllm-copilot.harness.openInBrowser']
+  for (const command of openers) {
+    it(`${command} names the missing harness instead of installing one`, async () => {
+      setInstalled(false)
+      await activateHarness(context)
+      clearNotices()
+      // Configured, so the answer below cannot be the model gate answering first.
+      recorder.registry = { servers: [SERVER], models: [MODEL] }
+      await runCommand(command)
+
+      expect(recorder.infos.some((m) => m.includes('not installed'))).toBe(true)
+      expect(edges.runtime).not.toHaveBeenCalled()
+      expect(edges.started).not.toHaveBeenCalled()
+      expect(recorder.progress).toBe(0)
+      expect(recorder.openedExternal).toEqual([])
+    })
+  }
+})
+
+describe('an uninstall that meets a harness nobody recorded', () => {
+  // The pid record cannot prove the folder is free: it names one launcher, and it
+  // is cleared BEFORE the kill that launcher authorises, while dsh servers and
+  // session processes detach from it entirely. So an uninstall asks the process
+  // table, and ends what it finds only on the user's word.
+  //
+  // These are the first cases in this file to cross the confirm into a real
+  // delete, so they run the command directly: `runCommand` swallows a rejection,
+  // and a delete that died for a boring reason must not look like a pass.
+  const ready = (holders, answer) => {
+    setInstalled(true)
+    // The start lock lives in the profile directory, which a real install always
+    // leaves behind; `setInstalled` writes only the runtime stamp.
+    mkdirSync(path.join(storage, 'dsh-home', 'vllmc'), { recursive: true })
+    edges.holders = holders
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : answer)
+  }
+  const uninstall = () =>
+    recorder.commands.get('vllm-copilot.harness.uninstall')().then(
+      () => undefined,
+      (err) => String(err),
+    )
+
+  it('names the unrecorded processes and ends them once the user agrees', async () => {
+    await activateHarness(context)
+    clearNotices()
+    // One launcher and one process that merely has the path in its arguments: the
+    // consent dialog has to show WHICH, because it cannot tell them apart either.
+    ready([{ pid: 4242, name: 'node.exe' }, { pid: 4243, name: 'cmd.exe' }], 'End them and continue')
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.warnings.some((w) => w.message.includes('cmd.exe (pid 4243)'))).toBe(true)
+    expect(edges.swept).toHaveBeenCalledTimes(1)
+    expect(String(edges.swept.mock.calls[0][0]).endsWith('dsh-home')).toBe(true)
+    expect(recorder.errors).toEqual([])
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(true)
+  })
+
+  it('deletes nothing while the user will not end them', async () => {
+    await activateHarness(context)
+    clearNotices()
+    ready([{ pid: 4242, name: 'node.exe' }], undefined)
+
+    expect(await uninstall()).toBeUndefined()
+    expect(edges.swept).not.toHaveBeenCalled()
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(false)
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+
+  it('deletes straight away, and says nothing about processes, when the table is clear', async () => {
+    await activateHarness(context)
+    clearNotices()
+    ready([], 'End them and continue')
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.warnings.some((w) => w.message.includes('name that folder in their command line'))).toBe(false)
+    expect(edges.swept).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([])
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+  })
+})
+
+describe('a delete that stopped short', () => {
+  // The failure mode that actually bites on Windows: the child-by-child walk
+  // takes every file, the last delete - the folder itself - is refused, and
+  // the report used to call the whole thing failed while every byte of the
+  // harness was already gone. (Measured 2026-12-11: the user restarted VS
+  // Code to find an uninstalled harness behind a FAILED toast.) These cases
+  // drive the reporting layer with a stand-in delete, because the walk
+  // itself and its real parked-holder case belong to removeTree.test.ts.
+  const uninstall = () =>
+    recorder.commands.get('vllm-copilot.harness.uninstall')().then(
+      () => undefined,
+      (err) => String(err),
+    )
+  const EPERM = () => Object.assign(new Error("EPERM: operation not permitted, access denied '" + path.join(storage, 'dsh-home') + "'"), { code: 'EPERM' })
+  const startFlow = () => {
+    setInstalled(true)
+    mkdirSync(path.join(storage, 'dsh-home', 'vllmc'), { recursive: true })
+    writeFileSync(path.join(storage, 'dsh-home', '.credentials.yaml'), 'a secret', 'utf8')
+  }
+  afterEach(() => {
+    edges.removeTree = null
+  })
+
+  it('reports an uninstalled harness, not a failure, when the folder finally gave way', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    edges.removeTree = async (root) => {
+      rmSync(root, { recursive: true, force: true }) // the walk got everything...
+      throw EPERM() // ...and the last attempt still reported a denial
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.errors).toEqual([])
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(true)
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+  })
+
+  it('says every file is gone and offers the empty folder when only the shell is held', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    edges.removeTree = async (root) => {
+      for (const name of readdirSync(root)) rmSync(path.join(root, name), { recursive: true, force: true })
+      throw EPERM() // something stands inside the folder itself
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) {
+        // The user closed the terminal between the report and the click.
+        edges.removeTree = null
+        return 'Remove Empty Folder'
+      }
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.errors).toEqual([])
+    const report = recorder.warnings.find((w) => w.items?.includes('Remove Empty Folder'))
+    expect(report).toBeDefined()
+    expect(report.message).toContain('every file')
+    // Nothing of the user's survived the walk, and the click takes the shell.
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+    expect(recorder.infos.some((m) => m.includes('empty harness folder is gone'))).toBe(true)
+  })
+
+  it('still reports a real failure with the survivors named when files remain', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    edges.removeTree = async () => {
+      throw EPERM() // nothing went at all
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(false)
+    const failure = recorder.errors.find((e) => e.items?.includes('Try Again'))
+    expect(failure).toBeDefined()
+    expect(failure.message).toContain('NOT fully uninstalled')
+    expect(failure.message).toContain('.credentials.yaml')
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+})
+
+describe('an uninstall that finds nothing to delete', () => {
+  it('answers "not installed" instead of the junction refusal when the folder is gone', async () => {
+    // The stale-palette case: another window already deleted the home, or a
+    // "Try Again" landed after the folder finally gave way. `deletableWithin`
+    // reads a missing folder exactly like a planted junction, and the
+    // something-replaced-that-folder alarm at a finished uninstall is a lie.
+    setInstalled(false)
+    await activateHarness(context)
+    clearNotices()
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+
+    await recorder.commands.get('vllm-copilot.harness.uninstall')()
+    expect(recorder.warnings).toEqual([])
+    expect(recorder.errors).toEqual([])
+    expect(recorder.progress).toBe(0)
+    expect(recorder.infos.some((m) => m.includes('not installed'))).toBe(true)
+  })
+
+  it('refuses while another window is mid-install or mid-boot under the start lock', async () => {
+    setInstalled(true)
+    const vllmc = path.join(storage, 'dsh-home', 'vllmc')
+    mkdirSync(vllmc, { recursive: true })
+    // A live holder that is NOT this process: a node parked for half a minute
+    // is the booting peer. A takeover or a process sweep under it would kill
+    // its boot and then refuse to delete, so nothing here may run.
+    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true })
+    try {
+      writeFileSync(path.join(vllmc, 'start.lock'), `${holder.pid}\n`, 'utf8')
+      await activateHarness(context)
+      clearNotices()
+
+      await recorder.commands.get('vllm-copilot.harness.uninstall')()
+      expect(recorder.warnings.map((w) => w.message)).toEqual([
+        'Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.',
+      ])
+      expect(recorder.progress).toBe(0)
+      expect(existsSync(path.join(storage, 'dsh-home', 'runtime', INSTALL_STAMP_FILE))).toBe(true)
+    } finally {
+      holder.kill()
+    }
+  })
+
+  it('clears an empty shell a held delete left behind, at activation', async () => {
+    // The next activation is the moment nothing holds the shell any more,
+    // and this is the deferral that finishes the uninstall nobody clicked.
+    mkdirSync(path.join(storage, 'dsh-home'), { recursive: true })
+    await activateHarness(context)
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+  })
+
+  it('leaves a non-empty debris folder standing at activation', async () => {
+    mkdirSync(path.join(storage, 'dsh-home', 'vllmc'), { recursive: true })
+    await activateHarness(context)
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
   })
 })

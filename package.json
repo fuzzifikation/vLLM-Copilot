@@ -2,7 +2,7 @@
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
   "description": "Use self-hosted vLLM (and OpenAI-compatible) & OpenRouter models in GitHub Copilot & Agents window, or in the optional local DeepSeek Harness (no Copilot or DeepSeek cloud). Privacy-first, zero telemetry, no subscriptions, live server metrics.",
-  "version": "1.40.4",
+  "version": "1.40.5",
   "type": "module",
   "license": "MIT",
   "author": "Dieter Schwarzmann <info@systemwissenschaften.de>",

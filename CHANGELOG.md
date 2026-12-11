@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.40.5
+
+### Changed
+
+- **The DeepSeek Harness install shows its work.** Installing or updating the harness, and the first start after an install, now streams npm's and pnpm's own output live into the **DeepSeek Harness** output panel, which opens by itself the moment an installer starts talking (and stays closed on a warm start, where nothing is downloaded at all). The progress card carries an elapsed clock, so a first run reads as `installing the harness runtime · 1:12` with new lines arriving behind it instead of one frozen sentence about 1-2 minutes. Registry credentials in a custom `.npmrc` are redacted before anything reaches the panel.
+- **Uninstall survives a folder Windows will not give up.** When deleting the harness home is refused, the delete now works through it child by child instead of repeating the same whole-tree attempt, private bytes first (`.credentials.yaml`, session transcripts, uploads) and the 1.1 GB package tree last, so a terminal or Explorer window standing inside the folder can no longer keep your own data on disk while the uninstall fails. The report says what is still in there and where the folder is; closing what is standing in it and pressing **Try Again** finishes it.
+- **A finished uninstall is now reported as finished.** The report reads the folder, not the error code: when every file is gone and only the empty folder remains (a program standing inside holds even that), you get **uninstalled** with a **Remove Empty Folder** button - and whatever you click, the next editor start deletes the shell. An uninstall that found the folder already deleted, or met a window still installing the harness, answers with plain news instead of an alarm.
+- **Uninstall from any window, even the one that did not start the harness.** Instead of telling you to "stop it in the other window first" - a dead end when that window has since reloaded or closed - the uninstall offers to stop the running harness itself, with its own confirmation naming any in-flight requests.
+
 ## v1.40.4
 
 ### Added

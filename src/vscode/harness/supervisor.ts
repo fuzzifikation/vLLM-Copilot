@@ -157,6 +157,97 @@ function waitForProcess(child: ChildProcess, timeoutMs: number): Promise<void> {
   })
 }
 
+/** A live process that names the harness home, with the image it really runs. */
+export type HarnessProcess = { pid: number; name: string }
+
+/**
+ * The processes whose command line names this DSH_HOME, each with its image name.
+ *
+ * The pid record cannot answer the question "is anything running under this
+ * home". It names one launcher; it is deliberately cleared BEFORE the kill that
+ * launcher authorises; and dsh servers and session processes detach from the
+ * launcher, so a home can be full of live processes no record mentions. Windows
+ * then denies deleting the folder while an uninstall stands there insisting
+ * nothing runs. That question needs the process table, not the record.
+ *
+ * Two limits, both measured on this OS rather than assumed. A command-line match
+ * also catches any program merely handed this path as an argument, so a hit is a
+ * candidate and not a verdict - which is exactly why the image name travels with
+ * the pid instead of the caller guessing "harness process". And a process parked
+ * INSIDE the folder blocks the delete while staying invisible here, because a
+ * working directory never appears in a command line and Windows exposes none
+ * without native calls.
+ *
+ * Best effort, like the sweep built on it: an unparseable home, a missing tool,
+ * or a hung query all answer "nothing found", because a caller that cannot see
+ * the holders must never be allowed to conclude they are gone.
+ */
+export async function findHarnessProcesses(dshHome: string): Promise<HarnessProcess[]> {
+  // The path travels through a shell command line, so only plainly safe
+  // characters may pass; anything exotic skips the query rather than risk
+  // injecting into somebody else's process list.
+  if (!/^[\w .:\\/-]{4,}$/.test(dshHome)) return []
+  // One door for every query here: best effort means a missing tool or a hung
+  // helper answers "no lines", never an exception and never a wait.
+  const lines = async (file: string, args: string[]): Promise<string[]> => {
+    const text = await new Promise<string>((resolve) => {
+      let child: ReturnType<typeof spawn>
+      try {
+        child = spawn(file, args, { windowsHide: true })
+      } catch {
+        resolve('')
+        return
+      }
+      let out = ''
+      child.stdout?.on('data', (chunk: Buffer) => {
+        out += chunk.toString()
+      })
+      child.on('error', () => {
+        out = ''
+      })
+      // The helper owns the timeout and the kill, exactly as the sweep had it.
+      void waitForProcess(child, 20_000).then(() => resolve(out))
+    })
+    return text.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean)
+  }
+  const found: HarnessProcess[] = []
+  if (isWindows) {
+    // `pid|name` per match: the CIM filter is already scoped to node, and the
+    // name is what lets a caller show a person WHAT it found.
+    for (const row of await lines('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
+    ])) {
+      const [pid, name] = row.split('|')
+      found.push({ pid: Number.parseInt(pid ?? '', 10), name: (name ?? '').trim() })
+    }
+  } else {
+    // Escape ERE metacharacters and scope to `node` so pgrep never matches on
+    // regex characters in the path or reports processes merely viewing logs.
+    const pids = (await lines('pgrep', ['-f', `node .*${dshHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`]))
+      .map((row) => Number.parseInt(row, 10))
+      .filter((pid) => Number.isFinite(pid) && pid > 0)
+    const names = new Map<number, string>()
+    if (pids.length) {
+      for (const row of await lines('ps', ['-o', 'pid=,comm=', '-p', pids.join(',')])) {
+        const [rawPid, ...rest] = row.split(/\s+/)
+        const pid = Number.parseInt(rawPid ?? '', 10)
+        if (Number.isFinite(pid) && pid > 0) names.set(pid, rest.join(' ').trim())
+      }
+    }
+    for (const pid of pids) found.push({ pid, name: names.get(pid) ?? '' })
+  }
+  // Deduplicated, and never the caller's own process: on POSIX the extension host
+  // is a node process too, and a self-match would have an uninstall kill its host.
+  const unique = new Map<number, HarnessProcess>()
+  for (const proc of found) {
+    if (proc.pid > 0 && proc.pid !== process.pid) unique.set(proc.pid, proc)
+  }
+  return [...unique.values()]
+}
+
 /**
  * Kill every leftover process whose command line references this DSH_HOME.
  *
@@ -169,31 +260,23 @@ function waitForProcess(child: ChildProcess, timeoutMs: number): Promise<void> {
  * process-table query and must not run synchronously on the extension host.
  */
 export async function sweepDetachedHarnesses(dshHome: string): Promise<void> {
-  // The path travels through a shell command line, so only plainly safe
-  // characters may pass; anything exotic skips the sweep rather than risks
-  // injecting into somebody else's process list.
-  if (!/^[\w .:\\/-]{4,}$/.test(dshHome)) return
-  try {
-    if (isWindows) {
-      const child = spawn(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
-        ],
-        { windowsHide: true },
-      )
-      await waitForProcess(child, 20_000)
-    } else {
-      // Escape ERE metacharacters and scope to `node` so pkill never fails on
-      // regex characters in the path or hits unrelated processes viewing logs.
-      const escaped = dshHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      await waitForProcess(spawn('pkill', ['-f', `node .*${escaped}`]), 20_000)
+  const pids = (await findHarnessProcesses(dshHome)).map((proc) => proc.pid)
+  if (!pids.length) return
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // Already gone: the next query will not list it either.
     }
-  } catch {
-    /* best effort */
+  }
+  // A kill is a request, not a completion. Windows marks the process for death and
+  // drops its handles afterwards, so a caller that deletes the harness home the
+  // instant this returns can still meet EPERM from a corpse. Wait for the pids,
+  // bounded: a process this window cannot kill must make the sweep slow, never
+  // make it stall, and `removeTree`'s own retries carry that case from here.
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline && pids.some((pid) => isProcessAlive(pid))) {
+    await new Promise((resolve) => setTimeout(resolve, 150))
   }
 }
 

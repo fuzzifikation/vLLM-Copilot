@@ -115,6 +115,14 @@ export interface BridgeDeps {
    * a cold start and races ahead on a warm one, which is the honest picture.
    */
   progress?(message: string, increment?: number): void
+  /**
+   * Ask the editor to reveal the log the installers are writing into, fired on
+   * the FIRST line any installer prints. That moment is exactly when there is
+   * something to look at — and on a warm prepare, where every install step
+   * no-ops and no child is ever spawned, it never fires, so a two-second start
+   * never disturbs the user's view.
+   */
+  onInstallerOutput?(): void
   onUnexpectedExit?(info: { code: number | null; signal: string | null }): void
 }
 
@@ -171,10 +179,38 @@ export class Bridge {
     return this.prepared
   }
 
+  /**
+   * The installers' own voice, piped into the log the editor shows in its
+   * output panel. A cold prepare runs npm for the runtime tree and pnpm for the
+   * profile — minutes of another program doing real work — and a progress card
+   * repeating one sentence is what makes that look like a frozen window.
+   *
+   * At `info`, not the `debug` tier the harness's own boot chatter is mirrored
+   * at: an install is a rare, user-requested, minutes-long event whose log IS
+   * the progress indicator, not the standing noise of a live server. Redaction
+   * happens in `installerLines`; volume is the installer's own (one line per
+   * fetched package), so there is nothing here to invent and nothing to cap.
+   */
+  private installerVoice(phase: string): (line: string) => void {
+    let revealed = false
+    return (line) => {
+      if (!revealed) {
+        revealed = true
+        this.deps.onInstallerOutput?.()
+      }
+      this.deps.log.info(`[${phase}] ${line}`)
+    }
+  }
+
   /** Installed dsh launcher, installing the package on first use. Awaited: a cold install must not block the event loop. */
   private async runtime(): Promise<DshRuntime> {
     const version = typeof this.deps.dshVersion === 'function' ? this.deps.dshVersion() : this.deps.dshVersion
-    return ensureDshRuntime({ runtimeDir: this.deps.paths.runtime, version, log: this.deps.log })
+    return ensureDshRuntime({
+      runtimeDir: this.deps.paths.runtime,
+      version,
+      log: this.deps.log,
+      onLine: this.installerVoice('npm'),
+    })
   }
 
   /**
@@ -315,13 +351,19 @@ export class Bridge {
   async prepare(): Promise<PreparedBridge> {
     ensureBridgeDirs(this.deps.paths)
     await this.syncConsent()
-    this.deps.progress?.('installing the harness runtime (about 1-2 minutes, once per harness version)')
+    this.deps.progress?.('installing the harness runtime, once per harness version - npm output streams to the DeepSeek Harness panel')
     const runtime = await this.runtime()
     this.deps.progress?.('staging the vLLM-Copilot core for the harness', 45)
     const { coreVersion } = await this.stage()
 
-    this.deps.progress?.('creating the dsh profile (first start only, about a minute)', 2)
-    await ensureProfile({ binPath: runtime.binPath, dshHome: this.deps.paths.root, profile: 'vllmc', manifestFile: path.join(this.deps.paths.profile, 'package.json') })
+    this.deps.progress?.('creating the dsh profile (first start only)', 2)
+    await ensureProfile({
+      binPath: runtime.binPath,
+      dshHome: this.deps.paths.root,
+      profile: 'vllmc',
+      manifestFile: path.join(this.deps.paths.profile, 'package.json'),
+      onLine: this.installerVoice('dsh profile'),
+    })
     this.deps.progress?.('installing the model adapter into the dsh profile', 18)
     await ensureAdapterInstalled({
       binPath: runtime.binPath,
@@ -331,6 +373,7 @@ export class Bridge {
       coreDir: this.deps.paths.vendor.core,
       profileModules: this.deps.paths.profileModules,
       stampFile: this.deps.paths.adapterStamp,
+      onLine: this.installerVoice('dsh plugin add'),
     })
 
     this.deps.progress?.('asking your servers which models they serve', 15)

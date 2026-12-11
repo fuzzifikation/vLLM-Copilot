@@ -13,9 +13,9 @@
  * never a patched copy.
  */
 import { exec } from 'node:child_process'
-import { promisify } from 'node:util'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { installerLines } from './install-log.js'
 
 export interface RuntimeLog {
   info(message: string): void
@@ -45,8 +45,14 @@ export function isSafeVersionSpec(spec: string): boolean {
  * escaped, and `>` redirects into a file while cmd's `^` escapes the next
  * character. Range specifiers never reach here; the version is validated
  * separately as an exact spec.
+ *
+ * `=` is here for npm's own `--flag=value` form (we pass `--loglevel=http` so
+ * the install narrates itself — see `npm()`). It is a config separator, not a
+ * command separator: cmd.exe takes its delimiters from `&|<>^()%!` and the
+ * quotes, all still excluded, and an argument that merely starts with `=` is
+ * one npm rejects on its own.
  */
-const SAFE_NPM_ARG = /^[A-Za-z0-9@._/\-+]+$/
+const SAFE_NPM_ARG = /^[A-Za-z0-9@._/\-+=]+$/
 
 /**
  * npm is a `.cmd` on Windows and Node refuses to spawn `.cmd` without a shell,
@@ -63,7 +69,58 @@ function npmCommand(args: string[]): string {
     .join(' ')
 }
 
-const execAsync = promisify(exec)
+/**
+ * One line of installer chatter, complete and trimmed, on its way to the user.
+ * The install is minutes of somebody else's installer doing its work; without
+ * this the caller can only promise a duration and hope.
+ */
+export type InstallerChatter = (line: string) => void
+
+/**
+ * Awaited, never `spawnSync`: this runs on the extension host during a first
+ * boot, and a synchronous npm install of the whole dsh tree would freeze the
+ * window (and every spinner in it) for as long as the registry takes.
+ *
+ * `exec` and not `spawn`, still through the shell, and still NOT promisified —
+ * and that last part is the whole reason this function is written by hand.
+ * `promisify(exec)` returns only the promise and throws the `ChildProcess`
+ * away, which made the longest step of a cold install structurally incapable of
+ * saying anything until it finished: two minutes of nothing, then one line.
+ * Holding the child is what lets npm's own output reach the user while npm is
+ * still running.
+ *
+ * `--loglevel=http` is the other half. npm suppresses its progress bar when
+ * stderr is not a terminal, and at the default `notice` level a 300-package
+ * install prints nothing until its final summary. `http` prints one line per
+ * registry fetch: no animation, but a stream that stops dead when the network
+ * does, which is the honest thing to show.
+ */
+function npm(args: string[], cwd: string, onLine?: InstallerChatter): Promise<void> {
+  const command = npmCommand(args)
+  return new Promise<void>((resolve, reject) => {
+    const child = exec(command, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (!err) {
+        resolve()
+        return
+      }
+      const e = err as { code?: number | string; message: string }
+      if (typeof e.code === 'number') {
+        reject(new Error(`${command} failed (exit ${e.code}): ${String(stderr || stdout || '').slice(-400)}`))
+        return
+      }
+      reject(new Error(`${command} could not run: ${e.message}`))
+    })
+    if (!onLine) return
+    const sink = installerLines(onLine)
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', sink.push)
+    child.stderr?.on('data', sink.push)
+    // The callback above fires once stdio has closed, so this is the last
+    // line's chance, not a race with it.
+    child.on('close', () => sink.flush())
+  })
+}
 
 /**
  * Records that an npm install into `runtimeDir` ran to completion. Exported
@@ -76,24 +133,6 @@ export const INSTALL_STAMP_FILE = '.install-complete'
 /** The one check for whether the harness runtime is installed on disk; never creates folders. */
 export function isDshRuntimeInstalled(runtimeDir: string): boolean {
   return existsSync(path.join(runtimeDir, INSTALL_STAMP_FILE))
-}
-
-/**
- * Awaited, not `spawnSync`: this runs on the extension host during a first
- * boot, and a synchronous npm install of the whole dsh tree would freeze the
- * window (and every spinner in it) for as long as the registry takes.
- */
-async function npm(args: string[], cwd: string): Promise<void> {
-  const command = npmCommand(args)
-  try {
-    await execAsync(command, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-  } catch (err) {
-    const e = err as { code?: number | string; killed?: boolean; message: string; stderr?: string; stdout?: string }
-    if (typeof e.code === 'number') {
-      throw new Error(`${command} failed (exit ${e.code}): ${String(e.stderr || e.stdout || '').slice(-400)}`)
-    }
-    throw new Error(`${command} could not run: ${e.message}`)
-  }
 }
 
 function manifestBin(binDir: string): string {
@@ -114,7 +153,13 @@ function manifestBin(binDir: string): string {
  * return its launcher. Reuses an existing install when the version already
  * matches, so an editor restart does not re-download the world.
  */
-export async function ensureDshRuntime(opts: { runtimeDir: string; version: string; log?: RuntimeLog }): Promise<DshRuntime> {
+export async function ensureDshRuntime(opts: {
+  runtimeDir: string
+  version: string
+  log?: RuntimeLog
+  /** npm's own output, line by line, while it runs. See `npm()`. */
+  onLine?: InstallerChatter
+}): Promise<DshRuntime> {
   const { runtimeDir, version } = opts
   const log = opts.log ?? { info() {} }
   if (!isSafeVersionSpec(version)) {
@@ -144,7 +189,7 @@ export async function ensureDshRuntime(opts: { runtimeDir: string; version: stri
       writeFileSync(stub, `${JSON.stringify({ name: 'vllm-copilot-harness-runtime', private: true, description: 'Installed dsh runtime for the DeepSeek Harness. Not a project.' }, null, 2)}\n`)
     }
     log.info(`installing @deepseek-ai/dsh@${version} into the bridge runtime`)
-    await npm(['install', '--no-audit', '--no-fund', '--no-save', `@deepseek-ai/dsh@${version}`], runtimeDir)
+    await npm(['install', '--no-audit', '--no-fund', '--no-save', '--loglevel=http', `@deepseek-ai/dsh@${version}`], runtimeDir, opts.onLine)
   }
   const found = installedVersion()
   if (!found) throw new Error(`dsh install reported success but ${marker} is not present`)

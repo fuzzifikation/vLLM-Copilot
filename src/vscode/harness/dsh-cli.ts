@@ -17,6 +17,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import path from 'node:path'
 import { resolveHarnessNode } from './supervisor.js'
 import { deletableWithin } from './disk.js'
+import { installerLines } from './install-log.js'
+import type { InstallerChatter } from './runtime.js'
 
 export interface DshResult {
   code: number
@@ -29,6 +31,15 @@ export interface DshRunOptions {
   dshHome: string
   args: string[]
   timeoutMs?: number
+  /**
+   * The CLI's own output, line by line, WHILE it runs. The two long calls
+   * (`--from-default-profile` and `plugin add`, the latter being a pnpm install
+   * with a ten-minute budget) are minutes of silence otherwise, and silence
+   * during an install reads as a hang. The full buffers below stay exactly as
+   * they were: this is a second reader, and the failure message still quotes
+   * the CLI's own words.
+   */
+  onLine?: InstallerChatter
 }
 
 const MAX_OUTPUT_CHARS = 64 * 1024 * 1024
@@ -71,11 +82,14 @@ export async function runDsh(opts: DshRunOptions): Promise<DshResult> {
     }, timeoutMs)
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
+    const chatter = opts.onLine ? installerLines(opts.onLine) : undefined
     child.stdout?.on('data', (chunk: string) => {
+      chatter?.push(chunk)
       stdout += chunk
       if (stdout.length > MAX_OUTPUT_CHARS) failRun(`dsh ${opts.args.join(' ')} produced more output than the bridge will buffer`)
     })
     child.stderr?.on('data', (chunk: string) => {
+      chatter?.push(chunk)
       stderr += chunk
       if (stderr.length > MAX_OUTPUT_CHARS) failRun(`dsh ${opts.args.join(' ')} produced more output than the bridge will buffer`)
     })
@@ -84,6 +98,11 @@ export async function runDsh(opts: DshRunOptions): Promise<DshResult> {
       settled = true
       clearTimeout(timer)
       reject(new Error(`dsh ${opts.args.join(' ')} could not run: ${err.message}`))
+    })
+    child.on('close', () => {
+      // Also on the killed path: a run that timed out has a last line worth
+      // reading, and it is the last one the user will ever see from this child.
+      chatter?.flush()
     })
     child.on('close', (code) => {
       if (settled) return
@@ -114,7 +133,7 @@ export async function requireDsh(opts: DshRunOptions): Promise<DshResult> {
  * can leave a half-written directory, and trusting its mere existence wedges
  * every later prepare on a profile nothing can load.
  */
-export async function ensureProfile(opts: { binPath: string; dshHome: string; profile: string; manifestFile: string }): Promise<void> {
+export async function ensureProfile(opts: { binPath: string; dshHome: string; profile: string; manifestFile: string; onLine?: InstallerChatter }): Promise<void> {
   if (profileManifestUsable(opts.manifestFile)) return
   if (existsSync(opts.manifestFile)) {
     // Present but broken: rebuild from scratch rather than build on rubble -
@@ -161,6 +180,7 @@ export async function ensureAdapterInstalled(opts: {
   coreDir: string
   profileModules: string
   stampFile: string
+  onLine?: InstallerChatter
   run?: (o: DshRunOptions) => DshResult | Promise<DshResult>
 }): Promise<void> {
   const stagedVersion = readStagedAdapterVersion(opts.adapterDir)
@@ -172,7 +192,7 @@ export async function ensureAdapterInstalled(opts: {
     // Only ours: the guard refuses to delete anything not named for our pair.
     if (existsSync(c.copyDir)) rmSync(c.copyDir, { recursive: true, force: true })
   }
-  await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000 })
+  await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000, onLine: opts.onLine })
   for (const c of copies) {
     if (!manifestsMatch(c.vendorDir, c.copyDir)) {
       throw new Error(
