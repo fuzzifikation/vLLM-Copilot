@@ -1,21 +1,15 @@
 import * as vscode from 'vscode';
 
 /**
- * The "DeepSeek Harness" sidebar section: the entry point to the harness that
- * ships inside vLLM-Copilot.
+ * The "DeepSeek Harness (Optional)" sidebar section: the entry point to the
+ * harness that ships inside vLLM-Copilot.
  *
- * Not installed, the section is exactly two rows - what the feature is, and how
- * to get it. Installed, it is the harness's control panel: every
- * `vllm-copilot.harness.*` command this extension contributes, in one deliberate
- * order.
- *
- * The row list is read from this extension's own manifest
- * (`Extension.packageJSON`, public API) instead of being mirrored here, so a
- * command added to `package.json` appears in this section without a second edit
- * somewhere else. `refresh()` re-renders it when the installed state changes,
- * and nothing polls or watches disk: a second window of this same extension
- * installs and uninstalls in the same storage, so this section catches up when
- * its window regains focus.
+ * Not installed, the section shows the pitch, the install action, and the
+ * pre-install prompt controls. Installed, the top level shows only the
+ * state-relevant daily actions (stopped: Open + Start; running: Open, Another
+ * View, Restart, Stop) followed by three collapsible groups so the sidebar
+ * stays compact while keeping every contributed `vllm-copilot.harness.*`
+ * command reachable from `Extension.packageJSON`.
  */
 
 /** Alpha feedback lands on the issue tracker, not on a separate repository. */
@@ -27,51 +21,97 @@ const FEEDBACK_COMMAND = 'vllm-copilot.dshFeedback';
 /** Every harness command this extension contributes carries this prefix. */
 const COMMAND_PREFIX = 'vllm-copilot.harness.';
 
-/**
- * Row order, most-reached-for first - the manifest order is the author's
- * bookkeeping, not the user's. **Open Harness** leads because it is the whole
- * session in one row: the command starts a stopped harness and installs a
- * missing one before it opens the view. Lifecycle follows, then the update
- * command, then diagnosis, with settings above the one destructive row.
- * A command a later release adds is not in this list and lands just above
- * **Open Harness Settings**, so the section can never lose or bury a command.
- */
-const ROW_ORDER = [
+/** Top-level lifecycle commands, filtered by live running state (matching package.json's palette `when` rules). */
+const STOPPED_TOP_IDS = [
+  'vllm-copilot.harness.open',
+  'vllm-copilot.harness.openInBrowser',
+  'vllm-copilot.harness.start',
+] as const;
+
+const RUNNING_TOP_IDS = [
   'vllm-copilot.harness.open',
   'vllm-copilot.harness.openNewView',
-  'vllm-copilot.harness.start',
-  'vllm-copilot.harness.stop',
+  'vllm-copilot.harness.openInBrowser',
   'vllm-copilot.harness.restart',
-  'vllm-copilot.harness.setPersonality',
-  'vllm-copilot.harness.toggleRecording',
-  'vllm-copilot.harness.openRecording',
-  'vllm-copilot.harness.installOrUpdate',
+  'vllm-copilot.harness.stop',
+] as const;
+
+/** Top-level action pinned at the very bottom of the installed section for visibility. */
+const BOTTOM_TOP_IDS = [
   'vllm-copilot.harness.addCopilotModels',
-  'vllm-copilot.harness.showLogs',
-  'vllm-copilot.harness.report',
-  FEEDBACK_COMMAND,
-  'vllm-copilot.harness.sweepStaleTabs',
-  'vllm-copilot.harness.openSettings',
-  'vllm-copilot.harness.uninstall',
+] as const;
+
+const ALL_TOP_IDS = new Set<string>([...STOPPED_TOP_IDS, ...RUNNING_TOP_IDS, ...BOTTOM_TOP_IDS]);
+
+interface GroupSpec {
+  id: string;
+  label: string;
+  icon: string;
+  commands: readonly string[];
+}
+
+/**
+ * Collapsible groups below the daily lifecycle actions. Stable `id`s let VS Code
+ * preserve expanded/collapsed state across running-state refreshes. Any future
+ * `vllm-copilot.harness.*` command not listed here lands automatically in
+ * Maintenance (above Uninstall), so no manifest command can silently vanish.
+ */
+const GROUPS: readonly GroupSpec[] = [
+  {
+    id: 'harness:group:prompts',
+    label: 'Prompts',
+    icon: 'sparkle',
+    commands: [
+      'vllm-copilot.harness.setPersonality',
+      'vllm-copilot.harness.toggleRecording',
+      'vllm-copilot.harness.openRecording',
+    ],
+  },
+  {
+    id: 'harness:group:diagnostics',
+    label: 'Diagnostics',
+    icon: 'pulse',
+    commands: [
+      'vllm-copilot.harness.showLogs',
+      'vllm-copilot.harness.report',
+      'vllm-copilot.harness.sweepStaleTabs',
+      FEEDBACK_COMMAND,
+    ],
+  },
+  {
+    id: 'harness:group:maintenance',
+    label: 'Maintenance',
+    icon: 'tools',
+    commands: [
+      'vllm-copilot.harness.installOrUpdate',
+      'vllm-copilot.harness.openSettings',
+      'vllm-copilot.harness.uninstall',
+    ],
+  },
 ];
 
-/** Tree decoration per command; the manifest's icons are tuned for menus, not rows. */
-const HARNESS_ICONS: Record<string, string> = {
-  'vllm-copilot.harness.installOrUpdate': 'cloud-download',
-  'vllm-copilot.harness.addCopilotModels': 'github',
-  'vllm-copilot.harness.uninstall': 'trash',
-  'vllm-copilot.harness.start': 'play',
-  'vllm-copilot.harness.stop': 'debug-stop',
-  'vllm-copilot.harness.restart': 'restart',
-  'vllm-copilot.harness.open': 'link-external',
-  'vllm-copilot.harness.openNewView': 'plus',
-  'vllm-copilot.harness.showLogs': 'output',
-  'vllm-copilot.harness.report': 'report',
-  'vllm-copilot.harness.sweepStaleTabs': 'close-all',
-  'vllm-copilot.harness.openSettings': 'gear',
-  'vllm-copilot.harness.setPersonality': 'person',
-  'vllm-copilot.harness.toggleRecording': 'record',
-  'vllm-copilot.harness.openRecording': 'output',
+const MAINTENANCE_GROUP_ID = 'harness:group:maintenance';
+const UNINSTALL_ID = 'vllm-copilot.harness.uninstall';
+
+/** Short sidebar labels (the manifest keeps full "Harness" titles for the Command Palette). */
+const SIDEBAR_META: Record<string, { label?: string; description?: string; icon: string }> = {
+  'vllm-copilot.harness.open': { label: 'Open Harness', icon: 'link-external' },
+  'vllm-copilot.harness.openNewView': { label: 'Open Another View', icon: 'plus' },
+  'vllm-copilot.harness.openInBrowser': { label: 'Open in Browser', icon: 'globe' },
+  'vllm-copilot.harness.start': { label: 'Start', icon: 'play' },
+  'vllm-copilot.harness.stop': { label: 'Stop', icon: 'debug-stop' },
+  'vllm-copilot.harness.restart': { label: 'Restart', description: 'drains in-flight', icon: 'debug-restart' },
+  'vllm-copilot.harness.setPersonality': { label: 'Set Personality\u2026', icon: 'person' },
+  'vllm-copilot.harness.toggleRecording': { label: 'Toggle Prompt Recording', icon: 'record' },
+  'vllm-copilot.harness.openRecording': { label: 'Open Recording', icon: 'output' },
+  'vllm-copilot.harness.addCopilotModels': { label: 'Add GitHub Copilot Models\u2026', icon: 'github' },
+  'vllm-copilot.harness.showLogs': { label: 'Show Logs', icon: 'output' },
+  'vllm-copilot.harness.report': { label: 'Show Status', icon: 'report' },
+  'vllm-copilot.harness.sweepStaleTabs': { label: 'Close Stale Browser Tabs', icon: 'close-all' },
+  [FEEDBACK_COMMAND]: { label: 'Report an Issue', icon: 'comment-discussion' },
+  'vllm-copilot.harness.installOrUpdate': { label: 'Install or Update\u2026', icon: 'cloud-download' },
+  'vllm-copilot.harness.openSettings': { label: 'Settings', icon: 'gear' },
+  'vllm-copilot.harness.uninstall': { label: 'Uninstall', icon: 'trash' },
 };
 
 const PITCH = [
@@ -88,6 +128,11 @@ const PITCH = [
 const INSTALL_TOOLTIP =
   'Checks that a model is configured and that Node.js 24.9.0 or newer, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
 
+interface ManifestCommand {
+  id: string;
+  title: string;
+}
+
 export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<vscode.TreeItem | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -97,10 +142,12 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
    * @param extension this extension: its manifest is the row list.
    * @param isInstalled whether the harness runtime is on disk; the section is
    * the pitch until it is, the control panel after.
+   * @param isRunning whether this window currently owns or borrows a live harness.
    */
   constructor(
     private readonly extension: vscode.Extension<unknown>,
     private readonly isInstalled: () => boolean,
+    private readonly isRunning: () => boolean = () => false,
   ) {
     // The feedback row sits among the harness rows, but an external link needs
     // env.openExternal and no shipped workbench command promises that for an
@@ -113,7 +160,7 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     );
   }
 
-  /** Re-render the section: the installed state moved, or a start landed. */
+  /** Re-render the section: installed or running state moved. */
   refresh(): void {
     this.changed.fire(undefined);
   }
@@ -129,10 +176,59 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     return element;
   }
 
+  private readManifestCommands(): Map<string, ManifestCommand> {
+    const byId = new Map<string, ManifestCommand>();
+    const manifest: unknown[] = Array.isArray(this.extension.packageJSON?.contributes?.commands)
+      ? this.extension.packageJSON.contributes.commands
+      : [];
+    for (const entry of manifest) {
+      const id = (entry as { command?: unknown })?.command;
+      if (typeof id !== 'string' || !id.startsWith(COMMAND_PREFIX)) continue;
+      const rawTitle = (entry as { title?: unknown })?.title;
+      const title = typeof rawTitle === 'string'
+        ? rawTitle
+        : typeof (rawTitle as { value?: unknown })?.value === 'string'
+          ? (rawTitle as { value: string }).value
+          : id;
+      byId.set(id, { id, title });
+    }
+    byId.set(FEEDBACK_COMMAND, { id: FEEDBACK_COMMAND, title: 'Report an Issue' });
+    return byId;
+  }
+
+  private buildActionItem(entry: ManifestCommand): vscode.TreeItem {
+    const meta = SIDEBAR_META[entry.id];
+    const row = new vscode.TreeItem(meta?.label ?? entry.title, vscode.TreeItemCollapsibleState.None);
+    if (meta?.description) row.description = meta.description;
+    row.iconPath = new vscode.ThemeIcon(meta?.icon ?? 'run');
+    row.tooltip = new vscode.MarkdownString(
+      entry.id === FEEDBACK_COMMAND
+        ? `Opens \`${DSH_ISSUES_URL}\` - bugs, wishes and feedback.`
+        : `${entry.title}\n\n\`${entry.id}\``
+    );
+    row.command = { command: entry.id, title: entry.title };
+    return row;
+  }
+
   getChildren(element?: vscode.TreeItem): vscode.TreeItem[] {
-    // The section is a flat list of actions; nothing here expands.
     if (element) {
-      return [];
+      const group = GROUPS.find((g) => g.id === element.id);
+      if (!group || !this.isInstalled()) return [];
+      const byId = this.readManifestCommands();
+      const ids = [...group.commands];
+      if (group.id === MAINTENANCE_GROUP_ID) {
+        // Any future manifest command not assigned to a group or top-level row
+        // lands right above Uninstall so nothing contributed is ever lost.
+        const assigned = new Set<string>([...ALL_TOP_IDS, ...GROUPS.flatMap((g) => g.commands)]);
+        const extras = [...byId.keys()].filter((id) => !assigned.has(id));
+        const uninstallAt = ids.indexOf(UNINSTALL_ID);
+        if (uninstallAt >= 0) ids.splice(uninstallAt, 0, ...extras);
+        else ids.push(...extras);
+      }
+      return ids
+        .map((id) => byId.get(id))
+        .filter((entry): entry is ManifestCommand => entry !== undefined)
+        .map((entry) => this.buildActionItem(entry));
     }
 
     if (!this.isInstalled()) {
@@ -168,50 +264,25 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       return [pitch, install, ...promptRows];
     }
 
-    // This extension's manifest order is its author's bookkeeping, so the rows
-    // get ROW_ORDER instead. A command this file has never heard of ranks a
-    // half-step under stale-tab cleanup: above **Open Harness Settings** whatever
-    // its manifest position is, and never between two rows whose order we chose.
-    const rank = (id: string) => {
-      const at = ROW_ORDER.indexOf(id);
-      return at >= 0 ? at : ROW_ORDER.indexOf('vllm-copilot.harness.sweepStaleTabs') + 0.5;
-    };
-    const contributed: { id: string; title: string }[] = [];
-    const manifest: unknown[] = Array.isArray(this.extension.packageJSON?.contributes?.commands)
-      ? this.extension.packageJSON.contributes.commands
-      : [];
-    for (const entry of manifest) {
-      const id = (entry as { command?: unknown })?.command;
-      if (typeof id !== 'string' || !id.startsWith(COMMAND_PREFIX)) {
-        continue;
-      }
-      // Titles are plain strings or l10n objects, depending on how the manifest
-      // was packaged.
-      const rawTitle = (entry as { title?: unknown })?.title;
-      const title = typeof rawTitle === 'string'
-        ? rawTitle
-        : typeof (rawTitle as { value?: unknown })?.value === 'string'
-          ? (rawTitle as { value: string }).value
-          : id;
-      contributed.push({ id, title });
-    }
-    // The alpha's feedback row belongs in that order too, wherever the harness's
-    // own commands end up - so it joins the list and sorts with it.
-    contributed.push({ id: FEEDBACK_COMMAND, title: 'Report an Issue' });
+    const byId = this.readManifestCommands();
+    const topIds = this.isRunning() ? RUNNING_TOP_IDS : STOPPED_TOP_IDS;
+    const topRows = topIds
+      .map((id) => byId.get(id))
+      .filter((entry): entry is ManifestCommand => entry !== undefined)
+      .map((entry) => this.buildActionItem(entry));
 
-    const rows: vscode.TreeItem[] = [];
-    for (const entry of contributed.sort((a, b) => rank(a.id) - rank(b.id))) {
-      const ours = entry.id === FEEDBACK_COMMAND;
-      const row = new vscode.TreeItem(entry.title, vscode.TreeItemCollapsibleState.None);
-      row.iconPath = new vscode.ThemeIcon(ours ? 'comment-discussion' : HARNESS_ICONS[entry.id] ?? 'run');
-      row.tooltip = new vscode.MarkdownString(
-        ours
-          ? `Opens \`${DSH_ISSUES_URL}\` - bugs, wishes and half-formed grumbles are what an alpha runs on.`
-          : `${entry.title}\n\n\`${entry.id}\``
-      );
-      row.command = { command: entry.id, title: entry.title };
-      rows.push(row);
-    }
-    return rows;
+    const groupRows = GROUPS.map((group) => {
+      const item = new vscode.TreeItem(group.label, vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = group.id;
+      item.iconPath = new vscode.ThemeIcon(group.icon);
+      return item;
+    });
+
+    const bottomRows = BOTTOM_TOP_IDS
+      .map((id) => byId.get(id))
+      .filter((entry): entry is ManifestCommand => entry !== undefined)
+      .map((entry) => this.buildActionItem(entry));
+
+    return [...topRows, ...groupRows, ...bottomRows];
   }
 }

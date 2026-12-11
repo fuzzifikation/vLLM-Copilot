@@ -819,8 +819,8 @@
     h += '<div class="field-hint"><strong>Prompt recording:</strong> ' + recordingStatusLine(hst) + '</div>';
     h += '<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">';
     h += '<button class="secondary" id="harnessPersBtn" title="Default, one of your harness personality files, Load or Create a new one (session-wide)">Set Harness Personality\u2026</button>';
-    h += '<button class="secondary" id="harnessRecBtn" title="Records the harness system prompts to this workspace\'s .vllm\\dsh-system-messages.json - a file of yours; uninstalling the harness runtime does not delete it. Needs a folder open. A running harness starts or stops recording with its next request; OFF also drops queued, not-yet-committed writes on the spot.">' + (hst.recording ? 'Turn Recording OFF' : 'Turn Recording ON') + '</button>';
-    h += '<button class="secondary" id="harnessRecOpenBtn" title="Open this workspace\'s .vllm\\dsh-system-messages.json harness recording">Open Recording</button>';
+    h += '<button class="secondary" id="harnessRecBtn" title="Records the harness system prompts to this workspace\'s .vllm/dsh-system-messages.json - a file of yours; uninstalling the harness runtime does not delete it. Needs a folder open. A running harness starts or stops recording with its next request; OFF also drops queued, not-yet-committed writes on the spot.">' + (hst.recording ? 'Turn Recording OFF' : 'Turn Recording ON') + '</button>';
+    h += '<button class="secondary" id="harnessRecOpenBtn" title="Open this workspace\'s .vllm/dsh-system-messages.json harness recording">Open Recording</button>';
     h += '</div>';
     if (hst.personalityPath) {
       h += '<div class="field-hint">File: ' + E(hst.personalityPath) + '</div>';

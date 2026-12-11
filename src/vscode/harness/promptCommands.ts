@@ -382,9 +382,9 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
       // An opt-in with no destination would only manufacture a confident lie.
       // The recording has exactly one legal home - the workspace file - and
       // this window is not inside one. Refuse with the fix, write no flag.
-      log.warn(`harness prompt recording not enabled: no workspace folder to hold .vllm\\${HARNESS_RECORDING_FILENAME}`);
+      log.warn(`harness prompt recording not enabled: no workspace folder to hold .vllm/${HARNESS_RECORDING_FILENAME}`);
       void vscode.window.showWarningMessage(
-        `DeepSeek Harness: prompt recordings live in the workspace at .vllm\\${HARNESS_RECORDING_FILENAME}, and this window has no folder open. Recording was NOT turned on - open a folder and toggle again.`,
+        `DeepSeek Harness: prompt recordings live in the workspace at .vllm/${HARNESS_RECORDING_FILENAME}, and this window has no folder open. Recording was NOT turned on - open a folder and toggle again.`,
       );
       return;
     }
@@ -402,7 +402,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
     }
     const where = dest
       ? `stored in this window's workspace at ${dest} - nothing leaves this machine, and it is YOUR workspace file: uninstalling the harness does not touch it`
-      : `stored in the workspace file .vllm\\${HARNESS_RECORDING_FILENAME} - uninstalling the harness does not touch workspace recordings`;
+      : `stored in the workspace file .vllm/${HARNESS_RECORDING_FILENAME} - uninstalling the harness does not touch workspace recordings`;
     if (next) {
       // Binding honesty: the running harness writes whatever the SNAPSHOT
       // names, and only a prepare rewrites the snapshot - which Start skips
@@ -440,7 +440,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
     const own = workspaceRecordingFile();
     if (!own) {
       void vscode.window.showWarningMessage(
-        `DeepSeek Harness: prompt recordings live in the workspace at .vllm\\${HARNESS_RECORDING_FILENAME}, and this window has no folder open - open a folder to reach recordings. No recording was invented elsewhere.`,
+        `DeepSeek Harness: prompt recordings live in the workspace at .vllm/${HARNESS_RECORDING_FILENAME}, and this window has no folder open - open a folder to reach recordings. No recording was invented elsewhere.`,
       );
       return;
     }

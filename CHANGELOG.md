@@ -1,14 +1,22 @@
 # Changelog
 
-## Unreleased
+## v1.40.2
 
-DeepSeek Harness gains built-in keyless web search, GitHub Copilot model access, and any-to-any subagent delegation, alongside a full stability, security, and UX hardening pass across the harness, Model Settings, Dashboard, OpenRouter, and config migrations.
+DeepSeek Harness gains built-in keyless web search, GitHub Copilot model access, and any-to-any subagent delegation, alongside five new December 2026 presets, Connection Diagnostics work-content egress reporting, and a broad stability, security, and UX hardening pass across the harness, Model Settings, Dashboard, OpenRouter, and config migrations.
 
 ### Added
 
 - **Keyless `web_search` in DeepSeek Harness.** The harness ships its own search provider (DuckDuckGo with Bing RSS fallback, plus optional SearXNG, Brave, or Tavily via `VLLMC_SEARCH_*` environment variables) so `web_search` works without a DeepSeek account or key and never sends queries to DeepSeek. Certified against `@deepseek-ai/dsh` `0.2.2-rc.5`.
 - **GitHub Copilot models in DeepSeek Harness.** **DeepSeek Harness: Add GitHub Copilot Models…** runs GitHub's device sign-in and adds your signed-in Copilot plan's models as an extra provider door inside the harness without writing tokens or endpoints into config files.
 - **Any-to-any subagent model delegation by default (`vllm-copilot.harness.subagentAllowAllByDefault`).** New harness sessions allow any model to delegate subagents to any other configured provider (`vllmc` local/OpenRouter, GitHub Copilot, or BYOK) out of the box so a frontier lead model can delegate work to free local models; turn off to restore vanilla locked-to-parent behavior.
+- **One-click Open Harness in Browser and optional auto-start.** **DeepSeek Harness: Open Harness in Browser** (command palette, sidebar row, and sidebar header globe button) starts/adopts the harness and opens it directly in your system browser (with VS Code's native Remote-SSH/WSL port forwarding, no proposed APIs needed). Optional `vllm-copilot.harness.autoStart` (`off` default / `start` / `open`) brings an already-installed harness up automatically when a window opens without ever triggering a cold install.
+- **Five presets for the November and December 2026 models.** Qwen4-35B-A3B (vision, 1M context, `xhigh`/`high`/`low`/`none`), Amazon-FMR/Ergo (1.1T MoE, text-only, 1M context), Thinking Machines Inkling-2-Mini (multimodal, its own effort names mapped onto the template's 0.0-0.99 scale), OpenBMB MiniCPM5-15B-A2.5B, and Nanbeige4.3, where the 3B and the 33B ship a byte-identical chat template so one preset covers both. Sampling, thinking switches and tool-call parsing come from each model's own card, `config.json`, `generation_config.json`, chat template and vLLM recipe. Presets are served live from GitHub, so these reach you even before this VSIX.
+- **Connection Diagnostics now names what can still leave your machine.** A "Work-content egress" section lists the VS Code settings that post chat content to Microsoft - the Inbox "Needs You" and priority list, opening sessions on web and mobile, BYOK direct endpoints, and the Copilot model router - and counts how many are on. The report only reads them; nothing here touches your editor settings, and your prompts still go only to your own server. The README and Manual carry the same list plus the JSON that keeps them off.
+
+### Changed
+
+- **A version bump no longer reopens the what's-new page.** The page carries its own revision marker now, so it appears when the page is rewritten rather than on every release, and patch updates stay quiet.
+- **Structured DeepSeek Harness sidebar.** Renamed to **DeepSeek Harness (Optional)**; shows state-aware daily actions at the top (stopped: Open, Open in Browser, Start; running: Open, Another View, Open in Browser, Restart, Stop), groups the remaining commands into collapsible **Prompts**, **Diagnostics**, and **Maintenance** sections, keeps **Add GitHub Copilot Models…** directly visible at the bottom, and fixes the missing Restart icon.
 
 ### Fixed
 
@@ -17,19 +25,6 @@ DeepSeek Harness gains built-in keyless web search, GitHub Copilot model access,
 - **OpenRouter, streaming, and auth rotation.** `Test & Refresh Models` clears the OpenRouter catalog cache before probing so newly added models appear on the first run; OpenRouter effort ladders sort highest-first so fallback default modes pick the highest effort; SSE chunks split immediately before literal `data:` inside JSON content no longer drop tokens; discovery-generated output-length ladders no longer trigger false `validateConfig` warnings; rotating credentials now retires case-variant duplicate auth headers so old secrets don't stay in `settings.json`.
 - **Model Settings, Model Selector, Dashboard, and setup wizards.** Model Settings preserves pinned OpenRouter providers when endpoint lists fail to load, keeps `defaultMode` synchronized across mode edits, clears empty `modelModes` instead of persisting `{}`, clears a stale `personality` preset when typing a custom replacements file, confirms before discarding unsaved drafts on server/model switches, supports Enter/Escape and `<select>` focus in modals, allows free-form parameter names when all known params are used, refreshes on capture/harness setting changes, and stops polling while hidden. Pinning a provider in Model Selector clears stale `routingMode` and keeps the picker banner honest. Dashboard no longer flashes `Loading` on settings edits, stops showing `idle` on online non-vLLM servers, and formats whole-minute refresh intervals as minutes. `Test & Refresh` names parked/mismatched models on `no-match`; `Auto-Configure Model` skips the redundant second confirmation for presets; zero-model server entries no longer dead-end in `Add Server` or mint keyless twins; cancelling the manual context-window prompt cancels quietly; Clean Sessions refuses empty destructive modals; Deep-Dive keeps Find highlights across refreshes and closes stale panels after a backend change.
 - **Config migrations.** Output-length migration clears dangling `defaultMode` and prunes or clears invalid `copilotHarnessMapping` references when stripping `max_tokens` removes modes; mode migration no longer re-warns on every extension version bump for custom Local-only modes or already-acknowledged review findings.
-
-## v1.40.2
-
-Two things you could not see got fixed: the newest models on HuggingFace had no preset here, and nothing in Connection Diagnostics told you which VS Code features are allowed to upload your chat text.
-
-### Added
-
-- **Five presets for the November and December 2026 models.** Qwen4-35B-A3B (vision, 1M context, `xhigh`/`high`/`low`/`none`), Amazon-FMR/Ergo (1.1T MoE, text-only, 1M context), Thinking Machines Inkling-2-Mini (multimodal, its own effort names mapped onto the template's 0.0-0.99 scale), OpenBMB MiniCPM5-15B-A2.5B, and Nanbeige4.3, where the 3B and the 33B ship a byte-identical chat template so one preset covers both. Sampling, thinking switches and tool-call parsing come from each model's own card, `config.json`, `generation_config.json`, chat template and vLLM recipe. Presets are served live from GitHub, so these reach you even before this VSIX.
-- **Connection Diagnostics now names what can still leave your machine.** A "Work-content egress" section lists the VS Code settings that post chat content to Microsoft - the Inbox "Needs You" and priority list, opening sessions on web and mobile, BYOK direct endpoints, and the Copilot model router - and counts how many are on. The report only reads them; nothing here touches your editor settings, and your prompts still go only to your own server. The README and Manual carry the same list plus the JSON that keeps them off.
-
-### Changed
-
-- **A version bump no longer reopens the what's-new page.** The page carries its own revision marker now, so it appears when the page is rewritten rather than on every release, and patch updates stay quiet.
 
 ## v1.40.1
 

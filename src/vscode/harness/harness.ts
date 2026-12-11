@@ -418,7 +418,9 @@ async function openHarnessUrl(url: string, fresh = false): Promise<void> {
       }
       if (openAppWindow(root)) return
       void vscode.window.showInformationMessage(
-        'No Edge or Chrome install was found for the app-window door, so the harness opens in the built-in browser view.',
+        process.platform === 'win32'
+          ? 'No Edge or Chrome install was found for the app-window door, so the harness opens in the built-in browser view.'
+          : 'App-window mode is currently Windows-only, so the harness opens in the built-in browser view.',
       )
     } else if (mode === 'panel') {
       void vscode.window.showInformationMessage(
@@ -427,7 +429,9 @@ async function openHarnessUrl(url: string, fresh = false): Promise<void> {
     }
   }
   if (mode === 'external') {
-    await vscode.env.openExternal(vscode.Uri.parse(await toExternal(url)))
+    // openExternal auto-resolves and port-forwards loopback URIs in Remote-SSH/WSL;
+    // VS Code API docs explicitly warn against pre-resolving via asExternalUri.
+    await vscode.env.openExternal(vscode.Uri.parse(url))
     return
   }
   const commands = await vscode.commands.getCommands(true)
@@ -452,7 +456,7 @@ async function openHarnessUrl(url: string, fresh = false): Promise<void> {
       'This editor build provides no embedded browser view, so the harness opens in the system browser instead.',
     )
   }
-  await vscode.env.openExternal(vscode.Uri.parse(await toExternal(url)))
+  await vscode.env.openExternal(vscode.Uri.parse(url))
 }
 
 export async function activateHarness(context: vscode.ExtensionContext): Promise<void> {
@@ -481,7 +485,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
 
   // The sidebar section is this extension's own entry point: the pitch until the
   // runtime exists, the harness's command rows from then on.
-  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled)
+  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running)
   context.subscriptions.push(
     harnessTree,
     vscode.window.createTreeView('vllm-copilot.harness', { treeDataProvider: harnessTree }),
@@ -646,6 +650,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
   // The active start's progress card, if any: bridge phases land here while
   // guardedStart holds the notification open.
   let startProgress: ((message: string, increment?: number) => void) | undefined
+  let lastTreeRunning = false
 
   function render(): void {
     const active = bridge.activeRequests()
@@ -654,7 +659,12 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
     syncHarnessPanel(bridge.supervisor.url)
     // The palette reflects reality. Start hides itself while the harness runs,
     // and nothing offers "Open" before there is a URL to open.
-    void vscode.commands.executeCommand('setContext', 'vllm-copilot.harness.running', bridge.supervisor.running)
+    const runningNow = bridge.supervisor.running
+    void vscode.commands.executeCommand('setContext', 'vllm-copilot.harness.running', runningNow)
+    if (runningNow !== lastTreeRunning) {
+      lastTreeRunning = runningNow
+      harnessTree.refresh()
+    }
     // The stamp file is the whole truth about "installed": it is written by
     // tmp+rename only after npm reported the runtime tree complete, and the
     // uninstall deletes the directory holding it. The palette offers Uninstall
@@ -1424,7 +1434,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
         detail:
           `This deletes the harness runtime, its profile and every saved session` +
           `${pendingUsage ? `, plus ${pendingUsage} usage record(s) your dashboard has not received yet` : ''} from:\n${paths.root}\n\n` +
-          'Workspace prompt recordings (.vllm\\dsh-system-messages.json) and harness personality files live OUTSIDE this folder and survive the uninstall. ' +
+          'Workspace prompt recordings (.vllm/dsh-system-messages.json) and harness personality files live OUTSIDE this folder and survive the uninstall. ' +
           'Only recording files older versions left inside this folder go with it. ' +
           'Your vLLM-Copilot servers, models, and usage totals are untouched - vLLM-Copilot itself stays installed. ' +
           '"Install or Update Harness…" brings the harness back with fresh sessions.',
@@ -1594,6 +1604,12 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
       if (!url) return
       await openHarnessUrl(url, true)
     }),
+    vscode.commands.registerCommand('vllm-copilot.harness.openInBrowser', async () => {
+      const url = bridge.supervisor.url ?? (await guardedStart())
+      if (!url) return
+      render()
+      await vscode.env.openExternal(vscode.Uri.parse(url))
+    }),
     // Revive harness views the previous window session had open: tabs survive
     // reloads now; the session shown inside cannot, because no URL says which
     // one it was (upstream issues entry 3).
@@ -1678,20 +1694,47 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
     }
   }
 
-  // Starting is manual by design: the sidebar section, the command palette, or
-  // the pill. A harness the user did not ask for never installs a runtime, opens
-  // a port, or spends tokens on its own - and with no models configured there is
-  // nothing to ask for, so activation says nothing either.
-  // One pass over the outbox before the timer: usage the harness wrote while
-  // this window was closed reaches the dashboard without waiting a whole
-  // interval. Only a real install has an outbox to read.
+  // Starting is manual by default (`autoStart: "off"`): a harness the user did
+  // not ask for never installs a runtime, opens a port, or pops a setup prompt.
+  // When the user explicitly opts into `autoStart` ("start" or "open") on an
+  // ALREADY-installed harness with a usable model, warm it up after a short
+  // settle delay so it does not compete with workbench restore.
   if (isInstalled()) void ingestPass()
   syncInstalledState()
+
+  let autoStartTimer: NodeJS.Timeout | undefined
+  if (isInstalled() && !oldBridgeInstalled()) {
+    const autoStartMode = vscode.workspace.getConfiguration('vllm-copilot.harness').get<string>('autoStart', 'off')
+    if (autoStartMode === 'start' || autoStartMode === 'open') {
+      autoStartTimer = setTimeout(() => {
+        autoStartTimer = undefined
+        void (async () => {
+          if (!isInstalled() || oldBridgeInstalled() || bridge.supervisor.running || starting) return
+          try {
+            const cfg = await getConfig()
+            if (registryAdmission(cfg.servers, cfg.models).models.length === 0) {
+              logger.info('harness auto-start skipped: no usable model configured')
+              return
+            }
+            const url = await guardedStart()
+            if (url && autoStartMode === 'open') await openHarnessUrl(url)
+          } catch (err) {
+            logger.error(`harness auto-start failed: ${(err as Error).message}`)
+          }
+        })()
+      }, 3_000)
+      autoStartTimer.unref?.()
+    }
+  }
 
   context.subscriptions.push({
     // Deactivate is best effort: it does not run at all when the host dies,
     // which is what the start-time reap of detached survivors is for.
     dispose: () => {
+      if (autoStartTimer) {
+        clearTimeout(autoStartTimer)
+        autoStartTimer = undefined
+      }
       // Tabs die with the session, unconditionally and first: a restored
       // fail-load browser view poisons the window's menus before any
       // extension can react (docs/harness-upstream-issues.md section 3), and menu

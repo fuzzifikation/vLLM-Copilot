@@ -88,7 +88,7 @@
         },
         {
           "id": "vllm-copilot.harness",
-          "name": "DeepSeek Harness (New, Alpha)",
+          "name": "DeepSeek Harness (Optional)",
           "icon": "$(rocket)"
         },
         {
@@ -318,6 +318,12 @@
         "icon": "$(plus)"
       },
       {
+        "command": "vllm-copilot.harness.openInBrowser",
+        "title": "Open Harness in Browser",
+        "category": "DeepSeek Harness",
+        "icon": "$(globe)"
+      },
+      {
         "command": "vllm-copilot.harness.showLogs",
         "title": "Show Harness Logs",
         "category": "DeepSeek Harness"
@@ -442,6 +448,17 @@
         {
           "command": "vllm-copilot.harness.openNewView",
           "when": "vllm-copilot.harness.running"
+        },
+        {
+          "command": "vllm-copilot.harness.openInBrowser",
+          "when": "vllm-copilot.harness.running || vllm-copilot.harness.installed"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "vllm-copilot.harness.openInBrowser",
+          "when": "view == vllm-copilot.harness && vllm-copilot.harness.installed",
+          "group": "navigation"
         }
       ],
       "view/item/context": [
@@ -967,6 +984,21 @@
             "type": "boolean",
             "default": true,
             "markdownDescription": "**DeepSeek Harness only** - allow any model in the harness to delegate subagents to any other configured model (`vllmc` local + OpenRouter, GitHub Copilot, and any BYOK provider added in DeepSeek Harness) by default, on every new session. Turn OFF to restore vanilla DeepSeek Harness behavior (subagents locked to the parent session's model until enabled per-model). For fine-grained per-model checkboxes, explicit opt-out, or recursion/parallelism limits, open **Plugins → Official → Subagent** inside the DeepSeek Harness UI - any Save there overrides this default."
+          },
+          "vllm-copilot.harness.autoStart": {
+            "type": "string",
+            "enum": [
+              "off",
+              "start",
+              "open"
+            ],
+            "enumDescriptions": [
+              "Do not start automatically (default).",
+              "Start an already-installed harness in the background shortly after the window opens.",
+              "Start an already-installed harness and open its view shortly after the window opens."
+            ],
+            "default": "off",
+            "markdownDescription": "**DeepSeek Harness only** - whether to start an **already-installed** harness automatically when a VS Code window opens. Default `off` keeps starting manual. Never downloads or installs a missing runtime, and stays silent when no model is configured."
           }
         }
       }

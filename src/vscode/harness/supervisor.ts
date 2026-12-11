@@ -187,7 +187,10 @@ export async function sweepDetachedHarnesses(dshHome: string): Promise<void> {
       )
       await waitForProcess(child, 20_000)
     } else {
-      await waitForProcess(spawn('pkill', ['-f', dshHome]), 20_000)
+      // Escape ERE metacharacters and scope to `node` so pkill never fails on
+      // regex characters in the path or hits unrelated processes viewing logs.
+      const escaped = dshHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      await waitForProcess(spawn('pkill', ['-f', `node .*${escaped}`]), 20_000)
     }
   } catch {
     /* best effort */

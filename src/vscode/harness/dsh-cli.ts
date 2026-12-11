@@ -211,8 +211,8 @@ function manifestsMatch(vendorDir: string, copyDir: string): boolean {
 
 function toPosix(p: string): string {
   // dsh accepts a `file:` specifier; forward slashes avoid cmd-style escapes
-  // entirely, and pnpm handles them on every platform.
-  return p.replace(/\\/g, '/')
+  // on Windows without altering literal backslashes in POSIX paths.
+  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p
 }
 
 function readStagedAdapterVersion(dir: string): string {

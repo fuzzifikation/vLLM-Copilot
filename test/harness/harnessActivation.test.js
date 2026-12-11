@@ -53,6 +53,9 @@ const mock = vi.hoisted(() => {
     infos: [],
     /** When set, the settings store refuses to answer: a read that fails mid-action. */
     registryThrows: undefined,
+    /** URIs passed to vscode.env.openExternal and asExternalUri. */
+    openedExternal: [],
+    asExternalCalls: 0,
   }
   const listen = (name) => (fn) => {
     const list = (rec.listeners[name] = rec.listeners[name] ?? [])
@@ -272,8 +275,14 @@ const mock = vi.hoisted(() => {
     },
     env: {
       clipboard: { writeText: async () => {} },
-      openExternal: async () => true,
-      asExternalUri: async (uri) => uri,
+      openExternal: async (uri) => {
+        rec.openedExternal.push(String(uri?.toString?.() ?? uri))
+        return true
+      },
+      asExternalUri: async (uri) => {
+        rec.asExternalCalls++
+        return uri
+      },
       appName: 'Test',
       language: 'en',
     },
@@ -334,6 +343,8 @@ const edges = vi.hoisted(() => ({
   released: vi.fn(),
   /** Whether the disarmed supervisor pretends a harness is live (restart cases). */
   running: false,
+  /** Live harness URL reported by the disarmed supervisor when set. */
+  url: undefined,
   /** Whether it pretends that live harness belongs to ANOTHER window. */
   adopted: false,
 }))
@@ -359,7 +370,9 @@ vi.mock('../../src/vscode/harness/supervisor.js', async (importOriginal) => {
    * slow and real.
    */
   class DisarmedSupervisor {
-    url = undefined
+    get url() {
+      return edges.url
+    }
     get running() {
       return edges.running
     }
@@ -482,9 +495,12 @@ beforeEach(() => {
   // The supervisor runs only where a case says so; a leaked `true` would make
   // every later window believe it still owns a live harness.
   edges.running = false
+  edges.url = undefined
   // And a leaked adoption would make it believe that harness belongs to someone
   // else, which silences every stop the cases below expect.
   edges.adopted = false
+  recorder.openedExternal = []
+  recorder.asExternalCalls = 0
   storage = mkdtempSync(path.join(tmpdir(), 'dsh-activation-'))
   context = {
     subscriptions: [],
@@ -535,10 +551,47 @@ describe('a window that activated before the harness existed', () => {
     // and the tooltip has to promise the same thing the click delivers.
     expect(recorder.pill.command).toBe('vllm-copilot.harness.open')
     expect(recorder.pill.tooltip).toContain('start it and open it')
-    const listed = rows()
-    expect(listed[0]).toBe('Open Harness')
-    expect(listed.at(-1)).toBe('Uninstall Harness')
-    expect(listed.length).toBe(harnessCommands + 1)
+    // Stopped installed sidebar: Open + Open in Browser + Start at top, 3 collapsed groups, Add GitHub Copilot Models at the very bottom.
+    expect(rows()).toEqual(['Open Harness', 'Open in Browser', 'Start', 'Prompts', 'Diagnostics', 'Maintenance', 'Add GitHub Copilot Models\u2026'])
+    const topItems = recorder.treeProvider.getChildren()
+    const groupItems = topItems.slice(3, 6)
+    const groupChildren = groupItems.flatMap((g) => recorder.treeProvider.getChildren(g))
+    const maintenanceGroup = groupItems.at(-1)
+    const maintenanceChildren = recorder.treeProvider.getChildren(maintenanceGroup)
+    expect(maintenanceChildren.at(-1).label).toBe('Uninstall')
+    // Running-only commands (openNewView, restart, stop) swap in when running;
+    // every manifest harness command + Report an Issue is reachable across both states.
+    edges.running = true
+    const runningTop = recorder.treeProvider.getChildren()
+    expect(runningTop.map((i) => String(i.label))).toEqual([
+      'Open Harness',
+      'Open Another View',
+      'Open in Browser',
+      'Restart',
+      'Stop',
+      'Prompts',
+      'Diagnostics',
+      'Maintenance',
+      'Add GitHub Copilot Models\u2026',
+    ])
+    const restartItem = runningTop.find((i) => i.label === 'Restart')
+    expect(restartItem.iconPath.id).toBe('debug-restart')
+    expect(restartItem.description).toBe('drains in-flight')
+    const allIds = new Set([
+      ...topItems.slice(0, 3).map((i) => i.command.command),
+      ...runningTop.slice(0, 5).map((i) => i.command.command),
+      topItems.at(-1).command.command,
+      ...groupChildren.map((i) => i.command.command),
+    ])
+    expect(allIds.size).toBe(harnessCommands + 1)
+    // An unknown future manifest command lands in Maintenance right above Uninstall.
+    context.extension.packageJSON.contributes.commands.push({
+      command: 'vllm-copilot.harness.futureTool',
+      title: 'Future Tool',
+    })
+    const updatedMaint = recorder.treeProvider.getChildren(maintenanceGroup).map((i) => String(i.label))
+    expect(updatedMaint.slice(-2)).toEqual(['Future Tool', 'Uninstall'])
+    edges.running = false
     // Reading the stamp starts and installs nothing: no progress card, no
     // version picker, and the pill says stopped, not starting.
     expect(recorder.progress).toBe(0)
@@ -1068,5 +1121,50 @@ describe('activation consent reconciliation (survivor harness)', () => {
     mkdirSync(path.join(vllmc, 'capture.flag'), { recursive: true }) // a DIRECTORY refuses the write
     await activateHarness(context)
     expect(recorder.warnings.some((w) => w.message.includes('could not be set to "off"'))).toBe(true)
+  })
+})
+
+describe('openInBrowser and optional autoStart', () => {
+  it('openInBrowser passes the live harness URL straight to openExternal without double-resolving asExternalUri', async () => {
+    setInstalled(true)
+    edges.running = true
+    edges.url = 'http://127.0.0.1:41234/?token=abc123'
+    await activateHarness(context)
+    await runCommand('vllm-copilot.harness.openInBrowser')
+    expect(recorder.openedExternal).toEqual(['http://127.0.0.1:41234/?token=abc123'])
+    expect(recorder.asExternalCalls).toBe(0)
+  })
+
+  it('autoStart stays dormant when uninstalled and stays silent when no model is configured', async () => {
+    edges.preflight.mockClear()
+    edges.runtime.mockClear()
+    edges.started.mockClear()
+    recorder.registry = { servers: [], models: [], autoStart: 'start' }
+    await activateHarness(context)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(edges.preflight).not.toHaveBeenCalled()
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.warnings).toEqual([])
+
+    // Now installed, still no models: skips quietly with no setup popup.
+    setInstalled(true)
+    await activateHarness(context)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(edges.preflight).not.toHaveBeenCalled()
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.warnings).toEqual([])
+  })
+
+  it('autoStart triggers a start after the settle delay when installed and a model is configured', async () => {
+    setInstalled(true)
+    recorder.registry = { servers: [SERVER], models: [MODEL], autoStart: 'start' }
+    edges.preflight.mockClear()
+    await activateHarness(context)
+    expect(edges.preflight).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(3_100)
+    await settle()
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
   })
 })
