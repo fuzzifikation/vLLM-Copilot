@@ -89,6 +89,16 @@ ensureBridgeDirs(paths)
 // package name, or a dangling import all land here as a timeout.
 const mcpStub = { hits: { initialize: 0, toolsList: 0, unauthorized: 0 }, token: randomUUID() }
 const stub = createServer((req, res) => {
+  if (req.url === '/v1/ping' && req.method === 'GET') {
+    if (req.headers.authorization !== `Bearer ${mcpStub.token}`) {
+      mcpStub.hits.unauthorized++
+      res.writeHead(401).end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, product: 'vllm-copilot-bridge', openFilesInEditor: 'code' }))
+    return
+  }
   if (req.url !== '/mcp' || req.method === 'DELETE') {
     res.writeHead(404).end()
     return
@@ -258,6 +268,33 @@ ok('adoption', 'second window reused the running harness')
   // the overlay generated is not the token dsh sends.
   if (mcpStub.hits.unauthorized > 0) fail('the harness dialed the editor endpoint without a valid bearer token', mcpStub.hits)
   if (mcpStub.hits.toolsList < 1) fail('the mcp mount initialized but never listed tools: editor tools would be silently dead', mcpStub.hits)
+}
+
+// Editor-open bridge certification: proves both the client bundle is enrolled in
+// `__DSH_BOOT__` and the host route `/api/vllmc.editor-status` reaches the
+// control server via VLLMC_EDITOR_URL/TOKEN (catches upstream DSH API drift).
+{
+  const baseUrl = url.replace(/\?.*$/, '').replace(/\/$/, '')
+  const pageRes = await fetch(url, { redirect: 'manual' })
+  const cookie = (pageRes.headers.getSetCookie?.() ?? [])
+    .map((c) => c.split(';', 1)[0])
+    .filter(Boolean)
+    .join('; ')
+  const htmlRes = pageRes.status >= 300 && pageRes.status < 400
+    ? await fetch(baseUrl + '/', { headers: cookie ? { cookie } : {} })
+    : pageRes
+  const html = await htmlRes.text()
+  if (!html.includes('@fuzzifikation/dsh-adapter-vllmc/client.js')) {
+    fail('web boot HTML missing @fuzzifikation/dsh-adapter-vllmc/client.js', html.slice(0, 400))
+  }
+  const statusRes = await fetch(`${baseUrl}/api/vllmc.editor-status`, {
+    headers: cookie ? { cookie } : {},
+  })
+  const statusBody = await statusRes.json().catch(() => null)
+  if (!statusRes.ok || !statusBody || statusBody.available !== true || statusBody.mode !== 'code') {
+    fail('editor-open host route failed live bridge probe', { status: statusRes.status, body: statusBody })
+  }
+  ok('editor-open bridge', 'client bundle in __DSH_BOOT__ and /api/vllmc.editor-status reached control channel (mode=code)')
 }
 
 // A pid that is alive but does not answer must never be adopted: that is a

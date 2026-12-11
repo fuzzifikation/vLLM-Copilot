@@ -1,0 +1,502 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ControlServer } from '../../src/vscode/harness/control-server.ts'
+import { pickFileOpenViewColumn } from '../../src/vscode/harness/editor-tools.ts'
+import {
+  createEditorOpenHandlers,
+  isPreviewMediaPath,
+  isVscodeApplication,
+  parseFileAddress,
+  patchSessionControllerOpen,
+  resolveWithinRoot,
+} from '../../dsh/plugin/editor-open.js'
+
+const noopLog = { info() {}, warn() {}, debug() {} }
+
+const tempDirs = []
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true })
+  }
+})
+
+describe('ControlServer /v1/open-file & live openFilesInEditor ping', () => {
+  it('enforces bearer auth, validates payloads, and dispatches to onOpenFile', async () => {
+    const activeDir = makeTempDir('vllmc-ctrl-open-')
+    let mode = 'code'
+    const calls = []
+    const server = new ControlServer({
+      token: 'secret-token',
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'vllmc-editor', version: '1.0.0' } },
+      openFilesInEditor: () => mode,
+      onOpenFile: async (req) => {
+        calls.push(req)
+        return { ok: true, path: req.path }
+      },
+      log: noopLog,
+    })
+    const url = await server.listen()
+    try {
+      // Unauthenticated request rejected.
+      const unauth = await fetch(`${url}/v1/open-file`, { method: 'POST', body: '{}' })
+      expect(unauth.status).toBe(401)
+
+      // Live mode echoed on /v1/ping without restart.
+      const ping1 = await fetch(`${url}/v1/ping`, { headers: { authorization: 'Bearer secret-token' } })
+      expect(await ping1.json()).toEqual({ ok: true, product: 'vllm-copilot-bridge', openFilesInEditor: 'code' })
+      mode = 'off'
+      const ping2 = await fetch(`${url}/v1/ping`, { headers: { authorization: 'Bearer secret-token' } })
+      expect((await ping2.json()).openFilesInEditor).toBe('off')
+
+      // Validation errors.
+      const badMethod = await fetch(`${url}/v1/open-file`, {
+        method: 'GET',
+        headers: { authorization: 'Bearer secret-token' },
+      })
+      expect(badMethod.status).toBe(405)
+
+      const badPath = await fetch(`${url}/v1/open-file`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ path: 'bad\0path' }),
+      })
+      expect(badPath.status).toBe(400)
+
+      // Valid open with line + diff.
+      const okRes = await fetch(`${url}/v1/open-file`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ path: '/repo/src/a.ts', line: 24.9, diff: true }),
+      })
+      expect(okRes.status).toBe(200)
+      expect(await okRes.json()).toEqual({ ok: true, path: '/repo/src/a.ts' })
+      expect(calls).toEqual([{ path: '/repo/src/a.ts', line: 24, diff: true }])
+    } finally {
+      server.close()
+    }
+  })
+})
+
+describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
+  it('parses session, POSIX absolute, Windows drive, and UNC file addresses', () => {
+    expect(parseFileAddress('dsh-resource://file/session/sess-1/src/my%20file.ts')).toEqual({
+      scope: 'session',
+      sessionId: 'sess-1',
+      path: 'src/my file.ts',
+    })
+    expect(parseFileAddress('dsh-resource://file/absolute/home/user/a.ts#L10')).toEqual({
+      scope: 'absolute',
+      path: '/home/user/a.ts',
+    })
+    expect(parseFileAddress('dsh-resource://file/absolute/C:/Users/dev/app.ts')).toEqual({
+      scope: 'absolute',
+      path: 'C:/Users/dev/app.ts',
+    })
+    expect(parseFileAddress('dsh-resource://file/absolute//server/share/file.txt')).toEqual({
+      scope: 'absolute',
+      path: '//server/share/file.txt',
+    })
+    expect(parseFileAddress('https://example.com/a.ts')).toBeUndefined()
+  })
+
+  it('rejects relative paths escaping the session workspace root', () => {
+    const root = makeTempDir('vllmc-root-')
+    expect(resolveWithinRoot(root, 'src/a.ts')).toBe(path.resolve(root, 'src/a.ts'))
+    expect(resolveWithinRoot(root, '../escape.txt')).toBeUndefined()
+    expect(resolveWithinRoot(root, 'a/../../escape.txt')).toBeUndefined()
+  })
+
+  it('classifies preview media extensions cleanly', () => {
+    expect(isPreviewMediaPath('shots/demo.PNG')).toBe(true)
+    expect(isPreviewMediaPath('docs/report.pdf')).toBe(true)
+    expect(isPreviewMediaPath('docs/deck.pptx')).toBe(true)
+    expect(isPreviewMediaPath('src/index.ts')).toBe(false)
+    expect(isPreviewMediaPath('README.md')).toBe(false)
+  })
+
+  it('matches VS Code-family applications while leaving other OS apps untouched', () => {
+    expect(isVscodeApplication(undefined)).toBe(true)
+    expect(isVscodeApplication('C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe')).toBe(true)
+    expect(isVscodeApplication('C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe')).toBe(true)
+    expect(isVscodeApplication('/Applications/Visual Studio Code.app')).toBe(true)
+    expect(isVscodeApplication('/Applications/Visual Studio Code - Insiders.app')).toBe(true)
+    expect(isVscodeApplication('/usr/share/applications/code.desktop')).toBe(true)
+    expect(isVscodeApplication('/usr/share/applications/codium.desktop')).toBe(true)
+    expect(isVscodeApplication('C:\\Users\\me\\AppData\\Local\\Programs\\cursor\\Cursor.exe')).toBe(true)
+    expect(isVscodeApplication('C:\\Windows\\System32\\notepad.exe')).toBe(false)
+    expect(isVscodeApplication('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')).toBe(false)
+    expect(isVscodeApplication('/Applications/Preview.app')).toBe(false)
+  })
+
+  it('intercepts sessionController.openWorkspacePath through a Cordis proxy for VS Code / default opens only', async () => {
+    const workspace = makeTempDir('vllmc-sc-')
+    const file = path.join(workspace, 'notes.md')
+    writeFileSync(file, '# hi\n')
+
+    const origCalls = []
+    class FakeSessionController {
+      async openWorkspacePath(req) {
+        origCalls.push(req)
+        return { opened: true, native: true }
+      }
+    }
+    const target = new FakeSessionController()
+    const shadow = Object.create(target)
+    // Emulate Cordis createTraceable: reads return from target, writes go to shadow,
+    // and Symbol.for('cordis.original') exposes the shared target instance.
+    const proxy = new Proxy(target, {
+      get(t, prop) {
+        if (prop === Symbol.for('cordis.original')) return t
+        return Reflect.get(t, prop)
+      },
+      set(_t, prop, value) {
+        return Reflect.set(shadow, prop, value)
+      },
+    })
+
+    const forwarded = []
+    let forwardOk = true
+    const unpatch = patchSessionControllerOpen(proxy, {
+      forwardOpen: async (p) => {
+        forwarded.push(p)
+        return forwardOk ? { ok: true, path: p } : { ok: false, error: 'bridge down' }
+      },
+    })
+
+    // Built-in right-click "Open in Visual Studio Code" (regular Code.exe) routes to current window!
+    const r1 = await target.openWorkspacePath({
+      path: file,
+      application: 'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
+    })
+    expect(r1).toEqual({ opened: true })
+    expect(forwarded).toEqual([file])
+    expect(origCalls).toHaveLength(0)
+
+    // Default-app open (no application field) also routes to current window.
+    await target.openWorkspacePath({ path: file })
+    expect(forwarded).toHaveLength(2)
+    expect(origCalls).toHaveLength(0)
+
+    // "Reveal in File Explorer" bypasses interception and runs natively.
+    await target.openWorkspacePath({ path: file, action: 'reveal' })
+    expect(origCalls).toHaveLength(1)
+
+    // Non-VS-Code app (Notepad) bypasses interception and runs natively.
+    await target.openWorkspacePath({ path: file, application: 'C:\\Windows\\notepad.exe' })
+    expect(origCalls).toHaveLength(2)
+
+    // When ControlServer is unreachable, falls back cleanly to native opener.
+    forwardOk = false
+    await target.openWorkspacePath({ path: file })
+    expect(origCalls).toHaveLength(3)
+
+    // Unpatching cleanly removes the own-property wrapper and restores prototype lookup.
+    unpatch()
+    expect(Object.prototype.hasOwnProperty.call(target, 'openWorkspacePath')).toBe(false)
+    forwardOk = true
+    await target.openWorkspacePath({ path: file })
+    expect(origCalls).toHaveLength(4)
+  })
+})
+
+describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
+  it('resolves session addresses, deliverable actionUrls, and enforces live mode + confinement', async () => {
+    const workspace = makeTempDir('vllmc-ws-')
+    const activeDir = makeTempDir('vllmc-active-')
+    mkdirSync(path.join(workspace, 'src'), { recursive: true })
+    const tsFile = path.join(workspace, 'src', 'app.ts')
+    const pngFile = path.join(workspace, 'src', 'shot.png')
+    writeFileSync(tsFile, 'export const x = 1\n')
+    writeFileSync(pngFile, 'not-a-real-png')
+
+    let mode = 'code'
+    const opened = []
+    const control = new ControlServer({
+      token: 'tok-e2e',
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'vllmc-editor', version: '1.0.0' } },
+      openFilesInEditor: () => mode,
+      onOpenFile: async (req) => {
+        opened.push(req)
+        return { ok: true, path: req.path }
+      },
+      log: noopLog,
+    })
+    const url = await control.listen()
+
+    const handlers = createEditorOpenHandlers({
+      getEndpoint: () => ({ url, token: 'tok-e2e' }),
+      sessionQuery: {
+        readSession: async (id) =>
+          id === 's1'
+            ? {
+                // Exact DSH SessionLogSnapshot shape: `session: SessionHeader` (not `header`).
+                session: { cwd: workspace },
+                events: [
+                  { seq: 9, type: 'deliverables/presented', data: { files: [{ path: 'src/app.ts' }] } },
+                ],
+              }
+            : undefined,
+      },
+      workspaceChanges: {
+        summary: (id, seq) =>
+          id === 's1' && seq === 5 ? { cwd: workspace, files: [{ path: 'src/app.ts' }] } : undefined,
+      },
+    })
+
+    try {
+      // Status reflects live ControlServer mode and editorName.
+      const statusRes = await handlers.handleStatus()
+      expect(await statusRes.json()).toEqual({ available: true, mode: 'code', editorName: 'VS Code' })
+
+      // Default click on .ts opens in VS Code with line number.
+      const res1 = await handlers.handleOpen(
+        JSON.stringify({
+          address: 'dsh-resource://file/session/s1/src/app.ts',
+          line: 12,
+          fromDefaultClick: true,
+        }),
+      )
+      expect(await res1.json()).toEqual({ ok: true, path: tsFile })
+      expect(opened.at(-1)).toEqual({ path: tsFile, line: 12 })
+
+      // Default click on .png in `code` mode returns fallback: true without opening VS Code.
+      const resMedia = await handlers.handleOpen(
+        JSON.stringify({
+          address: 'dsh-resource://file/session/s1/src/shot.png',
+          fromDefaultClick: true,
+        }),
+      )
+      expect(await resMedia.json()).toEqual({ ok: false, fallback: true, reason: 'media' })
+      expect(opened).toHaveLength(1)
+
+      // Switching live mode to `all` opens .png in VS Code on next click.
+      mode = 'all'
+      const resMediaAll = await handlers.handleOpen(
+        JSON.stringify({
+          address: 'dsh-resource://file/session/s1/src/shot.png',
+          fromDefaultClick: true,
+        }),
+      )
+      expect((await resMediaAll.json()).ok).toBe(true)
+      expect(opened.at(-1)).toEqual({ path: pngFile })
+
+      // Switching live mode to `off` immediately disables default click.
+      mode = 'off'
+      const resOff = await handlers.handleOpen(
+        JSON.stringify({
+          address: 'dsh-resource://file/session/s1/src/app.ts',
+          fromDefaultClick: true,
+        }),
+      )
+      expect(await resOff.json()).toEqual({ ok: false, fallback: true, reason: 'disabled' })
+
+      // Explicit deliverable actionUrls still open in VS Code even when default-click is `off`.
+      const resChanges = await handlers.handleOpen(
+        JSON.stringify({ actionUrl: 'api/changes.open?sessionId=s1&seq=5&index=0' }),
+      )
+      expect((await resChanges.json()).ok).toBe(true)
+
+      const resPresent = await handlers.handleOpen(
+        JSON.stringify({ actionUrl: 'api/present.open?sessionId=s1&seq=9&index=0' }),
+      )
+      expect((await resPresent.json()).ok).toBe(true)
+
+      // Traversal escape via session-relative path rejected with 403.
+      const resEscape = await handlers.handleOpen(
+        JSON.stringify({ address: 'dsh-resource://file/session/s1/../../etc/passwd' }),
+      )
+      expect(resEscape.status).toBe(403)
+    } finally {
+      control.close()
+    }
+  })
+})
+
+describe('dsh/plugin/client.js browser integration', () => {
+  function loadClientPlugin(fetchMock) {
+    const src = readFileSync(path.resolve(import.meta.dirname, '../../dsh/plugin/client.js'), 'utf8')
+    let registered
+    const listeners = new Map()
+    const sandbox = {
+      console,
+      setTimeout,
+      clearTimeout,
+      fetch: fetchMock,
+      window: {
+        __ModuleLoader__: {
+          load(entry) {
+            registered = entry
+          },
+        },
+        addEventListener(evt, fn) {
+          listeners.set(evt, fn)
+        },
+        removeEventListener(evt) {
+          listeners.delete(evt)
+        },
+      },
+    }
+    vm.runInNewContext(src, sandbox, { filename: 'dsh/plugin/client.js' })
+    const fakeReact = {
+      createElement: (...args) => ({ args }),
+      useState: (init) => [init, () => {}],
+      useEffect: () => {},
+      useRef: (init) => ({ current: init }),
+    }
+    const exports = registered.factory((id) => {
+      if (id === 'react') return fakeReact
+      throw new Error(`unexpected require(${id})`)
+    })
+    return { registered, exports, listeners }
+  }
+
+  it('intercepts default code-file clicks, bypasses media/explicit-kind, falls back on error, and cleans up on dispose', async () => {
+    let openResponse = { ok: true, path: '/repo/src/a.ts' }
+    const posted = []
+    const fetchMock = vi.fn(async (url, init) => {
+      if (url === 'api/vllmc.editor-status') {
+        return new Response(JSON.stringify({ available: true, mode: 'code', editorName: 'VSCodium' }), { status: 200 })
+      }
+      if (url === 'api/vllmc.open-file') {
+        posted.push(JSON.parse(init.body))
+        return new Response(JSON.stringify(openResponse), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { registered, exports } = loadClientPlugin(fetchMock)
+    expect(registered.id).toBe('@fuzzifikation/dsh-adapter-vllmc')
+    // Must be required services so Cordis waits until all three are mounted before calling apply().
+    expect(exports.inject).toEqual(['slots', 'sidebarRight', 'contextMenus'])
+
+    const origOpen = vi.fn()
+    const origOpenIn = vi.fn()
+    const sidebarRight = { openResource: origOpen, openResourceIn: origOpenIn }
+    const menuRegs = []
+    const slotRegs = []
+    const disposers = []
+    const ctx = {
+      sidebarRight,
+      contextMenus: {
+        register: (c) => {
+          menuRegs.push(c)
+          return () => {}
+        },
+        notify: vi.fn(),
+      },
+      slots: {
+        inject: (_name, fn) => fn(),
+        register: (meta, comp) => slotRegs.push({ meta, comp }),
+      },
+      effect: (fn) => {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+      on: (_evt, fn) => disposers.push(fn),
+    }
+
+    exports.apply(ctx)
+    // Wait for initial editor-status fetch to settle.
+    await new Promise((r) => setTimeout(r, 10))
+
+    // 1. Default click on code file opens in VS Code with line number, without invoking origOpen.
+    sidebarRight.openResource('dsh-resource://file/session/s1/src/a.ts', { params: { line: 42 } })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(posted.at(-1)).toEqual({
+      address: 'dsh-resource://file/session/s1/src/a.ts',
+      line: 42,
+      fromDefaultClick: true,
+    })
+    expect(origOpen).not.toHaveBeenCalled()
+
+    // 2. Media file in `code` mode goes straight to DSH preview.
+    sidebarRight.openResource('dsh-resource://file/session/s1/assets/logo.png')
+    expect(origOpen).toHaveBeenCalledTimes(1)
+
+    // 3. Explicit destination or kind always goes to DSH preview.
+    sidebarRight.openResourceIn('s1', 'dsh-resource://file/session/s1/src/a.ts', { destination: 'sidebar' })
+    expect(origOpenIn).toHaveBeenCalledTimes(1)
+    sidebarRight.openResource('dsh-resource://file/session/s1/src/a.ts', { kind: 'text' })
+    expect(origOpen).toHaveBeenCalledTimes(2)
+
+    // 4. Failed open-file seamlessly falls back to DSH preview.
+    openResponse = { ok: false, fallback: true, reason: 'disabled' }
+    sidebarRight.openResource('dsh-resource://file/session/s1/src/b.ts')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(origOpen).toHaveBeenCalledTimes(3)
+
+    // 5. Context menu uses dynamic editorName (e.g. VSCodium) for Open & Open Git Diff.
+    expect(menuRegs).toHaveLength(1)
+    const actions = menuRegs[0].resolve({ sessionId: 's1', path: 'src/a.ts', line: 7 })
+    expect(actions.map((a) => a.label)).toEqual(['Open in VSCodium', 'Open Git Diff in VSCodium'])
+    openResponse = { ok: true }
+    await actions[0].run()
+    expect(posted.at(-1)).toEqual({ sessionId: 's1', path: 'src/a.ts', line: 7 })
+    await actions[1].run()
+    expect(posted.at(-1)).toEqual({ sessionId: 's1', path: 'src/a.ts', line: 7, diff: true })
+
+    // 6. All expected slots registered.
+    expect(slotRegs.map((s) => s.meta.name)).toEqual([
+      'contextMenu.icon',
+      'sidebar.right.tab.document.actions',
+      'sidebar.right.tab.document.unpreviewable',
+      'deliverables.file.actions',
+      'deliverables.review.file.actions',
+    ])
+
+    // 7. Disposing restores original sidebarRight methods.
+    for (const d of disposers) d()
+    expect(sidebarRight.openResource).toBe(origOpen)
+    expect(sidebarRight.openResourceIn).toBe(origOpenIn)
+  })
+})
+
+describe('pickFileOpenViewColumn — keep DSH panel separate from opened files', () => {
+  const VC = { Active: -1, Beside: -2 }
+
+  it('splits beside when only the DSH panel group exists', () => {
+    const dshGroup = { viewColumn: 1, activeTab: { label: 'DSH — chat', input: { viewType: 'mainThreadWebview-vllm-copilot.harnessPanel' } }, tabs: [] }
+    const col = pickFileOpenViewColumn('/repo/a.ts', { all: [dshGroup], activeTabGroup: dshGroup }, new Set([1]), VC)
+    expect(col).toBe(VC.Beside)
+  })
+
+  it('reuses an existing non-DSH group instead of creating runaway splits', () => {
+    const dshGroup = { viewColumn: 1, activeTab: { label: 'DSH — chat' }, tabs: [] }
+    const codeGroup = { viewColumn: 2, activeTab: { label: 'other.ts', input: { uri: { fsPath: '/repo/other.ts' } } }, tabs: [{ input: { uri: { fsPath: '/repo/other.ts' } } }] }
+    const col = pickFileOpenViewColumn('/repo/a.ts', { all: [dshGroup, codeGroup], activeTabGroup: dshGroup }, new Set([1]), VC)
+    expect(col).toBe(2)
+  })
+
+  it('reuses the non-DSH group where the file is already open', () => {
+    const code1 = { viewColumn: 1, tabs: [{ input: { uri: { fsPath: '/repo/other.ts' } } }] }
+    const dshGroup = { viewColumn: 2, activeTab: { label: 'DSH — chat' }, tabs: [] }
+    const code3 = { viewColumn: 3, tabs: [{ input: { uri: { fsPath: '/repo/target.ts' } } }] }
+    const col = pickFileOpenViewColumn('/repo/target.ts', { all: [code1, dshGroup, code3], activeTabGroup: dshGroup }, new Set([2]), VC)
+    expect(col).toBe(3)
+  })
+
+  it('uses ViewColumn.Active when the active group is already a regular code group', () => {
+    const codeGroup = { viewColumn: 1, activeTab: { label: 'a.ts', input: { uri: { fsPath: '/repo/a.ts' } } }, tabs: [] }
+    const dshGroup = { viewColumn: 2, activeTab: { label: 'DSH — chat' }, tabs: [] }
+    const col = pickFileOpenViewColumn('/repo/b.ts', { all: [codeGroup, dshGroup], activeTabGroup: codeGroup }, new Set([2]), VC)
+    expect(col).toBe(VC.Active)
+  })
+
+  it('also recognizes embedded browser and VSCodium Simple Browser DSH tabs', () => {
+    const embeddedDsh = { viewColumn: 1, activeTab: { label: 'DeepSeek Harness', input: {} }, tabs: [] }
+    expect(pickFileOpenViewColumn('/repo/a.ts', { all: [embeddedDsh], activeTabGroup: embeddedDsh }, new Set(), VC)).toBe(VC.Beside)
+    const simpleBrowser = { viewColumn: 1, activeTab: { label: 'Simple Browser', input: { viewType: 'mainThreadWebview-simpleBrowser.view' } }, tabs: [] }
+    expect(pickFileOpenViewColumn('/repo/a.ts', { all: [simpleBrowser], activeTabGroup: simpleBrowser }, new Set(), VC)).toBe(VC.Beside)
+  })
+})

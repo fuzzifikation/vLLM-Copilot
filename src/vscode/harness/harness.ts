@@ -494,15 +494,37 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
   // The editor control channel: the harness's MCP client dials this loopback
   // server to reach the editor tools. Token per activation, handed to the
   // harness ONLY through the generated overlay row; never logged.
-  const editorTools = createEditorTools({ disposables: context.subscriptions })
+  const editorTools = createEditorTools({
+    disposables: context.subscriptions,
+    getHarnessViewColumns: () => {
+      const cols = new Set<vscode.ViewColumn>()
+      for (const panel of harnessPanels) {
+        if (panel.visible && panel.viewColumn !== undefined) cols.add(panel.viewColumn)
+      }
+      return cols
+    },
+  })
   const controlToken = randomUUID()
   let control: ControlServer | undefined
   let controlStart: Promise<string> | undefined
+  function readOpenFilesInEditor(): 'code' | 'all' | 'off' {
+    const raw = vscode.workspace.getConfiguration('vllm-copilot.harness').get<string>('openFilesInEditor', 'code')
+    return raw === 'all' || raw === 'off' ? raw : 'code'
+  }
+  const editorName = (() => {
+    const raw = (vscode.env.appName ?? '').trim()
+    if (/^visual studio code/i.test(raw)) return 'VS Code'
+    if (/^vscodium/i.test(raw)) return 'VSCodium'
+    return raw || 'Editor'
+  })()
   function ensureControl(): Promise<string> {
     control ??= new ControlServer({
       token: controlToken,
       activeDir: paths.active,
       mcp: { tools: () => editorTools.tools(), serverInfo: { name: 'vllmc-editor', version } },
+      onOpenFile: (req) => editorTools.openFile(req),
+      openFilesInEditor: readOpenFilesInEditor,
+      editorName,
       log: logger,
     })
     controlStart ??= control.listen().catch((err: Error) => {

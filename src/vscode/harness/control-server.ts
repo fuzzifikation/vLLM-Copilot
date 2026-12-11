@@ -7,9 +7,11 @@
  *
  * Security shape, because "localhost HTTP server" is how malware trivia
  * starts: bound to 127.0.0.1 with a per-activation random bearer token, handed
- * to the harness ONLY through the generated overlay config of the MCP client
- * row. Every request must carry the token; timing-safe compare; bodies are
- * size-capped; no endpoint lists or serves anything beyond the injected tools.
+ * to the harness through the generated overlay config of the MCP client row
+ * and the child process's `VLLMC_EDITOR_URL`/`VLLMC_EDITOR_TOKEN` environment
+ * variables (for the editor-open bridge). Every request must carry the token;
+ * timing-safe compare; bodies are size-capped; only `/mcp`, `/v1/open-file`,
+ * and `/v1/ping` exist.
  *
  * Drain integration: while a tool call executes, a marker file sits in the
  * active directory, so the existing "restart drains in-flight requests" logic
@@ -34,6 +36,20 @@ export interface ControlServerLog {
 /** Requests are JSON-RPC, but `editor_open_diff` carries whole file contents. */
 const MAX_BODY_BYTES = 1024 * 1024
 
+export type OpenFilesInEditorMode = 'code' | 'all' | 'off'
+
+export interface ControlOpenFileRequest {
+  path: string
+  line?: number
+  diff?: boolean
+}
+
+export interface ControlOpenFileResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
 export interface ControlServerDeps {
   token: string
   activeDir: string
@@ -42,6 +58,12 @@ export interface ControlServerDeps {
    * live editor state) and the identity announced at `initialize`.
    */
   mcp: { tools: () => McpTool[]; serverInfo: { name: string; version: string } }
+  /** Optional editor-open hook invoked by the harness web plugin via POST /v1/open-file. */
+  onOpenFile?: (req: ControlOpenFileRequest) => Promise<ControlOpenFileResult>
+  /** Optional live reader for `vllm-copilot.harness.openFilesInEditor`, echoed on GET /v1/ping. */
+  openFilesInEditor?: () => OpenFilesInEditorMode
+  /** Short display name of the hosting editor (e.g. "VS Code", "VSCodium"), echoed on GET /v1/ping. */
+  editorName?: string
   log: ControlServerLog
 }
 
@@ -94,12 +116,62 @@ export class ControlServer {
     }
     if (!this.authorized(req)) return fail(401, 'unauthorized')
     if (req.method === 'GET' && req.url === '/v1/ping') {
+      const openFilesInEditor = this.deps.openFilesInEditor?.()
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, product: 'vllm-copilot-bridge' }))
+      res.end(
+        JSON.stringify({
+          ok: true,
+          product: 'vllm-copilot-bridge',
+          ...(openFilesInEditor !== undefined ? { openFilesInEditor } : {}),
+          ...(this.deps.editorName ? { editorName: this.deps.editorName } : {}),
+        }),
+      )
       return
     }
+    if (req.url === '/v1/open-file') return this.handleOpenFile(req, res, fail)
     if (req.url === '/mcp') return this.handleMcp(req, res, fail)
     return fail(404, 'not found')
+  }
+
+  private async handleOpenFile(
+    req: import('node:http').IncomingMessage,
+    res: import('node:http').ServerResponse,
+    fail: (code: number, message: string) => void,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      res.writeHead(405).end()
+      return
+    }
+    if (!this.deps.onOpenFile) return fail(501, 'editor open-file handler not configured')
+    let body: string
+    try {
+      body = await readCapped(req)
+    } catch (err) {
+      return fail(413, (err as Error).message)
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return fail(400, 'request body is not valid JSON')
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return fail(400, 'request body must be a JSON object')
+    }
+    const obj = parsed as Record<string, unknown>
+    const filePath = typeof obj.path === 'string' ? obj.path.trim() : ''
+    if (!filePath || filePath.includes('\0')) return fail(400, 'path must be a non-empty string')
+    const line =
+      typeof obj.line === 'number' && Number.isFinite(obj.line) && obj.line >= 1 ? Math.trunc(obj.line) : undefined
+    const diff = obj.diff === true
+    try {
+      const result = await this.deps.onOpenFile({ path: filePath, ...(line !== undefined ? { line } : {}), ...(diff ? { diff: true } : {}) })
+      res.writeHead(result.ok ? 200 : 400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(result))
+    } catch (err) {
+      this.deps.log.warn(`open-file request failed: ${(err as Error).message}`)
+      fail(500, (err as Error).message)
+    }
   }
 
   /**

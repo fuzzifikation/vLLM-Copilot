@@ -10,9 +10,23 @@ import * as vscode from 'vscode'
 import * as path from 'node:path'
 import type { McpTool } from './mcp.js'
 
+export interface OpenFileRequest {
+  path: string
+  line?: number
+  diff?: boolean
+}
+
+export interface OpenFileResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
 export interface EditorTools {
   /** Built lazily per tools/list and per call, so bodies always close over live editor state. */
   tools(): McpTool[]
+  /** Open a file (or its Git working-tree diff) in this VS Code window for the user. */
+  openFile(req: OpenFileRequest): Promise<OpenFileResult>
 }
 
 /** Trims tool output to a size a model context can swallow without revolt. */
@@ -42,7 +56,82 @@ interface TerminalResult {
 /** The one wording for a harness that hung up before its command could run. */
 const CONTROL_CLOSED = 'the harness closed the control channel while waiting for the editor terminal'
 
-export function createEditorTools(deps: { disposables: vscode.Disposable[] }): EditorTools {
+export interface EditorToolsDeps {
+  disposables: vscode.Disposable[]
+  /** View columns currently holding a visible DSH harness panel so files open beside DSH instead of covering it. */
+  getHarnessViewColumns?: () => ReadonlySet<vscode.ViewColumn>
+}
+
+export interface TabGroupLike {
+  readonly viewColumn: vscode.ViewColumn
+  readonly activeTab?: { readonly label?: string; readonly input?: unknown }
+  readonly tabs: readonly { readonly input?: unknown }[]
+}
+
+function sameFilePath(a: string, b: string): boolean {
+  const na = path.resolve(a)
+  const nb = path.resolve(b)
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb
+}
+
+function tabFilePath(tab: { readonly input?: unknown }): string | undefined {
+  const input = tab.input as { uri?: { fsPath?: string }; modified?: { fsPath?: string } } | undefined
+  if (typeof input?.uri?.fsPath === 'string') return input.uri.fsPath
+  if (typeof input?.modified?.fsPath === 'string') return input.modified.fsPath
+  return undefined
+}
+
+function isHarnessTabGroup(group: TabGroupLike, harnessColumns: ReadonlySet<vscode.ViewColumn>): boolean {
+  if (harnessColumns.has(group.viewColumn)) return true
+  const input = group.activeTab?.input as { viewType?: unknown } | undefined
+  if (typeof input?.viewType === 'string' && (input.viewType.includes('vllm-copilot.harnessPanel') || input.viewType.includes('simpleBrowser'))) {
+    return true
+  }
+  const label = group.activeTab?.label
+  if (typeof label === 'string' && /^(DSH\b|DeepSeek Harness)/i.test(label) && !tabFilePath(group.activeTab ?? {})) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Pick the editor column for opening a file from DSH so we never cover a visible
+ * DSH panel:
+ *   1. If the file is already open in a non-DSH group, reuse that group.
+ *   2. If the active group is not showing DSH, use `ViewColumn.Active`.
+ *   3. If another non-DSH group already exists, reuse it (no runaway splits).
+ *   4. Otherwise split `ViewColumn.Beside` so DSH and the file sit side-by-side.
+ */
+export function pickFileOpenViewColumn(
+  filePath: string,
+  tabGroups: { readonly all: readonly TabGroupLike[]; readonly activeTabGroup?: TabGroupLike } | undefined,
+  harnessColumns: ReadonlySet<vscode.ViewColumn>,
+  viewColumns: { readonly Active: vscode.ViewColumn; readonly Beside: vscode.ViewColumn } = vscode.ViewColumn,
+): vscode.ViewColumn {
+  const all = tabGroups?.all ?? []
+  const nonHarnessGroups = all.filter((g) => !isHarnessTabGroup(g, harnessColumns))
+
+  for (const group of nonHarnessGroups) {
+    if (group.tabs.some((tab) => {
+      const p = tabFilePath(tab)
+      return p !== undefined && sameFilePath(p, filePath)
+    })) {
+      return group.viewColumn
+    }
+  }
+
+  const active = tabGroups?.activeTabGroup
+  if (!active || !isHarnessTabGroup(active, harnessColumns)) {
+    return viewColumns.Active
+  }
+
+  if (nonHarnessGroups.length > 0) {
+    return nonHarnessGroups[0].viewColumn
+  }
+  return viewColumns.Beside
+}
+
+export function createEditorTools(deps: EditorToolsDeps): EditorTools {
   let harnessTerminal: vscode.Terminal | undefined
   // One shared VS Code terminal cannot execute two commands simultaneously:
   // serialize concurrent callers so parallel agents never interleave on it.
@@ -198,7 +287,61 @@ export function createEditorTools(deps: { disposables: vscode.Disposable[] }): E
     }
   }
 
+  function targetColumnFor(filePath: string): vscode.ViewColumn {
+    const harnessCols = deps.getHarnessViewColumns?.() ?? new Set<vscode.ViewColumn>()
+    return pickFileOpenViewColumn(filePath, vscode.window.tabGroups, harnessCols)
+  }
+
+  async function openFileInEditor(rawPath: string, line?: number, viewColumn?: vscode.ViewColumn): Promise<string> {
+    const trimmed = rawPath.trim()
+    if (!trimmed || trimmed.includes('\0')) throw new Error('path is required')
+    const file = resolveEditorPath(trimmed)
+    const column = viewColumn ?? targetColumnFor(file)
+    try {
+      const doc = await vscode.workspace.openTextDocument(file)
+      const shown = await vscode.window.showTextDocument(doc, { viewColumn: column, preview: false })
+      if (typeof line === 'number' && Number.isFinite(line) && line >= 1) {
+        const row = Math.min(Math.trunc(line) - 1, Math.max(doc.lineCount - 1, 0))
+        const target = new vscode.Range(row, 0, row, 0)
+        shown.revealRange(target, vscode.TextEditorRevealType.InCenterIfOutsideViewport)
+        shown.selection = new vscode.Selection(target.start, target.start)
+      }
+      return doc.uri.fsPath
+    } catch (textErr) {
+      // Binary / media / custom-editor files fail openTextDocument; hand them
+      // to VS Code's generic opener when no line jump was requested.
+      if (typeof line === 'number' && Number.isFinite(line) && line >= 1) throw textErr
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file), { viewColumn: column, preview: false })
+      return file
+    }
+  }
+
+  async function openFile(req: OpenFileRequest): Promise<OpenFileResult> {
+    const trimmed = typeof req.path === 'string' ? req.path.trim() : ''
+    if (!trimmed || trimmed.includes('\0')) return { ok: false, error: 'path is required' }
+    const file = resolveEditorPath(trimmed)
+    const column = targetColumnFor(file)
+    try {
+      if (req.diff === true) {
+        // Focus/create the non-DSH editor column first so `git.openChange` opens
+        // its diff tab beside DSH instead of covering the DSH panel.
+        await openFileInEditor(file, req.line, column)
+        try {
+          await vscode.commands.executeCommand('git.openChange', vscode.Uri.file(file))
+        } catch {
+          // Not a git repo or no working-tree diff: file is already open beside DSH.
+        }
+        return { ok: true, path: file }
+      }
+      const opened = await openFileInEditor(file, req.line, column)
+      return { ok: true, path: opened }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   return {
+    openFile,
     tools: () => [
       {
         name: 'editor_state',
@@ -274,17 +417,10 @@ export function createEditorTools(deps: { disposables: vscode.Disposable[] }): E
           additionalProperties: false,
         },
         run: async (args) => {
-          const file = typeof args.path === 'string' ? resolveEditorPath(args.path.trim()) : ''
-          if (!file) throw new Error('path is required')
-          const doc = await vscode.workspace.openTextDocument(file)
-          const shown = await vscode.window.showTextDocument(doc)
-          if (typeof args.line === 'number' && Number.isFinite(args.line) && args.line >= 1) {
-            const row = Math.min(Math.trunc(args.line) - 1, Math.max(doc.lineCount - 1, 0))
-            const target = new vscode.Range(row, 0, row, 0)
-            shown.revealRange(target, vscode.TextEditorRevealType.InCenterIfOutsideViewport)
-            shown.selection = new vscode.Selection(target.start, target.start)
-          }
-          return { text: `opened ${doc.uri.fsPath} for the user.` }
+          const raw = typeof args.path === 'string' ? args.path : ''
+          const line = typeof args.line === 'number' && Number.isFinite(args.line) && args.line >= 1 ? args.line : undefined
+          const opened = await openFileInEditor(raw, line)
+          return { text: `opened ${opened} for the user.` }
         },
       },
       {
@@ -307,7 +443,10 @@ export function createEditorTools(deps: { disposables: vscode.Disposable[] }): E
           const language = LANGUAGE_BY_EXTENSION[path.extname(file).replace('.', '')] ?? 'plaintext'
           const left = await vscode.workspace.openTextDocument({ content: args.before, language })
           const right = await vscode.workspace.openTextDocument(vscode.Uri.file(file))
-          await vscode.commands.executeCommand('vscode.diff', left.uri, right.uri, `${path.basename(file)}: provided vs on disk`)
+          await vscode.commands.executeCommand('vscode.diff', left.uri, right.uri, `${path.basename(file)}: provided vs on disk`, {
+            viewColumn: targetColumnFor(file),
+            preview: false,
+          })
           return { text: `diff of ${file} is open for the user to review.` }
         },
       },

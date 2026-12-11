@@ -37,6 +37,11 @@ Three commands, three sidebar rows, one truth each - available before install (t
 - **Toggle Harness Prompt Recording** (`harness.toggleRecording`): flips `harness.captureSystemMessages` and the live consent marker together; answers with the honest resulting state and the exact workspace file (`.vllm\dsh-system-messages.json`). Refuses to enable with no workspace folder - a recording with no destination is a lie, not a maybe. Never creates the harness folder on a machine where the harness was never installed.
 - **Open Harness Recording** (`harness.openRecording`): opens this window's workspace `.vllm\dsh-system-messages.json` directly; a missing file gets the "turn recording ON and send a message" answer, a window without a folder gets "open a folder", and a RUNNING harness bound to another (or to no) workspace is NAMED with the honest answer - another window's file is named, never auto-opened, and rebinding is spelled **Restart** (a Start adopts the survivor and rebinds nothing) - never an empty success, never a pid scan.
 
+### File opens from the harness
+- Standard left-clicking a file link in chat (preserving `#L24` line jumps), in the harness workspace tree, or on deliverable preview links opens the file directly in this editor window (`vllm-copilot.harness.openFilesInEditor`, default `code`: code/text files open in the editor while images, PDFs, and Office documents stay in DSH preview; `all` routes every file; `off` keeps DSH preview on click). Takes effect on the next click with no harness restart, and falls back to DSH preview automatically if the control channel is unreachable.
+- Opened files and diffs land in a **non-DSH editor group** as pinned (`preview: false`) tabs: if only the DSH panel (or VSCodium Simple Browser) group exists, VS Code splits side-by-side (`ViewColumn.Beside`); subsequent files reuse that code group as additional tabs, and re-opening an already-open file focuses its existing tab.
+- File context menus add **Open in VS Code** / **Open in VSCodium** (named dynamically from `vscode.env.appName`) and **Open Git Diff** while keeping DSH's own **Open in sidebar** / **Open in float** for in-DSH preview; Document Preview toolbars and Deliverables cards carry matching themed open buttons. DSH's own built-in *"Open in Visual Studio Code"* / default-app actions also route into this window instead of spawning a new window or a different VS Code build.
+
 ### Ways in (`vllm-copilot.harness.openIn`)
 | mode | surface | why you would pick it |
 |---|---|---|
@@ -58,6 +63,7 @@ The harness settings that decide how the surface behaves. Every `vllm-copilot.ha
 | `logLevel` | `info` | `debug` mirrors harness chatter into the **DeepSeek Harness** output channel |
 | `personalityFile` | `""` | session-wide personality file; empty = upstream prompt untouched; path change → draining restart, content edits → next request |
 | `captureSystemMessages` | `false` | recording on/off; never restarts anything - the marker is re-read per request, so OFF bites immediately |
+| `openFilesInEditor` | `code` | default editor click routing (`code` / `all` / `off`); next click, never restarts; `off` keeps explicit buttons/menus |
 
 ## Feel invariants (regressions of these are bugs, not preferences)
 1. No browser chrome is ever visible in panel mode, including on reload, restart, and revival.
@@ -67,9 +73,11 @@ The harness settings that decide how the surface behaves. Every `vllm-copilot.ha
 5. DSH keeps every shortcut it handles; VS Code keeps the palette.
 6. Every failure mode tells the truth in words a user can act on (waiting card, fallback notice, honest stopped state).
 7. Recording consent is the marker, the whole marker and nothing but the marker: it must read exactly `on`, everything else means off, and **OFF cancels every queued, not-yet-committed write on the spot** - a user is never made to wait out a 120 s drain to stop the pen (files already on disk stay). Starting refuses to launch when the marker cannot be written, activation re-asserts it from the setting, and a toggle command never announces success before the marker agrees.
+8. A file clicked in the harness never covers the harness view, never spawns a separate VS Code instance, and never opens as a throwaway preview tab that replaces the previous file.
 
 ## Known edges (documented, owned)
 - Session deep links do not exist upstream (docs/harness-upstream-issues.md entry 3): per-session tabs and "open this chat" from outside are blocked on it; per-view titles work around it and stay correct after restarts.
 - Revived tabs re-title themselves within ~1.5 s after reload (the restored title holds until the view reports).
 - `appWindow` is Windows-only for now (Edge/Chrome discovery).
 - Plugin toggles in the harness GUI persist but cannot hot-apply: this dsh build deadlocks its own live profile reload once any patch content exists at boot, and the GUI's own toast will say "Could not enable: ... root Include entry" (upstream, docs/harness-upstream-issues.md entry 6). vLLM-Copilot's promise is honesty plus the shortest road: when the plugin manager writes the profile, the editor says "saved but not applied" and offers a draining restart, which applies everything. No fake success, no silent retry.
+- `dsh/plugin/client.js` and `editor-open.js` rely on upstream DSH slot names, `sidebarRight.openResource`, and `sessionController.openWorkspacePath`; if a future DSH build renames one, those hooks no-op cleanly and fall back to DSH's built-in preview (caught by `npm run harness:bridge-check`). Under `openIn: "appWindow"` or `"external"`, file opens target the VS Code/VSCodium window that started the harness.

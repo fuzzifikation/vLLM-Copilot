@@ -19,6 +19,8 @@
       name: '@fuzzifikation/dsh-adapter-vllmc/search'
     - id: subagent-models-vllmc
       name: '@fuzzifikation/dsh-adapter-vllmc/subagent-models'
+    - id: editor-open-vllmc
+      name: '@fuzzifikation/dsh-adapter-vllmc/editor-open'
 
 # Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
 # "Model selection" card: starts ON when any-to-any default is active so users

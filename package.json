@@ -2,7 +2,7 @@
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
   "description": "vLLM (& OpenRouter) integration for GitHub Copilot & Agents window on self-hosted and remote servers (supports full featureset of vLLM, OpenRouter and Copilot). No subscription, no telemetry, no work content to any third party. Dashboard UI with full statistics of your servers. Optionally runs the same models in the built-in DeepSeek Harness agent, Copilot not required.",
-  "version": "1.40.2",
+  "version": "1.40.3",
   "type": "module",
   "license": "MIT",
   "author": "Dieter Schwarzmann <info@systemwissenschaften.de>",
@@ -999,6 +999,21 @@
             ],
             "default": "off",
             "markdownDescription": "**DeepSeek Harness only** - whether to start an **already-installed** harness automatically when a VS Code window opens. Default `off` keeps starting manual. Never downloads or installs a missing runtime, and stays silent when no model is configured."
+          },
+          "vllm-copilot.harness.openFilesInEditor": {
+            "type": "string",
+            "enum": [
+              "code",
+              "all",
+              "off"
+            ],
+            "enumDescriptions": [
+              "Open code and text files in VS Code by default while keeping images, PDFs, and Office documents in DeepSeek Harness preview (default).",
+              "Open all clicked files in VS Code by default.",
+              "Keep DeepSeek Harness's built-in preview on click (explicit 'Open in VS Code' buttons and context-menu entries stay available)."
+            ],
+            "default": "code",
+            "markdownDescription": "**DeepSeek Harness only** - whether clicking a file link in chat or in the harness workspace tree opens it directly in this editor window (VS Code, VS Code Insiders, VSCodium, etc., preserving `#L24` line jumps) as a pinned tab beside the harness panel instead of DeepSeek Harness's built-in preview sidebar. Right-clicking any file always offers DSH's **Open in sidebar** / **Open in float** preview alongside **Open in VS Code** / **VSCodium** and **Open Git Diff**. Takes effect on the next click — no harness restart required."
           }
         }
       }

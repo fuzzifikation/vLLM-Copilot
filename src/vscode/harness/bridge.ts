@@ -160,6 +160,10 @@ export class Bridge {
       onUnexpectedExit: (info) => deps.onUnexpectedExit?.(info),
       profileDir: deps.paths.profile,
       onProfileEdit: (file) => this.deps.onProfileEdit?.(file),
+      env: (): Record<string, string> => {
+        const ep = deps.controlEndpoint?.()
+        return ep ? { VLLMC_EDITOR_URL: ep.url, VLLMC_EDITOR_TOKEN: ep.token } : {}
+      },
     })
   }
 
