@@ -358,17 +358,51 @@ export async function activate(context: vscode.ExtensionContext) {
     // passive status over VS Code egress flags, debug logging & recording, plus
     // one-click session cleanup and the on-demand "Where My Data Lives…" report.
     // Dormant at rest: reads settings + one stamp, walks disk only on click.
-    const privacyTree = new PrivacyTreeProvider({
-      storageDir: context.globalStorageUri.fsPath,
-    });
-    context.subscriptions.push(
-      privacyTree,
-      vscode.window.createTreeView('vllm-copilot.privacy', { treeDataProvider: privacyTree }),
-    );
+    //
+    // Upgrade guard: VS Code's Restart Extensions (used on Marketplace/VSIX updates
+    // without reloading the window) diffs `contributes.views` by extension ID only,
+    // so a newly added view ID is absent from the renderer's ViewsRegistry until
+    // Reload Window. Calling `createTreeView` anyway pops a red error toast
+    // ("No view is registered with id: vllm-copilot.privacy"). `onViewDescriptorsAdded`
+    // registers `<viewId>.focus` for every view the renderer actually knows, so
+    // seeing `dashboard.focus` without `privacy.focus` positively identifies that
+    // stale-renderer state (zero false positives on fresh loads or forks).
+    let privacyTree: PrivacyTreeProvider | undefined;
+    let privacyViewMissingInRenderer = false;
+    try {
+      const cmds = await vscode.commands.getCommands(true);
+      privacyViewMissingInRenderer =
+        cmds.includes('vllm-copilot.dashboard.focus') && !cmds.includes('vllm-copilot.privacy.focus');
+    } catch {
+      // Fall through and attempt normal registration.
+    }
+    if (privacyViewMissingInRenderer) {
+      outputChannel.appendLine(
+        '[INFO] Privacy sidebar view is pending a window reload (VS Code Restart Extensions does not register newly added views on upgrade).',
+      );
+      void vscode.window
+        .showInformationMessage(
+          'vLLM-Copilot updated: reload the window to show the new Privacy sidebar section.',
+          'Reload Window',
+        )
+        .then(choice => {
+          if (choice === 'Reload Window') {
+            void vscode.commands.executeCommand('workbench.action.reloadWindow');
+          }
+        });
+    } else {
+      privacyTree = new PrivacyTreeProvider({
+        storageDir: context.globalStorageUri.fsPath,
+      });
+      context.subscriptions.push(
+        privacyTree,
+        vscode.window.createTreeView('vllm-copilot.privacy', { treeDataProvider: privacyTree }),
+      );
+    }
 
     // The DeepSeek Harness is an optional feature: its failure must not fail vLLM-Copilot.
     try {
-      await activateHarness(context, { onInstalledChange: () => privacyTree.refresh() });
+      await activateHarness(context, { onInstalledChange: () => privacyTree?.refresh() });
     } catch (err) {
       outputChannel.appendLine(`[ERROR] DeepSeek Harness failed to activate: ${err instanceof Error ? err.message : String(err)}`);
     }
