@@ -1,7 +1,7 @@
 {
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
-  "description": "vLLM (& OpenRouter) integration for GitHub Copilot & Agents window on self-hosted and remote servers (supports full featureset of vLLM, OpenRouter and Copilot). No subscription, no telemetry, no work content to any third party. Dashboard UI with full statistics of your servers. Optionally runs the same models in the built-in DeepSeek Harness agent, Copilot not required.",
+  "description": "Use self-hosted vLLM (and OpenAI-compatible) & OpenRouter models in GitHub Copilot & Agents window, or in the optional local DeepSeek Harness (no Copilot or DeepSeek cloud). Privacy-first, zero telemetry, no subscriptions, live server metrics.",
   "version": "1.40.4",
   "type": "module",
   "license": "MIT",
