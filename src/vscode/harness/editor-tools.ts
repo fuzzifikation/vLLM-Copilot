@@ -207,9 +207,9 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
         )
       }
       const execution = shell.executeCommand(command)
-      // show(false): the command and its live output become visible without
-      // stealing focus from whatever the user is reading.
-      terminal.show(false)
+      // show(true): preserveFocus = true so the command and its live output
+      // become visible without stealing focus from whatever the user is typing.
+      terminal.show(true)
       const timeoutMs = requestedTimeout ?? 120_000
       const deadline = Date.now() + timeoutMs
       // The exit code only exists on the end event (documented contract); the
