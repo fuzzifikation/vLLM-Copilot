@@ -7,6 +7,7 @@
  * strings only.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -72,12 +73,21 @@ function mockSettings(settings: { personality?: string; personalityFile?: string
   })
 }
 
-/** Make the harness READ as running: the pid record the commands consult
- *  (readPidRecord is pure file parsing - no liveness probe to fake). */
+/** Make the harness READ as running: the live pid record the commands consult.
+ *  `process.pid` is this vitest worker - alive by construction, because a pid
+ *  file only means "running" while its process is (see makeStaleRecord). */
 function makeRunning() {
   installed = true
   mkdirSync(path.dirname(paths.pid), { recursive: true })
-  writeFileSync(paths.pid, JSON.stringify({ pid: 4242, startedAt: 'now', profile: 'p', dshVersion: 'v', url: 'http://127.0.0.1:1' }), 'utf8')
+  writeFileSync(paths.pid, JSON.stringify({ pid: process.pid, startedAt: 'now', profile: 'p', dshVersion: 'v', url: 'http://127.0.0.1:1' }), 'utf8')
+}
+
+/** The record a crashed harness leaves behind: the file, without the process. */
+function makeStaleRecord() {
+  installed = true
+  mkdirSync(path.dirname(paths.pid), { recursive: true })
+  const dead = spawnSync(process.execPath, ['-e', ''])
+  writeFileSync(paths.pid, JSON.stringify({ pid: dead.pid, startedAt: 'now', profile: 'p', dshVersion: 'v', url: 'http://127.0.0.1:1' }), 'utf8')
 }
 
 function register() {
@@ -422,6 +432,24 @@ describe('Toggle Harness Prompt Recording command', () => {
     expect(infos.some((m) => m.includes('recording: ON') && m.includes('next starts'))).toBe(true)
     expect(warnings).toEqual([])
   })
+
+  it('a DEAD pid record is not "running": the installed harness rebinds here at its next start', async () => {
+    // The crashed harness left its pid file behind. Reading it as "running"
+    // would send the user off to Restart a process that no longer exists,
+    // and promise them a pen held by another window that holds nothing.
+    mkdirSync(paths.vllmc, { recursive: true })
+    const other = path.join(root, 'other-ws', '.vllm', 'dsh-system-messages.json')
+    mkdirSync(path.dirname(other), { recursive: true })
+    writeFileSync(other, '[]', 'utf8')
+    writeFileSync(paths.snapshot, JSON.stringify({ captureFile: other }), 'utf8')
+    const settings: any = { captureSystemMessages: false }
+    mockSettings(settings)
+    makeStaleRecord()
+    register()
+    await c._run('vllm-copilot.harness.toggleRecording')
+    expect(infos.some((m) => m.includes('recording: ON') && m.includes('next starts'))).toBe(true)
+    expect(warnings).toEqual([])
+  })
 })
 
 describe('Open Harness Recording command', () => {
@@ -493,6 +521,20 @@ describe('Open Harness Recording command', () => {
     register()
     await c._run('vllm-copilot.harness.openRecording')
     expect(warnings.some((m) => m.includes('names no recording file') && m.includes('records nothing anywhere') && m.includes(ownFile()))).toBe(true)
+    expect(opened).toEqual([])
+  })
+
+  it('a DEAD pid record with a foreign snapshot is no foreign owner: plain recipe, no Restart demand', async () => {
+    mkdirSync(paths.vllmc, { recursive: true })
+    const other = path.join(root, 'other-ws', '.vllm', 'dsh-system-messages.json')
+    mkdirSync(path.dirname(other), { recursive: true })
+    writeFileSync(other, '[1]', 'utf8')
+    writeFileSync(paths.snapshot, JSON.stringify({ captureFile: other }), 'utf8')
+    makeStaleRecord()
+    register()
+    await c._run('vllm-copilot.harness.openRecording')
+    expect(infos.some((m) => m.includes('No harness prompt recording exists yet') && m.includes(ownFile()))).toBe(true)
+    expect(warnings).toEqual([])
     expect(opened).toEqual([])
   })
 

@@ -264,6 +264,9 @@ type FromWebviewMessage = ReadyMessage | SaveMessage | ApplyPersonalityMessage |
 export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private isWebviewReady = false;
+  /** Monotonic view/refresh token: bumped on resolve, hide, dispose, and at
+   *  every new refresh, so an in-flight refresh whose value no longer matches
+   *  aborts instead of subscribing to or posting on a hidden or dead view. */
   private refreshGeneration = 0;
   /**
    * View-scoped engine subscriptions, one per registry entry id. Model
@@ -281,6 +284,10 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
   /** Per-entry `${serverType}|${url}` fingerprint: a hand-edited entry gets an
    *  immediate re-poll instead of showing the previous backend's cached rows. */
   private engineEntryFp = new Map<string, string>();
+  /** Whether the view is currently visible (VS Code hides the whole view when
+   *  its container is collapsed). A hidden Model Settings must not keep the
+   *  metrics poll loop alive — same lifecycle rule the dashboard enforces. */
+  private viewVisible = true;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -317,12 +324,9 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
 
     webviewView.webview.options = { enableScripts: true, localResourceRoots: [resourcesUri] };
 
-    // View-scoped disposables — torn down with this view, NOT the whole extension.
-    // `context.subscriptions` lives for the extension lifetime, so pushing the
-    // message and config listeners there would leak one of each on every
-    // re-resolution of the view (dispose + re-show). The workspace config
-    // listener is the real leak — it outlives the webview and would fire
-    // `refreshWebview` against a disposed (or stale) view.
+    // View-scoped disposables: pushing these listeners into
+    // `context.subscriptions` would leak one pair per view re-resolution, and
+    // the config listener would outlive the webview and refresh a dead view.
     const msgDisposable = webviewView.webview.onDidReceiveMessage(
       async (msg: FromWebviewMessage) => {
         try {
@@ -375,18 +379,46 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
     );
 
     const configDisposable = vscode.workspace.onDidChangeConfiguration(e => {
-      if (e.affectsConfiguration('vllm-copilot.models') || e.affectsConfiguration('vllm-copilot.servers')) {
+      // Data-plane writes (models/servers) plus every setting this form
+      // renders directly (capture toggle, harness card) — without the latter,
+      // a toggle elsewhere would leave the form showing a stale checkbox.
+      if (
+        e.affectsConfiguration('vllm-copilot.models')
+        || e.affectsConfiguration('vllm-copilot.servers')
+        || e.affectsConfiguration('vllm-copilot.systemMessageCapture')
+        || e.affectsConfiguration('vllm-copilot.harness')
+      ) {
         this.refreshWebview();
+      }
+    });
+
+    // A hidden view means no live data: VS Code keeps this provider alive when
+    // the container collapses, so without releasing the engine subscriptions
+    // every hidden tab would keep all server pollers running all session.
+    this.viewVisible = webviewView.visible;
+    const visibilityDisposable = webviewView.onDidChangeVisibility(() => {
+      if (this.view !== webviewView) return;
+      const visible = webviewView.visible;
+      if (visible === this.viewVisible) return;
+      this.viewVisible = visible;
+      this.refreshGeneration++; // abort any refresh that is mid-await
+      if (visible) {
+        void this.refreshWebview();
+      } else {
+        // Release the subs (and their fingerprints, so a re-show re-subscribes
+        // cleanly); the engines release when no other subscriber remains.
+        this.dispose();
       }
     });
 
     webviewView.onDidDispose(() => {
       msgDisposable.dispose();
       configDisposable.dispose();
+      visibilityDisposable.dispose();
       this.dispose();
-      // Drop the stale view reference so an in-flight refreshWebview (which
-      // passed the entry guard before awaiting getConfig) can't postMessage to
-      // a dead webview. resolveWebviewView re-creates both on re-show.
+      // Bumping the generation (exactly like a hide) aborts a refresh that is
+      // mid-await, and dropping the view stops any postMessage to a dead
+      // webview. resolveWebviewView re-creates both on re-show.
       if (this.view === webviewView) {
         this.refreshGeneration++;
         this.view = undefined;
@@ -418,9 +450,15 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
 
   private async refreshWebview(): Promise<void> {
     const view = this.view;
-    if (!view || !this.isWebviewReady) return;
+    // A hidden view never refreshes, and above all never SUBSCRIBES: the
+    // engine poll must not run for a surface nobody can see.
+    if (!view || !this.isWebviewReady || !this.viewVisible) return;
     const generation = ++this.refreshGeneration;
     const config = await getConfig();
+    // Genuine suspension point: the view may have hidden, been disposed, or
+    // been superseded by a newer refresh while getConfig was resolving. One
+    // counter covers all three — a stale continuation must never subscribe.
+    if (!this.viewVisible || generation !== this.refreshGeneration) return;
     // One group per ENTRY, in `servers[]` array order. The entry IS the server:
     // no URL/header folding — each entry is probed and labelled with its own
     // credentials, and models attach through their `server` reference.
@@ -591,12 +629,10 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
       }
     }
 
-    // The session-wide harness section: current personality (bundled voice name, file name, or Default)
-    // and recording state, read from the harness's own settings - it never
-    // reads or writes a model entry, and the model form never writes these.
-    // Computed BEFORE the final guard: it awaits, and the promise of this
-    // function is that nothing awaits between the last disposed/generation
-    // check and postMessage.
+    // The session-wide harness section: current personality and recording
+    // state, read from the harness's own settings — it never touches a model
+    // entry. Computed BEFORE the final guard because it awaits; nothing may
+    // await after that last check.
     const harnessSettings = readBridgeSettings();
     const harnessPersonality = resolveHarnessPersonality(
       harnessSettings,
@@ -612,10 +648,8 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
     // truth; an absent harness home honestly reads 'absent'. Never creates.
     const recordingMarker = readCaptureConsent(bridgePaths(this.context.globalStorageUri.fsPath).captureFlag).reason;
 
-    // The view may have been disposed during the awaits above (entry guard
-    // passed, then the config/server/personality/harness fetches ran).
-    // Posting to a dead webview throws, so re-check right before the single
-    // postMessage - and after this point, no awaits.
+    // The fetches above all awaited, and posting to a disposed webview
+    // throws — re-check right before the single postMessage, then await nothing.
     if (this.view !== view || !this.isWebviewReady || generation !== this.refreshGeneration) return;
     view.webview.postMessage({
       type: 'data',
@@ -778,9 +812,11 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
 
   /**
    * Drop the view's engine subscriptions (each engine releases itself when no
-   * other view still subscribes). Called on view teardown, and public so a
-   * test that drives the private refresh path can release the engines it
-   * started instead of leaving poll chains alive.
+   * other view still subscribes). Called on view teardown AND when the view
+   * hides (see the onDidChangeVisibility handler — a hidden view must not
+   * keep the poll loop alive; the next show re-subscribes via refreshWebview),
+   * and public so a test that drives the private refresh path can release the
+   * engines it started instead of leaving poll chains alive.
    */
   dispose(): void {
     for (const { dispose } of this.engineSubs.values()) dispose();

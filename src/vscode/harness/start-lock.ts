@@ -18,7 +18,8 @@
  * import, and every wait is an option.
  */
 import { closeSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { isProcessAlive, probeHarness, readPidRecord, type PidRecord } from './supervisor.js'
+import { isProcessAlive } from './ingest.js'
+import { probeHarness, readPidRecord, type PidRecord } from './supervisor.js'
 
 export interface StartLockHandle {
   release(): void

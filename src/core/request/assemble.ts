@@ -268,14 +268,22 @@ export function assembleRequest(
   // resolve is unreachable — fail loudly rather than send to an empty URL.
   const resolved = resolveServerConfig(override, servers);
   if (!resolved) {
-    // Distinguish the two ways this fails (CR-46): `resolveServerConfig`
-    // returns undefined both for a dangling `server` ref AND for a missing
-    // model entry (deleted in the last picker-TTL, or hand-deleted). Blaming
-    // the registry for a deleted model sends the user to fix a server that is
-    // perfectly fine.
+    // Distinguish the ways this fails (CR-46): `resolveServerConfig` returns
+    // undefined for a dangling `server` ref, for a registered entry whose
+    // `serverUrl` is unusable, AND for a missing model entry (deleted in the
+    // last picker-TTL, or hand-deleted). Blaming the registry for a deleted
+    // model sends the user to fix a server that is perfectly fine.
     if (!override) {
       throw new Error(
         `Model "${modelId}" is no longer configured - its model entry was removed from settings. Re-add the model to use it.`
+      );
+    }
+    // The ref names a registered entry, so the entry itself is broken: its
+    // `serverUrl` is blank/mangled and resolveServer refuses the localhost
+    // sentinel. Blaming the registry would send the user to the wrong file.
+    if (servers.some(s => s.id === override.server)) {
+      throw new Error(
+        `Model "${modelId}" uses server "${override.server}" whose "serverUrl" is invalid or missing - set a real URL on that server entry.`
       );
     }
     throw new Error(

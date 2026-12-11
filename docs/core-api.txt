@@ -45,9 +45,6 @@
       serverConfig: ServerConfig;
   }
 
-## CAPTURE_FILE_PREFIX
-  CAPTURE_FILE_PREFIX = "system-messages-"
-
 ## CAPTURE_FLAG_FILENAME
   CAPTURE_FLAG_FILENAME = "capture.flag"
 
@@ -719,9 +716,6 @@
 
 ## buildOutputLengthLadder
   function buildOutputLengthLadder(offered: number, contextWindow: number): number[] | undefined;
-
-## captureRecordingFile
-  function captureRecordingFile(dir: string, pid: number): string;
 
 ## clearPersonalityCache
   function clearPersonalityCache(): void;

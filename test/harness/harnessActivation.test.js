@@ -20,6 +20,7 @@
  * that fails mid-action is explained rather than swallowed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -327,8 +328,14 @@ const edges = vi.hoisted(() => ({
   started: vi.fn(async () => {
     throw new Error('test tripwire: no harness process may be launched while these cases run')
   }),
-  /** Deactivating a window always asks the supervisor to stop, started or not. */
+  /** Every stop a lifecycle action asked the supervisor for. */
   stopped: vi.fn(async () => ({ drained: true, remaining: 0 })),
+  /** Every let-go of a borrowed harness. Only a borrowing window has one. */
+  released: vi.fn(),
+  /** Whether the disarmed supervisor pretends a harness is live (restart cases). */
+  running: false,
+  /** Whether it pretends that live harness belongs to ANOTHER window. */
+  adopted: false,
 }))
 
 vi.mock('../../src/vscode/harness/preflight.js', async (importOriginal) => ({
@@ -345,18 +352,27 @@ vi.mock('../../src/vscode/harness/supervisor.js', async (importOriginal) => {
   const real = await importOriginal()
   /**
    * Reads like a supervisor that has never launched anything. `start` is the
-   * tripwire; `stop` is a harmless drained answer, because the activation
-   * disposer calls it for a harness that never ran and a rejection there would be
-   * an unhandled one, not a finding. Nothing here pretends to work; it exists so
-   * a deleted gate is loud and instant instead of slow and real.
+   * tripwire; `stop` and `release` are recorded answers, because the ownership
+   * law the lifecycle disposer follows is exactly what the cases below assert:
+   * which of the two, if either, a given window is allowed to call. Nothing here
+   * pretends to work; it exists so a deleted gate is loud and instant instead of
+   * slow and real.
    */
   class DisarmedSupervisor {
     url = undefined
-    adopted = undefined
+    get running() {
+      return edges.running
+    }
+    get adopted() {
+      return edges.adopted
+    }
     setBinPath() {}
     adopt() {}
     dropAdoption() {}
     recordOwnProfileWrite() {}
+    release() {
+      edges.released()
+    }
     start() {
       return edges.started()
     }
@@ -415,6 +431,7 @@ function clearNotices() {
   edges.runtime.mockClear()
   edges.started.mockClear()
   edges.stopped.mockClear()
+  edges.released.mockClear()
 }
 
 /**
@@ -462,6 +479,12 @@ beforeEach(() => {
   // Every case asks what one window said, so a window starts with an empty notice
   // log instead of inheriting an earlier window's.
   recorder.warnings = []
+  // The supervisor runs only where a case says so; a leaked `true` would make
+  // every later window believe it still owns a live harness.
+  edges.running = false
+  // And a leaked adoption would make it believe that harness belongs to someone
+  // else, which silences every stop the cases below expect.
+  edges.adopted = false
   storage = mkdtempSync(path.join(tmpdir(), 'dsh-activation-'))
   context = {
     subscriptions: [],
@@ -557,14 +580,18 @@ describe('a window that activated before the harness existed', () => {
   it('stops listening once the window is deactivated', async () => {
     await activateHarness(context)
     edges.stopped.mockClear()
+    edges.released.mockClear()
     for (const item of context.subscriptions) item?.dispose?.()
     await settle()
     expect(recorder.listeners.onDidChangeWindowState ?? []).toEqual([])
-    // The disarmed supervisor is the object the bridge really holds: the
-    // disposer's stop landed on it, and a harness that never launched stops as
-    // harmlessly as it started. A rejection here would be an unhandled one,
-    // thrown by a teardown the product runs on every window close.
-    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    // The honest law, asserted on the window that started nothing: this window
+    // neither spawned a harness nor borrowed one, so its teardown asks the
+    // supervisor to end NOTHING. The disposer used to call `stop()` here
+    // unconditionally, and `stop()` clears the shared pid record and sweeps
+    // DSH_HOME — so closing this perfectly idle window ended the session the
+    // other window was still serving.
+    expect(edges.stopped).not.toHaveBeenCalled()
+    expect(edges.released).not.toHaveBeenCalled()
     setInstalled(true)
     focus()
     expect(recorder.pill.shown).toBe(false)
@@ -797,6 +824,232 @@ describe('a harness with nothing to run on', () => {
   })
 })
 
+
+describe('a restart that dies', () => {
+  // A stop that rejects mid-restart is not hypothetical: a wedged harness,
+  // a denied taskkill, a prepare that fails. The pill must then tell the
+  // truth, the user must get a named failure with a route to the log, and
+  // the rejection must be HANDLED: the settings timer fires its restart with
+  // no caller to receive a rejection, so an escaping one is an unhandled
+  // rejection the user never sees explained.
+  beforeEach(async () => {
+    clearNotices()
+    // A configured model: the restart must get PAST the start gates to meet
+    // the failure handling this case is about.
+    recorder.registry = { servers: [SERVER], models: [MODEL] }
+    edges.running = true
+    await activateHarness(context)
+  })
+
+  afterEach(() => {
+    edges.running = false
+  })
+
+  it('names the palette Restart failure and offers the log instead of dying silently', async () => {
+    edges.stopped.mockRejectedValueOnce(new Error('the harness refused to stop'))
+    await runCommand('vllm-copilot.harness.restart')
+    await settle()
+    // It died at the stop; nothing was spawned behind the failure.
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([
+      { message: expect.stringMatching(/DeepSeek Harness failed to restart: the harness refused to stop/), items: ['Show Log'] },
+    ])
+    // The lifecycle lock must clear on settle so a retry is not wedged.
+    edges.stopped.mockRejectedValueOnce(new Error('still wedged'))
+    await runCommand('vllm-copilot.harness.restart')
+    await settle()
+    expect(edges.stopped).toHaveBeenCalledTimes(2)
+    expect(recorder.errors).toHaveLength(2)
+  })
+
+  it('a settings-triggered restart that dies repaints the pill and leaks no unhandled rejection', async () => {
+    const unhandled = []
+    const note = (err) => unhandled.push(err)
+    process.on('unhandledRejection', note)
+    try {
+      // The stop takes the harness with it: by the time the finally paints,
+      // reality is stopped, and a pill still saying "running" is a lie.
+      edges.stopped.mockImplementationOnce(async () => {
+        edges.running = false
+        throw new Error('restart exploded')
+      })
+      fire('onDidChangeConfiguration', {
+        affectsConfiguration: (key) => key === 'vllm-copilot.harness' || key === 'vllm-copilot.harness.dshVersion',
+      })
+      await vi.advanceTimersByTimeAsync(1500)
+      await settle()
+      // Flush macrotasks: Node only pronounces a rejection unhandled after
+      // the microtask queue drains, not after the next `await`.
+      await vi.advanceTimersByTimeAsync(50)
+      expect(recorder.errors).toEqual([
+        { message: expect.stringMatching(/DeepSeek Harness failed to restart: restart exploded/), items: ['Show Log'] },
+      ])
+      expect(recorder.pill.text).toContain('DSH: stopped')
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', note)
+    }
+  })
+})
+
+/**
+ * Who may end the harness, and who may wake it again — two halves of one
+ * ownership law. A window deactivates with the harness it SPAWNED, lets go of
+ * the one it BORROWED, and keeps its hands off the one it never touched; and an
+ * auto-restart a settings edit queued is the user's to cancel, never the
+ * timer's to insist on after the harness has been brought down.
+ */
+describe('who may end the harness', () => {
+  beforeEach(async () => {
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL] }
+    await activateHarness(context)
+  })
+
+  afterEach(() => {
+    edges.running = false
+    edges.adopted = false
+  })
+
+  /** The teardown VS Code runs when the window closes or reloads. */
+  function deactivate() {
+    for (const item of context.subscriptions) item?.dispose?.()
+  }
+
+  /** A harness settings edit, which every window of this install hears. */
+  function editAHarnessSetting() {
+    fire('onDidChangeConfiguration', {
+      affectsConfiguration: (key) => key === 'vllm-copilot.harness' || key === 'vllm-copilot.harness.dshVersion',
+    })
+  }
+
+  it('stops the harness this window runs', async () => {
+    edges.running = true
+    deactivate()
+    await settle()
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    expect(edges.released).not.toHaveBeenCalled()
+  })
+
+  it('releases a harness it only borrowed, and stops nothing', async () => {
+    // The borrowing window shares the pid file. Stopping there would tree-kill
+    // a harness another window is still serving its user with.
+    edges.running = true
+    edges.adopted = true
+    deactivate()
+    await settle()
+    expect(edges.released).toHaveBeenCalledTimes(1)
+    expect(edges.stopped).not.toHaveBeenCalled()
+  })
+
+  it('cancels the restart a settings edit had queued the moment the user stops the harness', async () => {
+    edges.running = true
+    editAHarnessSetting()
+    // Inside the debounce: this is the window the user has to beat, and the
+    // whole reason Stop and auto-restart need a word with each other.
+    await vi.advanceTimersByTimeAsync(300)
+    expect(vi.getTimerCount()).toBe(1)
+    await runCommand('vllm-copilot.harness.stop')
+    await settle()
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    // The Stop took the queued restart with it: no timer is left holding a
+    // resurrection nobody asked for.
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    await settle()
+    // The disarmed supervisor still reports the harness live, so nothing but
+    // the cancelled timer keeps this window from restarting it: a second stop
+    // here is `bridge.restart()` stopping a harness that is already down, and
+    // `started` is the tripwire for the harness climbing back up on its own.
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([])
+  })
+
+  it('does not resurrect a harness that came down while the restart was queued', async () => {
+    edges.running = true
+    editAHarnessSetting()
+    await vi.advanceTimersByTimeAsync(300)
+    // Armed and still waiting: without a timer that actually fires, this case
+    // would prove nothing about what happens when it does.
+    expect(vi.getTimerCount()).toBe(1)
+    // Another window's Stop, or this harness dying, lands while the debounce
+    // waits. The verdict is taken when the timer FIRES, from what is true then,
+    // not from the picture the settings edit saw.
+    edges.running = false
+    await vi.advanceTimersByTimeAsync(2000)
+    await settle()
+    expect(edges.stopped).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.errors).toEqual([])
+  })
+})
+
+/**
+ * The shared pid record is the only thing standing between this window's
+ * Uninstall / Install-or-Update and a harness ANOTHER window is running. While
+ * that harness is still booting its record carries `url: ''`, so the URL probe
+ * alone answers "nothing here" - and this window deletes the tree under it
+ * (uninstall) or rewrites the patch layer and runtime under it (update).
+ */
+describe('a harness another window owns', () => {
+  const pidFile = () => path.join(storage, 'dsh-home', 'vllmc', 'dsh.pid')
+
+  /** A pid record naming a process this window never spawned. */
+  function record(pid) {
+    mkdirSync(path.dirname(pidFile()), { recursive: true })
+    writeFileSync(pidFile(), JSON.stringify({ pid, startedAt: new Date().toISOString(), profile: 'vllmc', dshVersion: 'x', url: '' }), 'utf8')
+  }
+
+  beforeEach(async () => {
+    clearNotices()
+    setInstalled(true)
+    await activateHarness(context)
+    // Another window's harness: alive, still booting (`url: ''`).
+    record(process.pid)
+    clearNotices()
+    // AFTER the reset: `clearNotices` empties the registry back to nothing.
+    recorder.registry = { servers: [SERVER], models: [MODEL] }
+  })
+
+  afterEach(() => {
+    edges.running = false
+  })
+
+  it('refuses Uninstall while that pid lives and leaves the tree standing', async () => {
+    await runCommand('vllm-copilot.harness.uninstall')
+    await settle()
+    expect(recorder.warnings.map((w) => w.message)).toEqual(['The DeepSeek Harness is running (started from another window); stop it there first.'])
+    // No modal was offered, no stop was ordered, nothing was deleted.
+    expect(recorder.warnings.some((w) => w.options?.modal)).toBe(false)
+    expect(edges.stopped).not.toHaveBeenCalled()
+    expect(existsSync(path.join(storage, 'dsh-home', 'runtime', INSTALL_STAMP_FILE))).toBe(true)
+  })
+
+  it('refuses Install or Update before the prereq probe, the picker and any write', async () => {
+    await runCommand('vllm-copilot.harness.installOrUpdate')
+    await settle()
+    expect(recorder.warnings.map((w) => w.message)).toEqual([
+      'The DeepSeek Harness is running (started from another window); stop it there before updating.',
+    ])
+    expect(recorder.quickPicks).toBe(0)
+    expect(recorder.progress).toBe(0)
+    expect(edges.preflight).not.toHaveBeenCalled()
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(existsSync(path.join(storage, 'dsh-home', 'runtime', INSTALL_STAMP_FILE))).toBe(true)
+  })
+
+  it('a DEAD pid record is no excuse: the uninstall confirm still arrives', async () => {
+    // A harness that crashed leaves its file behind. Reading the record as
+    // "running" then would wedge both commands behind a process nobody can stop.
+    record(spawnSync(process.execPath, ['-e', '']).pid)
+    await runCommand('vllm-copilot.harness.uninstall')
+    await settle()
+    expect(recorder.warnings.map((w) => w.message)).toEqual(['Uninstall the DeepSeek Harness?'])
+    expect(existsSync(path.join(storage, 'dsh-home', 'runtime', INSTALL_STAMP_FILE))).toBe(true)
+  })
+})
 
 describe('activation consent reconciliation (survivor harness)', () => {
   it('re-asserts an OFF setting over a stale ON marker', async () => {

@@ -69,8 +69,10 @@ export interface ExternalIngestPlan {
 }
 
 /** Seen ids are a ring, not a growing archive: the queue a caller replays from
- *  is bounded by its own retry window, so a year of ids buys nothing. */
-const MAX_SEEN_IDS = 20000;
+ *  is bounded by its own retry window, so a year of ids buys nothing. Exported
+ *  so the host's seen-id file caps its merge onto the same ring instead of
+ *  restating the number; it is not part of the core API surface. */
+export const MAX_SEEN_IDS = 20000;
 
 function finiteOr(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;

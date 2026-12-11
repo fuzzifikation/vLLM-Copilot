@@ -4,7 +4,10 @@
  * double-counted money, a dashboard that refuses to stay reset, and a corrupt
  * record being folded into totals as a negative number.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 const fold = vi.hoisted(() => ({ calls: [] as unknown[] }));
 
@@ -14,6 +17,7 @@ vi.mock('../src/vscode/state/usageStore.js', () => ({
 }));
 
 import {
+  flushExternalUsageWrites,
   initExternalUsage,
   noteUsageReset,
   recordExternalRequests,
@@ -113,5 +117,94 @@ describe('external usage handoff', () => {
     expect(sameBatch.accepted).toEqual([]);
     expect(sameBatch.duplicate).toEqual(['a', 'a']);
     expect(fold.calls).toHaveLength(foldedBefore);
+  });
+});
+
+describe('two windows on one storage directory', () => {
+  // Every editor window of this install ingests the same harness outbox and
+  // keeps its seen-ids in its OWN memory. `external-usage.json` is the hand
+  // shake: this window must count nothing the other window already counted,
+  // honour the resets the other window stamped, and never answer the file
+  // with a snapshot that silently erases the other window's entries.
+  let storage: string;
+  let storeFile: string;
+
+  beforeEach(() => {
+    storage = mkdtempSync(join(tmpdir(), 'vllmc-usage-'));
+    storeFile = join(storage, 'external-usage.json');
+  });
+  afterEach(() => {
+    rmSync(storage, { recursive: true, force: true });
+  });
+
+  it('replays what the other window counted and persists the union, not its own memory', async () => {
+    const barrier = Date.parse('2026-01-01T00:00:00Z');
+    // The other window counted `theirs` and stamped an 'all' reset into the file.
+    writeFileSync(storeFile, JSON.stringify({ version: 1, ids: ['theirs'], barriers: { all: barrier } }));
+    await initExternalUsage({ globalStorageUri: { fsPath: storage } } as never);
+
+    const outcome = await recordExternalRequests([
+      record('theirs'), // counted over there already: folding it here is double money
+      record('old', { timestamp: barrier - 1000 }), // predates the reset stamped over there
+      record('fresh', { timestamp: barrier + 60_000 }),
+    ]);
+    expect(outcome.duplicate).toEqual(['theirs']);
+    expect(outcome.preReset).toEqual(['old']);
+    expect(outcome.accepted).toEqual(['fresh']);
+    expect(fold.calls).toHaveLength(1);
+
+    await flushExternalUsageWrites();
+    // The file we rewrote carries the union, not this window's private memory:
+    // the other window's id and barrier survive our persist.
+    const persisted = JSON.parse(readFileSync(storeFile, 'utf8')) as { ids: string[]; barriers: Record<string, number> };
+    expect(persisted.ids).toContain('theirs');
+    expect(persisted.ids).toContain('fresh');
+    expect(persisted.barriers.all).toBe(barrier);
+  });
+
+  it('stamps its own reset without erasing the barrier the other window just wrote', async () => {
+    await initExternalUsage({ globalStorageUri: { fsPath: storage } } as never);
+    // The other window reset everything a moment ago; this window now resets
+    // one server. Without the merge-before-stamp, the persist below would
+    // write ONLY this window's barrier and silently undo the reset over there.
+    const barrier = Date.now() - 5000;
+    writeFileSync(storeFile, JSON.stringify({ version: 1, ids: [], barriers: { all: barrier } }));
+    noteUsageReset({ serverUrl: 'http://127.0.0.1:9999/v1' });
+    await flushExternalUsageWrites();
+
+    const persisted = JSON.parse(readFileSync(storeFile, 'utf8')) as { barriers: Record<string, number> };
+    expect(persisted.barriers.all).toBe(barrier);
+    expect(persisted.barriers['http://127.0.0.1:9999/v1']).toBeGreaterThanOrEqual(barrier);
+
+    // And the other window's reset is honoured here too: pre-reset traffic
+    // that reaches THIS window's inbox is refused, not folded in.
+    const outcome = await recordExternalRequests([record('pre', { timestamp: barrier - 1000 })]);
+    expect(outcome.preReset).toEqual(['pre']);
+    expect(fold.calls).toHaveLength(0);
+  });
+
+  it('never persists a seen-id set past the core ring cap, not even one a reset re-writes', async () => {
+    // `core/usage/ingest.ts` caps the ids of a settled PLAN at 20,000 and keeps
+    // it a ring. A reset has no plan: `noteUsageReset` merges the file and
+    // persists the union as it stands, so without a cap at the merge this
+    // window answers the other window's file with a longer one every time, and
+    // the ring the core relies on exists only inside the core.
+    const grown = Array.from({ length: 20_500 }, (_unused, index) => `old-${index}`);
+    writeFileSync(storeFile, JSON.stringify({ version: 1, ids: grown, barriers: {} }));
+    await initExternalUsage({ globalStorageUri: { fsPath: storage } } as never);
+
+    noteUsageReset('all');
+    await flushExternalUsageWrites();
+
+    const persisted = JSON.parse(readFileSync(storeFile, 'utf8')) as { ids: string[] };
+    expect(persisted.ids.length).toBeLessThanOrEqual(20_000);
+    // The newest are still accounted for. WHICH id sits on the boundary is
+    // deliberately not asserted: the stamp's own merge reads the file again and
+    // legitimately re-admits what the other window still remembers, so the
+    // boundary rotates a little on every write. The two things the law cares
+    // about — the size, and nobody's counted id going missing — are both here.
+    expect(persisted.ids).toContain('old-20499');
+    expect(persisted.ids).toContain('old-20498');
+    expect(new Set(persisted.ids).size).toBe(persisted.ids.length);
   });
 });

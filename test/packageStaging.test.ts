@@ -57,6 +57,7 @@ describe('dual-license invariants', () => {
       'dsh/plugin/index.js',
       'dsh/plugin/adapter.js',
       'dsh/plugin/capture.js',
+      'dsh/plugin/subagent-models.js',
       'out/vscode/harness/promptCommands.js',
       'dsh/plugin/package.json',
       'dsh/plugin/cordis.patch.yml',

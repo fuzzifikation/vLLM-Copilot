@@ -282,21 +282,38 @@ export async function describeModels(
   selectedLengthByModel?: ReadonlyMap<string, number>,
 ): Promise<ModelDescriptor[]> {
   const tasks = modelOverrides.map(async (override) => {
-    const vllmModelId = resolveVllmModelId(override) ?? '';
+    // Selection/picker key is the CONFIG id (`id`, else the wire id) — using
+    // `override.id` alone would silently drop the tracked mode/length picks of
+    // a legacy entry keyed only by `vllmModelId`. '' means no identity at all —
+    // such an entry is skipped below, so it can never key a lookup.
+    const presetId = resolveConfigId(override) ?? '';
+    const vllmModelId = resolveVllmModelId(override);
     const serverConfig = resolveServerConfig(override, servers);
     const serverType = resolveServerType(override, servers);
 
     // A model whose server ref does not resolve is unreachable - drop it from
     // the picker (settings remain the configured inventory) and say why.
     if (!serverConfig) {
-      const id = resolveConfigId(override) || '(unnamed model)';
+      const id = presetId || '(unnamed model)';
+      // Two distinct causes (CR-46): a dangling ref, vs. an entry the user
+      // named whose `serverUrl` is blank/mangled — resolveServer refuses the
+      // localhost sentinel rather than misrouting its credentials.
+      const error = servers.some(s => s.id === override.server)
+        ? `[WARN] Model "${id}" uses server "${override.server}" whose "serverUrl" is invalid or missing, and will be skipped. Set a real URL on that server entry.`
+        : `[WARN] Model "${id}" references unknown server "${override.server}" and will be skipped. Fix the reference or re-add the server.`;
+      return { ok: false as const, error };
+    }
+
+    // Nothing to probe: an entry with neither `id` nor `vllmModelId` has no wire
+    // identity (same verdict as the live-inventory path in served.ts). Probing
+    // with "" would ask the server about an unnamed model.
+    if (!vllmModelId) {
       return {
         ok: false as const,
-        error: `[WARN] Model "${id}" references unknown server "${override.server}" and will be skipped. Fix the reference or re-add the server.`,
+        error: `[WARN] Model "${presetId || '(unnamed model)'}" skipped: entry carries neither an id nor a vllmModelId.`,
       };
     }
 
-    const presetId = override.id;
     try {
       // Connection/auth/5xx failures and a missing window all THROW from the
       // resolver with a backend-specific message - no fabricated budget. The

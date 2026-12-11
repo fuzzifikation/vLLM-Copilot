@@ -1,6 +1,6 @@
 # UI/UX: the harness as an editor surface
 
-Status law: this file describes the harness surface **as it is and as it must stay** (certified live 2026-11-07, VS Code 1.145, Windows). Every paragraph is a spec: if code and this file disagree, one of them has a bug. The decision history behind these choices is the dated journal in [harness-journal.md](./harness-journal.md); the mechanism and its security laws are in [harness.md](./harness.md) ("Harness surface laws").
+Status law: this file describes the harness surface **as it is and as it must stay** (certified live 2026-11-07, VS Code 1.145, Windows). Every paragraph is a spec: if code and this file disagree, one of them has a bug. The mechanism and its security laws are in [harness.md](./harness.md) ("Harness surface laws").
 
 ## The one idea
 

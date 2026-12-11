@@ -28,6 +28,19 @@ function sseResponseChunked(lines: string[]): Response {
   return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+/** Emit raw chunks verbatim: arbitrary byte splits, NOT aligned to lines or events. */
+function sseResponseRawChunks(chunks: string[]): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) {
+        controller.enqueue(new TextEncoder().encode(c));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
 describe('VllmClient.chatCompletionStream', () => {
   // No config stub by design: chatCompletionStream passes the caller's
   // serverConfig straight into ChatTransport.stream — nothing on this path
@@ -93,6 +106,32 @@ describe('VllmClient.chatCompletionStream', () => {
       text += e.content;
     }
     expect(text).toBe('AB');
+  });
+
+  it('keeps a chunk whose first bytes are literal "data:" inside a JSON string intact', async () => {
+    // The bug: normalizeSSE() anchored `^data:` at index 0 of EVERY raw chunk,
+    // so a network boundary landing inside a JSON payload right before literal
+    // `data:` in the model's own TEXT injected a newline mid-JSON. The parser
+    // then dispatched the truncated line as its own (unparseable) event and the
+    // token vanished. Chunk 1 therefore ends mid-JSON WITHOUT a newline and
+    // chunk 2 begins with the literal `data:` — it is NOT at a line start.
+    const content = 'data: the payload';
+    const first = JSON.stringify({ choices: [{ delta: { content: 'header ' }, finish_reason: null }] });
+    const second = JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] });
+    const stop = JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+    const split = second.indexOf('"data:'); // inside the JSON string value
+    expect(split).toBeGreaterThan(0);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sseResponseRawChunks([
+      `data: ${first}\ndata: ${second.slice(0, split + 1)}`, // ends mid-string, no newline
+      `${second.slice(split + 1)}\ndata: ${stop}\ndata: [DONE]\n\n`, // begins with data:
+    ]));
+
+    const client = new VllmClient(makeOutput());
+    let text = '';
+    for await (const e of client.chatCompletionStream('m', [], {}, new AbortController().signal)) {
+      text += e.content;
+    }
+    expect(text).toBe('header ' + content);
   });
 
   it('processes a final line that lacks a trailing newline (buffer flush)', async () => {

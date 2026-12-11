@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import {
   confirmAndSaveAddedModel,
   ensureServerEntry,
+  completeDuplicateGate,
 } from '../src/vscode/commands/addServerCore.js';
 import {
   registerAddServerModelCommand,
@@ -559,17 +560,17 @@ describe('registerAddServerModelCommand', () => {
   });
 
   it('a pre-existing entry the flow REUSED is likewise kept on abandoned confirm', async () => {
-    // Same kept-server outcome for the reuse branch: ensureServerEntry
-    // connection-matched the stored entry instead of creating one.
+    // Same kept-server outcome for the reuse branch: the zero-model entry the
+    // URL matched was adopted as-is (no auth re-prompt), and escaping its model
+    // confirm keeps it registered.
     registry = [
       { id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { Authorization: ['Bearer', 'secret'].join(' ') } },
     ];
-    inputBoxSpy
-      .mockResolvedValueOnce('http://host:8000') // same URL + auth → connection match
-      .mockResolvedValueOnce('secret')
-      .mockResolvedValueOnce('');
+    inputBoxSpy.mockResolvedValueOnce('http://host:8000'); // URL only — the entry owns the credentials
     quickPickSpy.mockResolvedValueOnce({ label: 'model' } as any);
-    // infoSpy default is undefined → final confirm dismissed.
+    infoSpy
+      .mockResolvedValueOnce('Add a Model' as any)          // reuse the parked entry
+      .mockResolvedValueOnce(undefined);                    // final confirm dismissed
 
     registerAddServerModelCommand({} as any, provider, output);
     await (vscode as any).commands._run('vllm-copilot.addServerModel');
@@ -577,6 +578,32 @@ describe('registerAddServerModelCommand', () => {
     expect(replaceSpy).not.toHaveBeenCalled();
     expect(registry).toHaveLength(1);
     expect(registry[0]).toMatchObject({ id: 'host-8000' });
+  });
+
+  it('reuses a zero-model server entry instead of minting a keyless twin', async () => {
+    // The 'Add Server (without model)' doctrine leaves legal zero-model entries
+    // behind. Re-entering their URL used to fall through to the auth prompt, and
+    // a blank key there connection-matched nothing → a duplicate KEYLESS twin of
+    // a keyed entry, with the new model parked on it.
+    const keyed = ['Bearer', 'secret'].join(' ');
+    registry = [{ id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { Authorization: keyed } }];
+    inputBoxSpy.mockResolvedValueOnce('http://host:8000'); // URL only — credentials live on the entry
+    quickPickSpy.mockResolvedValueOnce({ label: 'model' } as any);
+    infoSpy
+      .mockResolvedValueOnce('Add a Model' as any)         // zero-model entry recognized
+      .mockResolvedValueOnce('Save to Settings' as any);   // final confirm
+
+    registerAddServerModelCommand({} as any, provider, output);
+    await (vscode as any).commands._run('vllm-copilot.addServerModel');
+
+    // The auth prompt never ran.
+    expect(inputBoxSpy).toHaveBeenCalledTimes(1);
+    // ONE entry, still keyed — no keyless twin, and the model refs the original.
+    expect(registry).toHaveLength(1);
+    expect(registry[0].requestHeaders).toEqual({ Authorization: keyed });
+    expect(replaceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'model on host-8000', vllmModelId: 'model', server: 'host-8000' }),
+    );
   });
 });
 
@@ -605,6 +632,7 @@ describe('registerAddServerCommand', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vscode.workspace._mockConfig = {};
   });
@@ -645,6 +673,29 @@ describe('registerAddServerCommand', () => {
 
     expect(writeServersSpy).not.toHaveBeenCalled();
     expect(infoSpy.mock.calls.some((call: any[]) => String(call[0]).includes('already registered'))).toBe(true);
+  });
+
+  it('offers "Add a Model" when the URL is already registered', async () => {
+    // A zero-model entry is a legal state this command creates on purpose, so
+    // revisiting its URL must not dead-end at a bare "already registered" toast.
+    registry = [{ id: 'new-9000', serverUrl: 'http://new:9000' }];
+    inputBoxSpy
+      .mockResolvedValueOnce('http://new:9000')
+      .mockResolvedValueOnce('')   // API key
+      .mockResolvedValueOnce('');  // headers
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ id: 'model', max_model_len: 4096 }] }), { status: 200 })
+    ));
+    infoSpy.mockResolvedValueOnce('Add a Model' as any);
+    // showQuickPick (the model picker) resolves undefined → picker escaped.
+
+    register();
+    await (vscode as any).commands._run('vllm-copilot.addServer');
+
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('already registered'), 'Add a Model');
+    // The handoff really ran: the flow probed the entry before giving up.
+    expect(output.appendLine).toHaveBeenCalledWith(expect.stringContaining('stays registered'));
+    expect(writeServersSpy).not.toHaveBeenCalled();
   });
 
   it('writes nothing when the auth prompt is abandoned', async () => {
@@ -696,5 +747,137 @@ describe('ensureServerEntry', () => {
 
     expect(res).toEqual({ id: 'host-8000', created: false });
     expect(writeServersSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ── completeDuplicateGate: 'Replace Config' credential rotation ────────────────
+// 'Replace Config' keeps the replaced model on its OWN entry and rotates the
+// freshly entered credentials into that entry. settings.json decides the stored
+// header's spelling (a hand-edit, or an older release that wrote lowercase
+// `authorization`), and merging case-sensitively used to persist BOTH spellings
+// side by side: the superseded secret stayed in the file forever, and which
+// value reached the wire depended on key iteration order.
+
+describe('completeDuplicateGate — Replace Config rotates auth into the entry', () => {
+  let registry: any[];
+  let writeServersSpy: ReturnType<typeof vi.spyOn>;
+  const out = () => ({ appendLine: vi.fn() } as any);
+  // (strings built at runtime: the editor's secret-masker mangles literals here)
+  const oldSecret = ['Bearer', 'old-secret'].join(' ');
+  const newSecret = ['Bearer', 'new-key'].join(' ');
+
+  beforeEach(() => {
+    registry = [
+      { id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { authorization: oldSecret } },
+    ];
+    vi.spyOn(configStore, 'readServers').mockImplementation(() => registry);
+    writeServersSpy = vi
+      .spyOn(configStore, 'writeServers')
+      .mockImplementation(async next => { registry = [...next]; });
+    vi.spyOn(configStore, 'readModels').mockReturnValue([
+      { id: 'custom-preset-id', vllmModelId: 'model', server: 'host-8000' },
+    ] as any);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('leaves no old secret behind when the stored header is a lowercase "authorization"', async () => {
+    const rotated = await completeDuplicateGate(
+      { replaceExistingId: 'custom-preset-id', replaceTargetServer: 'host-8000' },
+      'host-8000',
+      undefined,
+      { Authorization: newSecret }, // freshly entered in the Add flow
+      'Replace',
+      out(),
+    );
+
+    expect(rotated).toBe('host-8000');
+    expect(writeServersSpy).toHaveBeenCalledTimes(1);
+    expect(registry).toHaveLength(1);
+    // ONE spelling carrying the entered value — and the rotated-away secret is
+    // gone from the file, not merely shadowed by a second key.
+    expect(registry[0].requestHeaders).toEqual({ Authorization: newSecret });
+    expect(JSON.stringify(registry[0]).toLowerCase()).not.toContain('old-secret');
+  });
+
+  it('keeps unrelated custom headers while rotating a case-variant Authorization', async () => {
+    registry = [{
+      id: 'host-8000',
+      serverUrl: 'http://host:8000',
+      requestHeaders: {
+        authorization: oldSecret,
+        'CF-Access-Client-Id': 'id',
+        'CF-Access-Client-Secret': ['proxy', 'secret'].join('-'),
+      },
+    }];
+
+    await completeDuplicateGate(
+      { replaceExistingId: 'custom-preset-id', replaceTargetServer: 'host-8000' },
+      'host-8000',
+      undefined,
+      { Authorization: newSecret },
+      'Replace',
+      out(),
+    );
+
+    expect(registry[0].requestHeaders).toEqual({
+      'CF-Access-Client-Id': 'id',
+      'CF-Access-Client-Secret': ['proxy', 'secret'].join('-'),
+      Authorization: newSecret,
+    });
+  });
+
+  it('writes the clean entry back when the stored file holds a duplicate and the SAME key is re-entered', async () => {
+    // The write gate compared the merge result against the SANITIZED stored
+    // headers. Sanitizing had already collapsed
+    // `{ authorization: <old>, Authorization: <same> }` down to the surviving
+    // spelling, so re-entering the still-current key looked like a no-op: the
+    // rotation was skipped and the superseded secret stayed in settings.json for
+    // good. The gate now compares against the RAW entry, so any spelling the
+    // sanitizer retired forces the clean map to be written.
+    const current = ['Bearer', 'same'].join(' ');
+    registry = [{
+      id: 'host-8000',
+      serverUrl: 'http://host:8000',
+      requestHeaders: { authorization: oldSecret, Authorization: current },
+    }];
+
+    const rotated = await completeDuplicateGate(
+      { replaceExistingId: 'custom-preset-id', replaceTargetServer: 'host-8000' },
+      'host-8000',
+      undefined,
+      { Authorization: current }, // the key the user just re-entered
+      'Replace',
+      out(),
+    );
+
+    expect(rotated).toBe('host-8000');
+    expect(writeServersSpy).toHaveBeenCalledTimes(1);
+    expect(registry).toHaveLength(1);
+    expect(registry[0].requestHeaders).toEqual({ Authorization: current });
+    expect(JSON.stringify(registry[0]).toLowerCase()).not.toContain('old-secret');
+  });
+
+  it('does not rewrite the registry when the stored headers are already exactly the merge result', async () => {
+    // Normal no-op: a canonical, single-spelling entry plus the same key must
+    // not touch settings.json (no write, no churn, no cache invalidation).
+    registry = [{
+      id: 'host-8000',
+      serverUrl: 'http://host:8000',
+      requestHeaders: { Authorization: newSecret },
+    }];
+
+    const rotated = await completeDuplicateGate(
+      { replaceExistingId: 'custom-preset-id', replaceTargetServer: 'host-8000' },
+      'host-8000',
+      undefined,
+      { Authorization: newSecret },
+      'Replace',
+      out(),
+    );
+
+    expect(rotated).toBe('host-8000');
+    expect(writeServersSpy).not.toHaveBeenCalled();
+    expect(registry[0].requestHeaders).toEqual({ Authorization: newSecret });
   });
 });

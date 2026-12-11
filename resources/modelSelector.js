@@ -665,8 +665,13 @@
     tbody.innerHTML = html;
     if (jumpKey) {
       var sep = jumpKey.indexOf('\u0000');
-      var tr = tbody.querySelector('tr[data-id="' + jumpKey.slice(0, sep) +
-        '"][data-tag="' + jumpKey.slice(sep + 1) + '"]');
+      // Compare through the dataset, never by building a selector: ids and tags
+      // are third-party text, and a quote or bracket in one would break — or
+      // silently widen — the attribute match.
+      var wantId = jumpKey.slice(0, sep), wantTag = jumpKey.slice(sep + 1);
+      var tr = [].slice.call(tbody.querySelectorAll('tr')).find(function (r) {
+        return r.dataset.id === wantId && r.dataset.tag === wantTag;
+      });
       // Scroll ONLY the list container (never the page): the chart above the
       // table stays exactly where it is while the row glides to its middle.
       if (tr) {

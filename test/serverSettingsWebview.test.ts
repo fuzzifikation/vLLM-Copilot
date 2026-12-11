@@ -306,6 +306,248 @@ describe('DeepSeek Harness session section (routing only)', () => {
   });
 });
 
+// Cluster D regressions. (1) A pinned provider must survive a Save even when
+// the fetched endpoint list is empty or stale — an option-less pin renders as
+// Auto, and the next Save silently wipes the user's pin (and re-enables the
+// Routing dropdown). (2) The defaultMode dropdown is rendered from persisted
+// state, so add/rename/remove of mode cards must keep it in sync or a Save
+// posts a defaultMode naming a vanished/renamed-away mode. (3) An emptied mode
+// list is the store's CLEAR signal (''), never a vestigial {}.
+describe('Model Settings webview — provider pin + defaultMode integrity', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findSave = (posted: any[]) => [...posted].reverse().find((m: any) => m.type === 'save');
+
+  it('a pinned provider survives save with NO endpoint list, and Routing stays disabled', () => {
+    const { dom, posted } = loadWebview({}, ['wire-model'], [], {}, 'openrouter', 'vendor/tag');
+    const document = dom.window.document;
+    const providerSel = document.querySelector('select[data-f="provider"]') as HTMLSelectElement;
+    // The pin renders as a selected fallback option instead of silently
+    // dropping to Auto (the value a Save would then have collected).
+    expect(providerSel.value).toBe('vendor/tag');
+    expect([...providerSel.options].some(o => (o.textContent || '').includes('not listed'))).toBe(true);
+    // syncRoutingMode keys off the LIVE selection - a pin means disabled.
+    expect((document.querySelector('select[data-f="routingMode"]') as HTMLSelectElement).disabled).toBe(true);
+
+    // A fresh render has Save disabled (clean form): mark dirty, then save.
+    const field = document.querySelector('#root input[data-f]') as HTMLInputElement;
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    document.getElementById('saveBtn')!.click();
+    expect(findSave(posted).config.provider).toBe('vendor/tag');
+  });
+
+  it('a pinned provider survives save when the endpoint list omits its tag', () => {
+    const { dom, posted } = loadWebview(
+      {}, ['wire-model'], [], { 'wire-model': [{ tag: 'other/tag', providerName: 'Other Host' }] },
+      'openrouter', 'vendor/tag',
+    );
+    const document = dom.window.document;
+    const providerSel = document.querySelector('select[data-f="provider"]') as HTMLSelectElement;
+    expect(providerSel.value).toBe('vendor/tag');
+    expect((document.querySelector('select[data-f="routingMode"]') as HTMLSelectElement).disabled).toBe(true);
+    const field = document.querySelector('#root input[data-f]') as HTMLInputElement;
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    document.getElementById('saveBtn')!.click();
+    expect(findSave(posted).config.provider).toBe('vendor/tag');
+  });
+
+  it('renaming the default mode follows defaultMode to the new name', async () => {
+    const { dom, posted } = loadWebview({ Think: { temperature: 0.5 } });
+    const document = dom.window.document;
+    const defaultSel = document.querySelector('select[data-f="defaultMode"]') as HTMLSelectElement;
+    defaultSel.value = 'Think';
+
+    (document.querySelector('.mode-card .rename-mode-btn') as HTMLElement).click();
+    (document.getElementById('modalInput') as HTMLInputElement).value = 'Deep';
+    document.getElementById('modalOk')!.click();
+    await flush();
+
+    // The dropdown tracks the rename live - no stale 'Think' option left behind.
+    expect(defaultSel.value).toBe('Deep');
+    expect([...defaultSel.options].map(o => o.value)).toEqual(['', 'Deep']);
+    document.getElementById('saveBtn')!.click();
+    const save = findSave(posted);
+    expect(save.config.defaultMode).toBe('Deep');
+    expect(save.config.modelModes).toEqual({ Deep: { temperature: 0.5 } });
+  });
+
+  it('removing the default mode clears defaultMode to the "" signal (and an empty mode list saves as "")', async () => {
+    const { dom, posted } = loadWebview({ Think: { temperature: 0.5 } });
+    const document = dom.window.document;
+    const defaultSel = document.querySelector('select[data-f="defaultMode"]') as HTMLSelectElement;
+    defaultSel.value = 'Think';
+
+    (document.querySelector('.mode-card .remove-mode-btn') as HTMLElement).click();
+    document.getElementById('modalOk')!.click(); // webviewConfirm
+    await flush();
+
+    expect(defaultSel.value).toBe('');
+    document.getElementById('saveBtn')!.click();
+    const save = findSave(posted);
+    // '' is the store's explicit CLEAR — a dangling defaultMode would trip the
+    // activation validator on every load.
+    expect(save.config.defaultMode).toBe('');
+    // And the emptied mode list clears as a signal, never a vestigial {}.
+    expect(save.config.modelModes).toBe('');
+  });
+
+  it('an added mode is immediately selectable as defaultMode and saves', async () => {
+    const { dom, posted } = loadWebview({});
+    const document = dom.window.document;
+    const defaultSel = document.querySelector('select[data-f="defaultMode"]') as HTMLSelectElement;
+    expect([...defaultSel.options].map(o => o.value)).toEqual(['']);
+
+    document.getElementById('addModeBtn')!.click();
+    (document.getElementById('modalInput') as HTMLInputElement).value = 'Fast';
+    document.getElementById('modalOk')!.click();
+    await flush();
+
+    expect([...defaultSel.options].map(o => o.value)).toEqual(['', 'Fast']);
+    defaultSel.value = 'Fast';
+    document.getElementById('saveBtn')!.click();
+    const save = findSave(posted);
+    expect(save.config.defaultMode).toBe('Fast');
+    expect(save.config.modelModes).toEqual({ Fast: {} });
+  });
+});
+
+// Round-2 regressions for the same form: (1) a capture toggle flipped anywhere
+// else (Settings, a command, another window) must reach the checkbox EVEN while
+// the form holds unsaved edits — the dirty-draft merge path refreshed the
+// harness card and left the capture row lying. (2) An unavailable provider list
+// must be named WITH a pin too, not only in bare Auto: the pin renders on a
+// fallback option the list never offered, so "no hint" implied the list was
+// fine. (3) A pin switched back to Auto has to clear on Save. (4) A mode name
+// carrying `" < &` must survive the LIVE defaultMode rebuild, not just the
+// initial render.
+describe('Model Settings webview — capture sync, provider honesty, mode-name escaping', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const findSave = (posted: any[]) => [...posted].reverse().find((m: any) => m.type === 'save');
+  const servers = () => [{
+    key: 'srv-k1', serverId: 'entry-1', url: 'http://server:8000', serverModelIds: ['wire-model'],
+    models: [{ id: 'model-config', vllmModelId: 'wire-model', server: 'entry-1', modelModes: {} }],
+  }];
+
+  /** Load with a chosen capture state and a handle to re-post 'data'. */
+  function loadWithCapture(systemMessageCapture: boolean) {
+    const dom = new JSDOM('<!doctype html><body><div id="root"></div></body>', {
+      runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://webview.test/',
+    });
+    const posted: any[] = [];
+    (dom.window as any).acquireVsCodeApi = () => ({ postMessage: (m: unknown) => posted.push(m) });
+    dom.window.eval(script);
+    const send = (capture: boolean) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'data', servers: servers(), selectedServerKey: 'srv-k1', selectedModelId: 'model-config',
+        knownParams: {}, providersByModel: {}, personalities: [], activePersonalities: {},
+        systemMessageCapture: capture,
+      },
+    }));
+    send(systemMessageCapture);
+    return { dom, posted, send };
+  }
+
+  it('an external capture toggle reaches the checkbox while the draft is unsaved', () => {
+    const { dom, posted, send } = loadWithCapture(false);
+    const document = dom.window.document;
+    expect((document.getElementById('captureCb') as HTMLInputElement).checked).toBe(false);
+
+    // An unsaved edit in the model form: the next 'data' message must merge,
+    // not re-render — which is exactly the path that used to skip the checkbox.
+    const field = document.querySelector('#root input[data-f]') as HTMLInputElement;
+    const draft = field.value + '-DRAFT';
+    field.value = draft;
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+    send(true);
+
+    expect((document.getElementById('captureCb') as HTMLInputElement).checked).toBe(true);
+    // The draft survived the partial update (no full re-render).
+    expect((document.querySelector('#root input[data-f]') as HTMLInputElement).value).toBe(draft);
+    // And nothing about the toggle smuggled a model save out of the draft.
+    expect(posted.some((m: any) => m.type === 'save' || m.type === 'setSystemMessageCapture')).toBe(false);
+
+    // Flipping back off tracks too (the checkbox mirrors the setting, always).
+    send(false);
+    expect((document.getElementById('captureCb') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('names an unavailable provider list with a pin, and keeps Auto-only honest', () => {
+    const hints = (dom: any) => [...dom.window.document.querySelectorAll('.field-hint')]
+      .map((d: any) => String(d.textContent));
+
+    const pinned = loadWebview({}, ['wire-model'], [], {}, 'openrouter', 'vendor/tag');
+    expect(hints(pinned.dom).some(t => t.startsWith(
+      'Provider list unavailable - keeping your pinned provider. Check the connection and reopen Model Settings.'))).toBe(true);
+    // The fallback option's wording is plain ASCII (no em-dash surprises).
+    const pinnedOpt = [...(pinned.dom.window.document.querySelector('select[data-f="provider"]') as any).options]
+      .find((o: any) => o.value === 'vendor/tag');
+    expect(String(pinnedOpt.textContent)).toBe('vendor/tag (not listed - provider list may be stale)');
+
+    const auto = loadWebview({}, ['wire-model'], [], {}, 'openrouter');
+    expect(hints(auto.dom).some(t => t.startsWith(
+      'Provider list unavailable - only Auto. Check the connection and reopen Model Settings.'))).toBe(true);
+
+    // A NON-empty list never claims the list is unavailable — pin or no pin.
+    const listed = loadWebview(
+      {}, ['wire-model'], [], { 'wire-model': [{ tag: 'other/tag', providerName: 'Other Host' }] },
+      'openrouter', 'vendor/tag',
+    );
+    expect(hints(listed.dom).some(t => t.startsWith('Provider list unavailable'))).toBe(false);
+  });
+
+  it('switching a pinned provider back to Auto clears provider on Save and re-enables Routing', () => {
+    const { dom, posted } = loadWebview(
+      {}, ['wire-model'], [], { 'wire-model': [{ tag: 'other/tag', providerName: 'Other Host' }] },
+      'openrouter', 'vendor/tag',
+    );
+    const document = dom.window.document;
+    const providerSel = document.querySelector('select[data-f="provider"]') as HTMLSelectElement;
+    const routingSel = document.querySelector('select[data-f="routingMode"]') as HTMLSelectElement;
+    expect(providerSel.value).toBe('vendor/tag');
+    expect(routingSel.disabled).toBe(true);
+
+    providerSel.value = ''; // the Auto option
+    providerSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+
+    // Live sync (no save-and-re-render detour): Routing is selectable again and
+    // the "Routing is fixed when a provider is pinned" hint steps aside.
+    expect(routingSel.disabled).toBe(false);
+    expect((document.getElementById('routingHint') as HTMLElement).hidden).toBe(true);
+    document.getElementById('saveBtn')!.click();
+
+    const save = findSave(posted);
+    // '' is the store's CLEAR signal — anything else leaves the pin in place.
+    expect(save.config.provider).toBe('');
+    // Standard is the default, so it maps to omission too.
+    expect(save.config.routingMode).toBe('');
+  });
+
+  it('a mode name carrying " < & round-trips through the live defaultMode rebuild', async () => {
+    const NAME = 'Think "Deep" <x> & co';
+    const { dom, posted } = loadWebview({ [NAME]: { temperature: 0.5 } });
+    const document = dom.window.document;
+    const defaultSel = document.querySelector('select[data-f="defaultMode"]') as HTMLSelectElement;
+    // Initial render escapes into the attribute and unescapes back out.
+    expect([...defaultSel.options].map(o => o.value)).toEqual(['', NAME]);
+    defaultSel.value = NAME;
+    expect(defaultSel.value).toBe(NAME);
+
+    // Add a mode: syncDefaultModeSelect() rebuilds every option from the live
+    // .mode-card dataset, which is where a half-escaped name would mangle.
+    document.getElementById('addModeBtn')!.click();
+    (document.getElementById('modalInput') as HTMLInputElement).value = 'Fast';
+    document.getElementById('modalOk')!.click();
+    await flush();
+
+    expect([...defaultSel.options].map(o => o.value)).toEqual(['', NAME, 'Fast']);
+    expect(defaultSel.value).toBe(NAME); // selection followed the rebuild verbatim
+    document.getElementById('saveBtn')!.click();
+    const save = findSave(posted);
+    expect(save.config.defaultMode).toBe(NAME);
+    expect(Object.keys(save.config.modelModes)).toEqual([NAME, 'Fast']);
+  });
+});
+
 // The cross-OS personality bug, pinned at the dropdown: a shipped preset is
 // identified by NAME (data-name), not by the machine-bound path - the same
 // settings entry must select the right option on every OS, and applying it
@@ -389,5 +631,199 @@ describe('personality dropdown (portable name references)', () => {
     sel.value = ''; // Default (no personality)
     sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     expect(posted.at(-1)).toEqual({ type: 'applyPersonality', server: 'entry-1', id: 'model-config', clear: true });
+  });
+
+  it('a typed replacements file clears the preset name; an untouched one keeps it', () => {
+    // The preset NAME outranks systemMessageReplacementsFile when the request is
+    // built, so a path typed next to a preset would be silently ignored: Save
+    // must drop the name alongside the path.
+    const typed = loadPersonality({ personality: 'Sarcastic Robot' }, {});
+    const document = typed.dom.window.document;
+    const path = document.querySelector('[data-f="systemMessageReplacementsFile"]') as HTMLInputElement;
+    path.value = 'G:/me/my-fork.json';
+    path.dispatchEvent(new typed.dom.window.Event('input', { bubbles: true }));
+    document.getElementById('saveBtn')!.click();
+    const saved = typed.posted.at(-1).config;
+    expect(saved.systemMessageReplacementsFile).toBe('G:/me/my-fork.json');
+    expect(saved.personality).toBe('');
+
+    // Nothing typed → nothing to demote: the stored preset rides along untouched.
+    const kept = loadPersonality({ personality: 'Sarcastic Robot' }, {});
+    const doc2 = kept.dom.window.document;
+    (doc2.querySelector('#root input[data-f]') as HTMLInputElement)
+      .dispatchEvent(new kept.dom.window.Event('input', { bubbles: true }));
+    doc2.getElementById('saveBtn')!.click();
+    expect(kept.posted.at(-1).config.personality).toBe('Sarcastic Robot');
+  });
+});
+
+// The draft guard and the modals: navigation re-renders from the persisted
+// store, so it asks before discarding unsaved edits — and every dialog has to be
+// workable from the keyboard (Escape / Enter / focus), including the parameter
+// picker whose control is a <select>, not an <input>.
+describe('Model Settings webview — draft guard and keyboard-operable modals', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const settle = () => new Promise((r) => setTimeout(r, 80)); // showModal's focus timer
+  const MODEL = { id: 'model-config', vllmModelId: 'wire-model', server: 'entry-1', modelModes: {} };
+
+  function load(servers: any[], knownParams: Record<string, unknown> = {}, selectedModelId = 'model-config') {
+    const dom = new JSDOM(
+      '<!doctype html><body><div id="root"></div>' +
+        '<div class="modal-overlay" id="modal"><div id="modalBody"></div></div></body>',
+      { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://webview.test/' },
+    );
+    const posted: any[] = [];
+    (dom.window as any).acquireVsCodeApi = () => ({ postMessage: (m: unknown) => posted.push(m) });
+    dom.window.eval(choicesScript); // the real form wraps #mSel in Choices.js
+    dom.window.eval(script);
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'data', servers, selectedServerKey: servers[0].key, selectedModelId,
+        knownParams, providersByModel: {}, personalities: [], activePersonalities: {},
+        systemMessageCapture: false,
+      },
+    }));
+    return { posted, document: dom.window.document, window: dom.window as any };
+  }
+  const server = (models: any[], key = 'srv-k1') => ({
+    key, serverId: key === 'srv-k1' ? 'entry-1' : 'entry-2', url: `http://${key}:8000`,
+    serverModelIds: ['wire-model'], models,
+  });
+  const draft = (dom: any) => {
+    const field = dom.document.querySelector('#root input[data-f="displayName"]') as HTMLInputElement;
+    field.value = 'DRAFT';
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    return field;
+  };
+  const key = (dom: any, target: Element, k: string) =>
+    target.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true }));
+
+  it('switching the model while dirty asks, and Cancel keeps model, draft and dirty', async () => {
+    const second = { ...MODEL, id: 'second', vllmModelId: 'wire-2' };
+    const dom = load([server([MODEL, second])]);
+    draft(dom);
+    expect((dom.document.getElementById('saveBtn') as HTMLButtonElement).disabled).toBe(false);
+
+    const sel = () => dom.document.getElementById('mSel') as HTMLSelectElement;
+    sel().value = 'second';
+    sel().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    expect(dom.document.getElementById('modal')!.classList.contains('show')).toBe(true);
+    expect(dom.document.getElementById('modalBody')!.textContent).toContain('unsaved changes');
+    dom.document.getElementById('modalCancel')!.click();
+    await flush();
+
+    // Cancelled: the picker (and its Choices wrapper) is back on the model the
+    // form still shows, and nothing re-rendered — the draft and dirty survive.
+    expect(sel().value).toBe('model-config');
+    expect(dom.document.querySelectorAll('.choices').length).toBe(1);
+    expect((dom.document.querySelector('#root input[data-f="displayName"]') as HTMLInputElement).value).toBe('DRAFT');
+    expect(dom.document.getElementById('dirtyStatus')!.textContent).toContain('Unsaved changes');
+
+    // Confirmed: the switch lands and the form resets to persisted state.
+    sel().value = 'second';
+    sel().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    dom.document.getElementById('modalOk')!.click();
+    await flush();
+    expect(sel().value).toBe('second');
+    expect((dom.document.querySelector('#root input[data-f="displayName"]') as HTMLInputElement).value).not.toBe('DRAFT');
+    expect((dom.document.getElementById('saveBtn') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('switching the server while dirty asks, and Cancel keeps the current server', async () => {
+    const dom = load([server([MODEL]), server([{ ...MODEL, id: 'other' }], 'srv-k2')]);
+    draft(dom);
+
+    const sSel = dom.document.getElementById('sSel') as HTMLSelectElement;
+    sSel.value = 'srv-k2';
+    sSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    expect(dom.document.getElementById('modal')!.classList.contains('show')).toBe(true);
+    dom.document.getElementById('modalCancel')!.click();
+    await flush();
+
+    expect((dom.document.getElementById('sSel') as HTMLSelectElement).value).toBe('srv-k1');
+    expect((dom.document.querySelector('#root input[data-f="displayName"]') as HTMLInputElement).value).toBe('DRAFT');
+    expect((dom.document.getElementById('saveBtn') as HTMLButtonElement).disabled).toBe(false);
+
+    sSel.value = 'srv-k2';
+    sSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    dom.document.getElementById('modalOk')!.click();
+    await flush();
+    expect((dom.document.getElementById('sSel') as HTMLSelectElement).value).toBe('srv-k2');
+    expect((dom.document.getElementById('saveBtn') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('a clean form switches without asking', () => {
+    const second = { ...MODEL, id: 'second', vllmModelId: 'wire-2' };
+    const dom = load([server([MODEL, second])]);
+    const sel = dom.document.getElementById('mSel') as HTMLSelectElement;
+    sel.value = 'second';
+    sel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    expect(dom.document.getElementById('modal')!.classList.contains('show')).toBe(false);
+    expect((dom.document.getElementById('mSel') as HTMLSelectElement).value).toBe('second');
+  });
+
+  it('Escape cancels a modal, Enter submits one, and the listener dies with it', async () => {
+    const dom = load([server([MODEL])]);
+    const body = dom.document.getElementById('modalBody')!;
+    const cards = () => dom.document.querySelectorAll('.mode-card').length;
+
+    dom.document.getElementById('addModeBtn')!.click();
+    (dom.document.getElementById('modalInput') as HTMLInputElement).value = 'Fast';
+    key(dom, body, 'Enter');
+    await flush();
+    expect(cards()).toBe(1);
+    expect(dom.document.getElementById('modal')!.classList.contains('show')).toBe(false);
+
+    dom.document.getElementById('addModeBtn')!.click();
+    key(dom, body, 'Escape');
+    await flush();
+    expect(cards()).toBe(1);
+    expect(dom.document.getElementById('modal')!.classList.contains('show')).toBe(false);
+
+    // Closed dialogs stop owning the keyboard: a stray Enter adds nothing.
+    key(dom, body, 'Enter');
+    await flush();
+    expect(cards()).toBe(1);
+  });
+
+  it('the parameter picker focuses its <select> and Enter commits the pick', async () => {
+    const dom = load([server([{ ...MODEL, defaultParams: {} }])], {
+      top_p: { label: 'Top P', type: 'number' },
+    });
+    dom.document.getElementById('addDpBtn')!.click();
+    const pick = dom.document.getElementById('modalInput') as HTMLSelectElement;
+    expect(pick.tagName).toBe('SELECT');
+    await settle();
+    expect(dom.document.activeElement).toBe(pick);
+
+    key(dom, pick, 'Enter');
+    await flush();
+    expect(dom.document.querySelector('#dpList [data-dk="top_p"]')).not.toBeNull();
+    expect((dom.document.getElementById('saveBtn') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('asks for a free-form parameter name once every known parameter is used', async () => {
+    const dom = load(
+      [server([{ ...MODEL, defaultParams: { parallel_tool_calls: true } }])],
+      { parallel_tool_calls: { label: 'Parallel Tool Calls', type: 'string', options: ['true', 'false'] } },
+    );
+    dom.document.getElementById('addDpBtn')!.click();
+    expect(dom.document.getElementById('modalBody')!.textContent).toContain('Parameter name (snake_case):');
+    (dom.document.getElementById('modalInput') as HTMLInputElement).value = 'mirostat';
+    dom.document.getElementById('modalOk')!.click();
+    await flush();
+
+    const input = dom.document.querySelector<HTMLInputElement>('#dpList input[data-dk="mirostat"]')!;
+    expect(input).not.toBeNull();
+    input.value = '2';
+    dom.document.getElementById('saveBtn')!.click();
+    expect(dom.posted.at(-1).config.defaultParams).toEqual({ parallel_tool_calls: true, mirostat: 2 });
+
+    // The same name twice is refused, not duplicated.
+    dom.document.getElementById('addDpBtn')!.click();
+    (dom.document.getElementById('modalInput') as HTMLInputElement).value = 'mirostat';
+    dom.document.getElementById('modalOk')!.click();
+    await flush();
+    expect(dom.document.querySelectorAll('#dpList input[data-dk="mirostat"]').length).toBe(1);
   });
 });

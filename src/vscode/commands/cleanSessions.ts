@@ -252,6 +252,17 @@ async function confirmClean(
   // it is about to touch instead of the handful that happened to be ticked.
   if (repoMemory) lines.push(`Copilot repo memory for ${wipeTargets.length} workspace(s)`);
   if (userMemory) lines.push('Copilot GLOBAL user memory - affects EVERY workspace on this machine');
+  if (lines.length === 0) {
+    // A workspace with no session residue and no memory option ticked deletes
+    // nothing - showing the destructive modal then offers "Delete" over an empty
+    // bullet list, which is a lie about what is about to happen.
+    output.appendLine('[INFO] Clean cancelled - nothing selected to delete.');
+    vscode.window.showInformationMessage(
+      'Nothing selected to delete - select a memory option to clean repo memory.',
+      'OK'
+    );
+    return false;
+  }
   const incompleteNote = !nuke && wipeTargets.some(ws => ws.unresolvedFolders || ws.folders.length === 0)
     ? '\n\nSome selected workspace folders could not be resolved; their catalog history may remain.'
     : '';

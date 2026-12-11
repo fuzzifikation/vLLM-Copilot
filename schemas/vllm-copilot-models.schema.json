@@ -49,7 +49,7 @@
         { "type": "number", "exclusiveMinimum": 0 },
         { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 8 }
       ],
-      "description": "Output budget. NUMBER = single cap, no dropdown. ARRAY = ordered response-length choices (strictly descending, FIRST element = default and desired budget) shown as a second model-picker dropdown ('Output Length'). Array entries above the model's clamped ceiling are dropped; fewer than two usable values = no dropdown (no auto-derived ladder). When the dropdown exists the user's pick OWNS max_tokens AND is the advertised output budget — a shorter pick grows the prompt budget (context - output). Always clamped to the context window and the server-reported output ceiling."
+      "description": "Output budget. NUMBER = single cap, no dropdown. ARRAY = ordered response-length choices (FIRST element = default and desired budget and may be any size, remaining entries strictly descending, no duplicates) shown as a second model-picker dropdown ('Output Length'). Array entries above the model's clamped ceiling are dropped; fewer than two usable values = no dropdown (no auto-derived ladder). When the dropdown exists the user's pick OWNS max_tokens AND is the advertised output budget — a shorter pick grows the prompt budget (context - output). Always clamped to the context window and the server-reported output ceiling."
     },
     "maxInputTokens": {
       "type": "number",

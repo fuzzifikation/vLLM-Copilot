@@ -57,15 +57,30 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
   }
 
   async function describe(modelId, selectedMode) {
-    const { entry, server } = entryFor(modelId)
+    const { entry } = entryFor(modelId)
     const wireId = entry.vllmModelId ?? entry.id
-    const serverType = core.resolveServerType(entry, snapshot.config.servers)
-    const headers = core.sanitizeRequestHeaders(server.requestHeaders ?? {})
-    const limits = await core.resolveRuntimeLimits(serverType, server.serverUrl, headers, wireId, entry.contextWindow)
+    // The server facts come from the core's ONE resolver, not from the raw
+    // registry entry: `resolveServer` normalizes the stored URL (a base copied
+    // as `https://host/v1/` would otherwise probe `/v1/v1/models`) and
+    // sanitizes the headers, so the context probe and `assembleRequest`'s
+    // request path can never disagree about where the model lives. An entry
+    // with no usable URL is unreachable by design - a classified error beats
+    // silently posting the entry's credentials to the localhost sentinel.
+    const resolved = core.resolveServer(entry.server, snapshot.config.servers)
+    if (!resolved) {
+      throw new LlmError(`model '${modelId}' server '${entry.server}' has no usable serverUrl`, 'INVALID_ARGS')
+    }
+    const limits = await core.resolveRuntimeLimits(
+      resolved.serverType,
+      resolved.serverUrl,
+      resolved.requestHeaders,
+      wireId,
+      entry.contextWindow,
+    )
     return core.describeModel({
       wireId,
       contextWindow: limits.contextWindow,
-      serverType,
+      serverType: resolved.serverType,
       override: entry,
       reportedMaxOutputTokens: limits.maxOutputTokens,
       selectedMode,
@@ -289,7 +304,11 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
             openaiMessages: assembled.openaiMessages,
             mergedOptions: assembled.mergedOptions,
             serverConfig: assembled.serverConfig,
-            maxRetries: snapshot.maxRetries ?? 2,
+            // Per model, through the core's own resolver: `autoContinueRetries`
+            // is model config (ruling 6), and the core default (1) applies when
+            // an entry omits it. A snapshot-wide knob would let one model's
+            // setting silently govern every other one.
+            maxRetries: core.resolveModelSettings(entry).autoContinueRetries,
             signal,
             log,
             limits: {

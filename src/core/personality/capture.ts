@@ -109,11 +109,6 @@ const TRANSIENT_COMMIT_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 /** File name of the live capture-consent marker inside the harness home. */
 export const CAPTURE_FLAG_FILENAME = 'capture.flag';
-/** Legacy file-name prefix of the per-process harness recordings
- *  (`system-messages-<pid>.json`) that lived in the harness home. The harness
- *  now records into the workspace as `dsh-system-messages.json`; the prefix
- *  remains for reading old homes and for {@link captureRecordingFile}. */
-export const CAPTURE_FILE_PREFIX = 'system-messages-';
 
 /** Verdict of {@link readCaptureConsent}. `enabled` is true ONLY for the exact
  *  file content `on` — absent, `off`, garbage and unreadable all fail closed. */
@@ -222,11 +217,6 @@ async function commitWithRetry(
       await new Promise((resolve) => setTimeout(resolve, CAPTURE_COMMIT_RETRY_MS));
     }
   }
-}
-
-/** Path of the per-process capture recording for `pid` inside `dir`. */
-export function captureRecordingFile(dir: string, pid: number): string {
-  return path.join(dir, `${CAPTURE_FILE_PREFIX}${pid}.json`);
 }
 
 export class CaptureQueue {

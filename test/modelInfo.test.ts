@@ -1,4 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// The shared vscode mock reports an unparseable `version`, which makes the
+// 1.135 infoText gate fall shut and every picker-hover banner invisible to
+// tests. This file's registry pins a hosting version so the routing-banner
+// assertions below can see exactly what a 1.135+ picker renders.
+vi.mock('vscode', async (importOriginal) => {
+  const mod = await importOriginal<Record<string, unknown>>();
+  return { ...mod, version: '1.135.0' };
+});
+
 import { buildModelInfo as projectDescriptor } from '../src/vscode/copilot/modelInfo.js';
 import { describeModel } from '../src/core/catalog/describe.js';
 import { formatCostRate } from '../src/core/usage/money.js';
@@ -113,6 +123,33 @@ describe('buildModelInfo picker id derivation', () => {
       'openrouter',
     );
     expect((info as unknown as { statusIcon?: { id: string } }).statusIcon?.id).toBe('vllm-copilot-openrouter');
+  });
+
+  it('a pinned provider and a routing mode never claim to be active together', () => {
+    // Hand-edited config shape: every UI write path drops one when the other
+    // is set, but the hover banner must still not promise a request shape the
+    // request path can never send (provider pin = single provider, no
+    // sorting). Only the pin is advertised.
+    const info = buildModelInfo(
+      { id: 'X', max_model_len: 1000 },
+      { id: 'cfg-x', vllmModelId: 'X', server: 'a', provider: 'foo', routingMode: 'nitro' },
+      { maxOutputTokens: 512 },
+      'openrouter',
+    ) as { infoText?: Record<string, string> };
+    expect(info.infoText?.openrouter_routing).toBe('OpenRouter requests are pinned to provider "foo".');
+    expect(info.infoText?.openrouter_routing).not.toContain('nitro');
+  });
+
+  it('an unpinned model still advertises its non-default routing mode', () => {
+    // The gate above must not swallow the mode banner wholesale: Auto routing
+    // is exactly where "nitro"/"exacto" sorting really applies.
+    const info = buildModelInfo(
+      { id: 'X', max_model_len: 1000 },
+      { id: 'cfg-x', vllmModelId: 'X', server: 'a', routingMode: 'nitro' },
+      { maxOutputTokens: 512 },
+      'openrouter',
+    ) as { infoText?: Record<string, string> };
+    expect(info.infoText?.openrouter_routing).toBe('OpenRouter requests are \"nitro\" routing.');
   });
 
 });

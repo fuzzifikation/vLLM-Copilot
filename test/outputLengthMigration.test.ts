@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as vscode from 'vscode';
 import { maybeOfferOutputLengthMigration } from '../src/vscode/migrations/outputLengthMigration.js';
 import type { ModelConfig } from '../src/core/config/config.js';
+// The HOST validator, not just the core one: it runs the core supplied-data
+// checks AND `readCopilotHarnessMapping` per model, which is exactly the pair
+// of rules a mapping-carrying migration must not violate.
+import { readCopilotHarnessMapping, validateConfig } from '../src/vscode/state/config.js';
 import type { ModelPreset } from '../src/vscode/commands/presets.js';
 
 /**
@@ -79,11 +83,11 @@ describe('maybeOfferOutputLengthMigration', () => {
     await maybeOfferOutputLengthMigration(context, output as never);
   }
   /** The single model written to settings by the apply loop. */
-  function written(): ModelConfig {
+  function written(): ModelConfig & { copilotHarnessMapping?: unknown } {
     expect(update).toHaveBeenCalledTimes(1);
     const [key, value] = update.mock.calls[0];
     expect(key).toBe('models');
-    return (value as ModelConfig[])[0];
+    return (value as ModelConfig[])[0] as ModelConfig & { copilotHarnessMapping?: unknown };
   }
   const expectSilent = () => {
     expect(info).not.toHaveBeenCalled();
@@ -260,5 +264,168 @@ describe('maybeOfferOutputLengthMigration', () => {
     await run();
     expect(written().maxOutputTokens).toEqual([8192, 1024]);
     expect(written().modelModes).toBeUndefined(); // mode X held only max_tokens → cleared
+  });
+
+  // --- dangling references left behind by a strip that drops modes ---
+
+  it('a full modelModes clear also clears the dangling defaultMode — validateConfig stays silent', async () => {
+    // Clearing every mode while leaving defaultMode behind is exactly the
+    // CR-62 dead-config shape validateConfig warns about ("defaultMode is set
+    // but modelModes is absent"). The migration must not create it.
+    models = [{
+      ...base, maxOutputTokens: 8192, defaultMode: 'A',
+      modelModes: { A: { max_tokens: 2048 } } as never,
+    } as ModelConfig];
+    const openDoc = pressReviewThenConfirm();
+    await run();
+    expect(written().modelModes).toBeUndefined();
+    expect(written().defaultMode).toBeUndefined(); // '' patch → normalizeModelEntry CLEAR
+    // The preview must say honestly that things are REMOVED, not just "layers removed".
+    const preview = (openDoc.mock.calls[0][0] as { content: string }).content;
+    expect(preview).toContain('modelModes removed entirely');
+    expect(preview).toContain('defaultMode removed');
+    expect(validateConfig({
+      models: [written()], servers: [{ id: 'h', serverUrl: 'http://localhost:8000' }],
+    })).toEqual([]);
+  });
+
+  it('a partial strip that removes the default mode clears defaultMode', async () => {
+    models = [{
+      ...base, maxOutputTokens: 8192, defaultMode: 'B',
+      modelModes: { A: { temperature: 1 }, B: { max_tokens: 2048 } } as never,
+    } as ModelConfig];
+    pressUpdate();
+    await run();
+    expect(written().modelModes).toEqual({ A: { temperature: 1 } }); // B held only max_tokens → dropped
+    expect(written().defaultMode).toBeUndefined(); // 'B' no longer survives → '' clear
+  });
+
+  it('keeps a defaultMode whose mode survived the strip', async () => {
+    models = [{
+      ...base, maxOutputTokens: 8192, defaultMode: 'A',
+      modelModes: { A: { max_tokens: 4096, temperature: 1 }, B: { max_tokens: 2048 } } as never,
+    } as ModelConfig];
+    pressUpdate();
+    await run();
+    expect(written().modelModes).toEqual({ A: { temperature: 1 } });
+    expect(written().defaultMode).toBe('A'); // untouched — no defaultMode key in the patch
+  });
+
+  it('prunes copilotHarnessMapping aliases that pointed at a dropped mode', async () => {
+    models = [{
+      ...base, maxOutputTokens: 8192,
+      modelModes: { A: { temperature: 1 }, B: { max_tokens: 2048 } } as never,
+      copilotHarnessMapping: { high: 'A', medium: 'B' },
+    } as ModelConfig];
+    pressUpdate();
+    await run();
+    expect(written().copilotHarnessMapping).toEqual({ high: 'A' }); // 'medium'→B was pruned
+  });
+
+  it('clears copilotHarnessMapping when every alias pointed at a dropped mode', async () => {
+    // One dangling alias invalidates the WHOLE mapping (readCopilotHarnessMapping),
+    // so leftovers would silently disable the picker too — the patch must clear.
+    models = [{
+      ...base, maxOutputTokens: 8192, defaultMode: 'A',
+      modelModes: { A: { max_tokens: 2048 } } as never,
+      copilotHarnessMapping: { high: 'A' },
+    } as ModelConfig];
+    const openDoc = pressReviewThenConfirm();
+    await run();
+    expect(written().defaultMode).toBeUndefined();
+    expect(written().copilotHarnessMapping).toBeUndefined(); // '' → normalizeModelEntry CLEAR
+    const preview = (openDoc.mock.calls[0][0] as { content: string }).content;
+    expect(preview).toContain('copilotHarnessMapping removed');
+  });
+
+  it('reported repro: a strip that deletes the default mode clears the mapping instead of writing an invalid partial', async () => {
+    // The exact reported config. `Deep` is the default AND the alias target of
+    // `high`, and it held only max_tokens, so the strip deletes it. Pruning
+    // alone would write `{ minimal: 'Sharp' }` — but the effective default is
+    // now `Fast`, a mode no alias names, and readCopilotHarnessMapping rejects
+    // the WHOLE mapping over that (`must include the default mode "Fast"`), so
+    // even Sharp's alias would stop working. Honest outcome: no mapping.
+    models = [{
+      ...base, maxOutputTokens: 32768, defaultMode: 'Deep',
+      modelModes: {
+        Fast: { max_tokens: 1024, temperature: 0.2 },
+        Deep: { max_tokens: 16384 },
+        Sharp: { max_tokens: 8192, top_p: 0.9 },
+      } as never,
+      copilotHarnessMapping: { high: 'Deep', minimal: 'Sharp' },
+    } as ModelConfig];
+    const openDoc = pressReviewThenConfirm();
+    await run();
+    expect(written().maxOutputTokens).toEqual([32768, 16384, 8192, 1024]);
+    expect(written().modelModes).toEqual({ Fast: { temperature: 0.2 }, Sharp: { top_p: 0.9 } });
+    expect(written().defaultMode).toBeUndefined(); // 'Deep' vanished → '' CLEAR
+    expect(written().copilotHarnessMapping).toBeUndefined(); // NOT the invalid { minimal: 'Sharp' }
+    // The written entry validates clean under BOTH readers activation runs.
+    expect(readCopilotHarnessMapping(written()).warning).toBeUndefined();
+    expect(validateConfig({
+      models: [written()], servers: [{ id: 'h', serverUrl: 'http://localhost:8000' }],
+    })).toEqual([]);
+    // And the preview says WHY, instead of claiming a prune that never happened.
+    const preview = (openDoc.mock.calls[0][0] as { content: string }).content;
+    expect(preview).toContain('copilotHarnessMapping removed - surviving modes no longer support a valid mapping');
+  });
+
+  it('clears a mapping that was valid only while the deleted default could publish itself', async () => {
+    // No alias target is dropped here (`high` still names the surviving `Deep`):
+    // the default was the effort token `none`, which publishes itself, and the
+    // strip deletes it because it held only max_tokens. The effective default
+    // shifts to the first surviving mode, `Fast` — unaliased, so the mapping
+    // would become invalid exactly when the migration writes it.
+    models = [{
+      ...base, maxOutputTokens: 32768, defaultMode: 'none',
+      modelModes: {
+        none: { max_tokens: 2048 }, // the default — deleted by the strip
+        Fast: { temperature: 0.2 }, // untouched, inherits the default
+        Deep: { max_tokens: 16384, temperature: 0.5 },
+      } as never,
+      copilotHarnessMapping: { high: 'Deep' },
+    } as ModelConfig];
+    expect(readCopilotHarnessMapping(models[0]).warning).toBeUndefined(); // valid BEFORE
+    pressUpdate();
+    await run();
+    expect(written().modelModes).toEqual({ Fast: { temperature: 0.2 }, Deep: { temperature: 0.5 } });
+    expect(written().defaultMode).toBeUndefined();
+    expect(written().copilotHarnessMapping).toBeUndefined();
+    expect(readCopilotHarnessMapping(written()).warning).toBeUndefined();
+  });
+
+  it('keeps the mapping when the mode that inherits the default is still harness-reachable', async () => {
+    // The invariant must not over-clear: `Deep` survives, becomes the effective
+    // default, and `high` already names it — so the mapping stays verbatim and
+    // the patch never mentions it.
+    models = [{
+      ...base, maxOutputTokens: 32768, defaultMode: 'none',
+      modelModes: {
+        none: { max_tokens: 2048 },
+        Deep: { max_tokens: 16384, temperature: 0.5 },
+      } as never,
+      copilotHarnessMapping: { high: 'Deep' },
+    } as ModelConfig];
+    pressUpdate();
+    await run();
+    expect(written().modelModes).toEqual({ Deep: { temperature: 0.5 } });
+    expect(written().defaultMode).toBeUndefined();
+    expect(written().copilotHarnessMapping).toEqual({ high: 'Deep' });
+    expect(readCopilotHarnessMapping(written()).warning).toBeUndefined();
+  });
+
+  it('preset branch also clears the dangling defaultMode and mapping', async () => {
+    models = [{
+      ...base, vllmModelId: 'deepseek/deepseek-v4-pro-0813', maxOutputTokens: 81920, defaultMode: 'A',
+      modelModes: { A: { max_tokens: 2048 } } as never,
+      copilotHarnessMapping: { high: 'A' },
+    } as ModelConfig];
+    presetStub.list = [preset('DeepSeek-V4-Pro.json', ['DeepSeek-V4-Pro'], { maxOutputTokens: [65536, 32768, 16384] })];
+    pressUpdate();
+    await run();
+    expect(written().maxOutputTokens).toEqual([65536, 32768, 16384]);
+    expect(written().modelModes).toBeUndefined();
+    expect(written().defaultMode).toBeUndefined();
+    expect(written().copilotHarnessMapping).toBeUndefined();
   });
 });

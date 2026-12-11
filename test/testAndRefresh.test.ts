@@ -2,13 +2,15 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { registerTestAndRefreshModelsCommand } from '../src/vscode/commands/testAndRefresh.js';
 import { clearRuntimeLimitsCache } from '../src/core/backends/runtimeLimits.js';
+import { fetchOpenRouterCatalog, resetOpenRouterCaches } from '../src/core/backends/openRouter.js';
 
 /**
  * Test & Refresh pins for the hidden `contextWindow` repair flow. Real stack,
  * stubbed network: config reads via the vscode mock's `_mockConfig`, the REAL
  * backend resolver against a stubbed /v1/models (a row without max_model_len
  * throws MissingContextWindowError on its own), configStore writes captured on
- * the settings section's update().
+ * the settings section's update(). One pin covers the `no-match` popup, which
+ * must name the configured models it parked, not only the unknown ones.
  */
 describe('testAndRefreshModels — context-window repair', () => {
   const fakeOutput = { appendLine: vi.fn(), show: vi.fn() } as any;
@@ -34,6 +36,9 @@ describe('testAndRefreshModels — context-window repair', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     clearRuntimeLimitsCache();
+    // The OpenRouter catalog memo is module state: a snapshot seeded here
+    // would otherwise serve the next test a stale catalog for free.
+    resetOpenRouterCaches();
     vscode.workspace._mockConfig = {};
     updateSpy.mockClear();
     vscode.commands._registrations.length = 0;
@@ -134,5 +139,63 @@ describe('testAndRefreshModels — context-window repair', () => {
     const write = updateSpy.mock.calls.find(([k]) => k === 'models');
     const saved = write && (write[1] as Array<{ id: string; contextWindow?: number }>).find(m => m.id === 'ghost');
     expect(saved?.contextWindow).toBe(262144);
+  });
+
+  it('names the parked model ids when a reachable server matches nothing', async () => {
+    seedConfig(
+      [{ id: 'typo', vllmModelId: 'qwen3.6-27b', server: 'gw' }],
+      [{ id: 'gw', serverUrl: 'http://gw3:8000' }],
+    );
+    stubServerModels([{ id: 'Qwen/Qwen3.6-27B', max_model_len: 4096 }]);
+
+    vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined as any);
+    const warnSpy = vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined as any);
+
+    await run();
+
+    // The parked wire id is IN the popup: "models nobody configured" alone sent a
+    // typo'd/renamed `vllmModelId` hunting for an entry that already exists.
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Configured here but not served: qwen3.6-27b.'),
+      'Open Model Settings',
+    );
+  });
+
+  it('resets the OpenRouter catalog memo BEFORE probing — a model added upstream is OK on the FIRST pass', async () => {
+    // Session snapshot from earlier surfaces (model info, metrics polls):
+    // catalog v1, without the configured model.
+    stubServerModels([{ id: 'acme/other', context_length: 8192, per_request_limits: null }]);
+    await fetchOpenRouterCatalog();
+    // Upstream adds the model — the live catalog now lists it, but the memo
+    // still serves v1. The old finally-block reset meant THIS pass probed the
+    // stale snapshot and reported the fresh model as gone.
+    const liveFetch = vi.fn(async () => new Response(JSON.stringify({
+      data: [
+        { id: 'acme/other', context_length: 8192, per_request_limits: null },
+        { id: 'acme/new-kid', context_length: 32768, per_request_limits: null },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', liveFetch);
+    seedConfig(
+      [{ id: 'new-kid', vllmModelId: 'acme/new-kid', server: 'or' }],
+      [{ id: 'or', serverUrl: 'https://openrouter.ai/api', serverType: 'openrouter' }],
+    );
+
+    const infoSpy = vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined as any);
+    await run();
+
+    // First pass already probes live catalog data: the new model matches.
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining(
+      '✓ https://openrouter.ai/api: acme/new-kid (32,768 ctx)'
+    ));
+    // And within the pass the refilled memo serves the context resolver too —
+    // exactly ONE catalog download for the whole Test & Refresh.
+    expect(liveFetch).toHaveBeenCalledTimes(1);
+    // The refill is the SESSION's memo, not a throwaway: the very next catalog
+    // consumer reuses what Test & Refresh just downloaded instead of paying for
+    // a second full models list (this used to be a fresh download, because the
+    // reset ran in a finally block AFTER the pass).
+    await fetchOpenRouterCatalog();
+    expect(liveFetch).toHaveBeenCalledTimes(1);
   });
 });

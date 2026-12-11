@@ -6,11 +6,11 @@
  * resolves the `.js` specifiers to them), so no separate compile step is
  * needed; `npm run compile` and `npm run test:typecheck` own the type gate.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 
 import { bridgePaths, ensureBridgeDirs } from '../../src/vscode/harness/paths.js'
@@ -18,8 +18,8 @@ import { compositionIsCurrent, Bridge } from '../../src/vscode/harness/bridge.js
 import { acquireStartLock } from '../../src/vscode/harness/start-lock.js'
 import { buildSnapshot } from '../../src/vscode/harness/snapshot.js'
 import { writeSnapshot } from '../../src/vscode/harness/snapshot-writer.js'
-import { ingestOutbox, drainActiveRequests, emptyOutcome } from '../../src/vscode/harness/ingest.js'
-import { classifyPidRecord, findNodeOnPath, isProcessAlive, probeHarness, readPidRecord, redactUrl, resolveHarnessNode, Supervisor, writePidRecord } from '../../src/vscode/harness/supervisor.js'
+import { ingestOutbox, drainActiveRequests, emptyOutcome, isProcessAlive } from '../../src/vscode/harness/ingest.js'
+import { classifyPidRecord, findNodeOnPath, probeHarness, readPidRecord, redactUrl, resolveHarnessNode, Supervisor, writePidRecord } from '../../src/vscode/harness/supervisor.js'
 import { ensureDshRuntime, isSafeVersionSpec } from '../../src/vscode/harness/runtime.js'
 import { ensureAdapterInstalled } from '../../src/vscode/harness/dsh-cli.js'
 import { registerDefaultWorkspace } from '../../src/vscode/harness/workspace.js'
@@ -485,6 +485,92 @@ describe('usage outbox: exactly-once handoff to the ledger owner', () => {
     rmSync(p.outbox, { recursive: true, force: true })
     expect(await ingestOutbox({ outboxDir: p.outbox, quarantineDir: p.quarantine, record: ledger() })).toEqual(emptyOutcome())
   })
+
+  it('two windows polling one outbox settle a record exactly once between them', async () => {
+    // Multi-window truth: every open window polls this one directory, and
+    // two accepts for one record is double-counted money on the dashboard.
+    // The claim rename is the arbiter, and the loser of the race moves on.
+    const p = paths()
+    drop(p.outbox, 'solo')
+    const record = ledger()
+    const [a, b] = await Promise.all([
+      ingestOutbox({ outboxDir: p.outbox, quarantineDir: p.quarantine, record }),
+      ingestOutbox({ outboxDir: p.outbox, quarantineDir: p.quarantine, record }),
+    ])
+    expect(record.acceptedIds).toEqual(['solo'])
+    expect(a.accepted + b.accepted).toBe(1)
+    expect(readdirSync(p.outbox)).toEqual([])
+  })
+
+  it('a record claimed by a window that died falls back into the pool', async () => {
+    const p = paths()
+    // A pid that existed and exited: the crashed window's claim is evidence,
+    // not a life sentence. Left claimed, every later scan (`.json` only)
+    // walks past the file and the user's tokens never reach the ledger.
+    const dead = spawnSync(process.execPath, ['-e', ''])
+    writeFileSync(join(p.outbox, `orphan.json.${dead.pid}.claimed`), JSON.stringify(record('orphan')))
+    // A claim by a LIVE window (this one) is NOT recovered: its pass owns it.
+    writeFileSync(join(p.outbox, `in-flight.json.${process.pid}.claimed`), JSON.stringify(record('in-flight')))
+    const recordFn = ledger()
+    const outcome = await ingestOutbox({ outboxDir: p.outbox, quarantineDir: p.quarantine, record: recordFn })
+    expect(outcome).toMatchObject({ accepted: 1, deferred: 0, malformed: 0 })
+    expect(recordFn.acceptedIds).toEqual(['orphan'])
+    // The recovered file was settled; the live window's claim stays put.
+    expect(readdirSync(p.outbox)).toEqual([`in-flight.json.${process.pid}.claimed`])
+  })
+
+  it('hands a malformed record back to the pool when the quarantine itself refuses', async () => {
+    // The quarantine path is a regular file, so `mkdirSync` refuses it - the
+    // stand-in for a full disk, a roaming profile mid-sync, or any other
+    // denial. The record had already been CLAIMED by rename, and a failed
+    // quarantine that also failed to release left it parked under
+    // `<id>.json.<pid>.claimed`: a name every later scan ignores, because a
+    // `.claimed` file belongs to a live window. The user's tokens sat there
+    // uncounted until this window exited - and a window open for a week hides
+    // them for a week, with nothing in the log left to find.
+    const p = paths()
+    rmSync(p.quarantine, { recursive: true, force: true })
+    writeFileSync(p.quarantine, 'not a directory')
+    writeFileSync(join(p.outbox, 'broken.json'), '{not json')
+    const warnings = []
+    const outcome = await ingestOutbox({
+      outboxDir: p.outbox,
+      quarantineDir: p.quarantine,
+      record: ledger(),
+      log: { info() {}, warn: (message) => warnings.push(message) },
+    })
+    expect(outcome.malformed).toBe(1)
+    // Back in the pool, under the name the harness wrote, so the next pass of
+    // any window may quarantine it for real.
+    expect(readdirSync(p.outbox)).toEqual(['broken.json'])
+    expect(readFileSync(join(p.outbox, 'broken.json'), 'utf8')).toBe('{not json')
+    expect(warnings.join(' ')).toMatch(/could not quarantine broken\.json/)
+  })
+
+  it('dates a record with no recordedAt by its own request, not by this pass clock', async () => {
+    const p = paths()
+    const payload = record('no-stamp')
+    delete payload.recordedAt
+    drop(p.outbox, 'no-stamp', payload)
+    const mailed = []
+    const outcome = await ingestOutbox({
+      outboxDir: p.outbox,
+      quarantineDir: p.quarantine,
+      record: async (records) => {
+        mailed.push(...records)
+        return { accepted: records.map((r) => r.recordId), duplicate: [], preReset: [], rejected: [] }
+      },
+    })
+    expect(outcome).toMatchObject({ accepted: 1, malformed: 0 })
+    expect(mailed).toHaveLength(1)
+    // The ledger's reset barrier compares the NEWER of `recordedAt` and the
+    // request timestamp. Filling a missing `recordedAt` with `now` therefore
+    // outranks every barrier: the user clears the dashboard, and every
+    // stamp-less record still sitting in the outbox folds back into totals they
+    // just cleared. Derived from the request itself, it lands when the harness
+    // says the request finished and the barrier keeps its teeth.
+    expect(mailed[0].recordedAt).toBe(new Date(payload.lastRequest.timestamp).toISOString())
+  })
 })
 
 describe('drain: a restart never truncates a live turn in silence', () => {
@@ -916,6 +1002,12 @@ describe('editor control channel (MCP)', () => {
     expect(hello.protocolVersion).toBe('2025-11-25')
     expect(hello.capabilities.tools).toBeDefined()
     expect(hello.serverInfo.name).toBe('test-editor')
+    // Instructions are injected verbatim into every agent's system prompt; bare
+    // tool names cause subagents to call unknown tool "run_terminal".
+    expect(hello.instructions).toContain('mcp__vllmc_editor__run_terminal')
+    expect(hello.instructions).toContain('mcp__vllmc_editor__editor_ask')
+    expect(hello.instructions).not.toMatch(/(?<!mcp__vllmc_editor__)\brun_terminal\b/)
+    expect(hello.instructions).not.toMatch(/(?<!mcp__vllmc_editor__)\beditor_ask\b/)
 
     const listed = await mcpFetch(url, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
     expect((await listed.json()).result.tools[0].name).toBe('slow_tool')
@@ -1201,6 +1293,58 @@ describe('supervisor lifecycle around window close', () => {
     expect(swept.length).toBe(2)
   })
 
+  it('a harness that never announces its URL dies with its pid record instead of holding the home', async () => {
+    // The silent boot: `dsh.pid` said "live pid, no URL", so no window could
+    // adopt the harness, none could show it, and the next window refused to
+    // spawn onto a home it believed was busy - forever, with a healthy process
+    // holding the port. The timeout now ends the child and erases its record.
+    writeFileSync(
+      join(dir, 'silent-launcher.js'),
+      "require('node:fs').writeFileSync(process.env.DSH_CHILD_PID_OUT, String(process.pid))\nsetInterval(() => {}, 60000)\n",
+    )
+    const pidFile = join(dir, 'silent.pid')
+    const childPidFile = join(dir, 'silent-child.txt')
+    const debugs = []
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'silent-launcher.js'),
+      pidFile,
+      sweep: () => {},
+      urlTimeoutMs: 400,
+      env: { DSH_CHILD_PID_OUT: childPidFile },
+      log: { info() {}, warn() {}, debug: (message) => debugs.push(message) },
+    })
+    await expect(supervisor.start()).rejects.toThrow(/did not report a URL within 400 ms/)
+    const childPid = Number(readFileSync(childPidFile, 'utf8'))
+    expect(childPid).toBeGreaterThan(0)
+    // Both halves of the cleanup, and the exit event lands a turn after the kill.
+    const deadline = Date.now() + 15_000
+    while ((isProcessAlive(childPid) || supervisor.running) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
+    expect(isProcessAlive(childPid)).toBe(false)
+    expect(supervisor.running).toBe(false)
+    expect(readPidRecord(pidFile)).toBeUndefined()
+  })
+
+  it('mirrors every harness line at debug, with the announced URL already redacted', async () => {
+    // The URL line is the harness UI's bearer token in plain text, and the
+    // boot mirror runs at Debug - the level users are asked to turn on for
+    // support, then paste into an issue.
+    writeFileSync(
+      join(dir, 'loud-launcher.js'),
+      "console.log('boot: composing profile')\nconsole.log('dsh web: http://127.0.0.1:59988/?token=supersecretvalue')\nsetInterval(() => {}, 1000)\n",
+    )
+    const debugs = []
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'loud-launcher.js'),
+      sweep: () => {},
+      log: { info() {}, warn() {}, debug: (message) => debugs.push(message) },
+    })
+    await supervisor.start()
+    await supervisor.stop()
+    expect(debugs.some((m) => m.includes('composing profile'))).toBe(true)
+    expect(debugs.some((m) => m.includes('dsh web:') && m.includes('<redacted query>'))).toBe(true)
+    expect(debugs.join('\n')).not.toContain('supersecretvalue')
+  })
+
   it('boots without --patch: the patched root include would poison every plugin toggle', async () => {
     // Upstream dsh-app-boot: an include created with a patches config is
     // never recorded as the root Include entry, so every live profile reload
@@ -1292,6 +1436,104 @@ describe('supervisor lifecycle around window close', () => {
     expect(readPidRecord(pidFile)?.pid).toBe(holder.pid)
     expect(isProcessAlive(holder.pid)).toBe(true)
     holder.kill()
+  })
+
+  it('cries when the harness dies on its own after announcing its URL, and keeps its silence on a deliberate stop', async () => {
+    // The bug: the crash witness re-read the pid file AFTER the exit handler
+    // had already unlinked it, so the record always looked "gone", every
+    // crash was explained away as another window's stop, and a harness that
+    // died with a URL kept wearing a healthy status bar forever. The witness
+    // must judge ownership at unlink time, inside the handler.
+    writeFileSync(join(dir, 'crash-launcher.js'), "console.log('dsh web: http://127.0.0.1:59993/?token=fake')\nsetTimeout(() => process.exit(7), 100)\n")
+    const exits = []
+    const crasher = fakeSupervisor({
+      binPath: join(dir, 'crash-launcher.js'),
+      sweep: () => {},
+      onUnexpectedExit: (info) => exits.push(info),
+    })
+    await crasher.start()
+    const deadline = Date.now() + 10_000
+    while (exits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+    expect(exits).toEqual([{ code: 7, signal: null }])
+
+    // The same witness stays silent for a stop the user asked for: that
+    // exit is deliberate, and screaming "exited on its own" is a false alarm.
+    writeFileSync(join(dir, 'stay-launcher.js'), "console.log('dsh web: http://127.0.0.1:59992/?token=fake')\nsetInterval(() => {}, 1000)\n")
+    const owner = fakeSupervisor({
+      binPath: join(dir, 'stay-launcher.js'),
+      sweep: () => {},
+      onUnexpectedExit: (info) => exits.push(info),
+    })
+    await owner.start()
+    await owner.stop()
+    await new Promise((r) => setTimeout(r, 400))
+    expect(exits).toEqual([{ code: 7, signal: null }])
+  })
+
+  it('a window that neither started nor adopted anything leaves the other window harness running', async () => {
+    // The second-window shutdown bug: `dispose()` asked EVERY window to stop,
+    // so a window that had only ever shown the sidebar cleared the owner's pid
+    // record and swept this DSH_HOME down - closing window B ended the session
+    // window A was still serving, and took its detached servers with it.
+    writeFileSync(join(dir, 'long-launcher.js'), "console.log('dsh web: http://127.0.0.1:59991/?token=fake')\nsetInterval(() => {}, 1000)\n")
+    const pidFile = join(dir, 'dsh.pid')
+    const owner = fakeSupervisor({ binPath: join(dir, 'long-launcher.js'), pidFile, sweep: () => {} })
+    await owner.start()
+    const ownerPid = readPidRecord(pidFile)?.pid
+    expect(ownerPid).toBeGreaterThan(0)
+
+    // Window B: same home, same pid file, never spawned, never adopted.
+    const sweeps = vi.fn()
+    const stranger = fakeSupervisor({ binPath: join(dir, 'long-launcher.js'), pidFile, sweep: sweeps })
+    expect(await stranger.stop({ drainMs: 0 })).toEqual({ drained: true, remaining: 0 })
+    expect(readPidRecord(pidFile)?.pid).toBe(ownerPid)
+    expect(isProcessAlive(ownerPid)).toBe(true)
+    expect(sweeps).not.toHaveBeenCalled()
+
+    // The law guards a LIVE record; it does not disarm the reap. Once the owner
+    // is gone there is nothing running under this home, and the sweep of
+    // detached survivors the editor killed the launcher of still has to run.
+    await owner.stop()
+    const successor = fakeSupervisor({ binPath: join(dir, 'long-launcher.js'), pidFile, sweep: sweeps })
+    await successor.stop({ drainMs: 0 })
+    expect(sweeps).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not cry crash when our harness dies after another window took the pid record', async () => {
+    // `!info.owned` in supervisor.ts: a window that replaced ours in the record
+    // has, by that act, decided this child's fate. Its non-zero exit is that
+    // window's deliberate stop, and a "the harness exited on its own" card at
+    // the owner - with its Restart button - is a false alarm that kills the
+    // replacement. The ownership verdict must therefore be taken inside the
+    // exit handler, where only the unlinker still knows whose child it was.
+    writeFileSync(join(dir, 'replaced-launcher.js'), "console.log('dsh web: http://127.0.0.1:59990/?token=fake')\nsetTimeout(() => process.exit(3), 400)\n")
+    const pidFile = join(dir, 'dsh.pid')
+    const exits = []
+    const logs = []
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'replaced-launcher.js'),
+      pidFile,
+      sweep: () => {},
+      log: { info: (message) => logs.push(message), warn: (message) => logs.push(message) },
+      onUnexpectedExit: (info) => exits.push(info),
+    })
+    await supervisor.start()
+    // A replacement harness records itself HERE while our child is still
+    // running - the start lock allows exactly this interleaving.
+    writePidRecord(pidFile, {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      profile: 'vllmc',
+      dshVersion: 'other-window',
+      url: 'http://127.0.0.1:59989/',
+    })
+    const spared = () => logs.some((line) => line.includes('deliberate stop from another window'))
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline && exits.length === 0 && !spared()) await new Promise((r) => setTimeout(r, 50))
+    expect(exits).toEqual([])
+    expect(spared()).toBe(true)
+    // The replacement's record survives our child's death untouched.
+    expect(readPidRecord(pidFile)?.dshVersion).toBe('other-window')
   })
 })
 

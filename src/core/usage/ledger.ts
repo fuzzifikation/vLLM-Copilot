@@ -379,7 +379,8 @@ export class UsageLedger {
    * probe, no cache-details capability from our own capability check), and
    * letting it overwrite a richer capture would blank panels the user reads.
    * The counters are what the dashboard's totals and cost rows need, so that
-   * is exactly what this folds in.
+   * is exactly what this folds in — into the day bucket of the request's own
+   * `timestamp`, since external traffic is replayed after the fact.
    */
   recordExternalRequest(data: LastRequestData): void {
     this.accumulateRequest(data);
@@ -392,10 +393,25 @@ export class UsageLedger {
       cached: data.cachedTokens ?? 0,
       reasoning: data.reasoningTokens ?? 0,
     };
+    // The DAY BUCKET comes from the request's own timestamp, never the clock at
+    // fold time: the external outbox replays older traffic, and yesterday's
+    // requests landing in Today inflated every daily row and cost chart. A missing
+    // stamp degrades to "now"; a FUTURE one clamps to "now" too, because retention
+    // prunes only keys BEFORE the cutoff — a `2027-…` bucket could never go.
+    const now = Date.now();
+    const rawTs = Number.isFinite(data.timestamp) && data.timestamp > 0 ? data.timestamp : now;
+    const ts = Math.min(rawTs, now);
+    const bucketKey = dayKey(ts);
+    // Retention applies on WRITE too: an expired bucket would be written here and
+    // deleted by the next persist. allTime is the canonical total, always kept.
+    const cutoff = dayKey(now - RETENTION_DAYS * 24 * 60 * 60 * 1000);
+    const keepDay = bucketKey >= cutoff;
+
     accumulate(this.allTime, data.serverUrl, data.modelId, counts);
-    const todayKey = dayKey();
-    if (!this.days[todayKey]) this.days[todayKey] = {};
-    accumulate(this.days[todayKey], data.serverUrl, data.modelId, counts);
+    if (keepDay) {
+      if (!this.days[bucketKey]) this.days[bucketKey] = {};
+      accumulate(this.days[bucketKey], data.serverUrl, data.modelId, counts);
+    }
 
     // Actual reported cost (OpenRouter usage.cost) accumulates separately from
     // the derived estimates — never summed together. Absent = nothing to record
@@ -404,15 +420,21 @@ export class UsageLedger {
     // also covers the lastRequest/log paths this accumulation never sees.
     if (data.actualCost !== undefined) {
       accumulateCost(this.allTimeCost, data.serverUrl, data.modelId, data.actualCost);
-      if (!this.daysCost[todayKey]) this.daysCost[todayKey] = {};
-      accumulateCost(this.daysCost[todayKey], data.serverUrl, data.modelId, data.actualCost);
+      if (keepDay) {
+        if (!this.daysCost[bucketKey]) this.daysCost[bucketKey] = {};
+        accumulateCost(this.daysCost[bucketKey], data.serverUrl, data.modelId, data.actualCost);
+      }
     }
 
     // Stamp the first-record timestamp for this (server, model) — backs the
     // "started X ago" label on the model's Overall row. Reset clears the entry,
-    // so the next record re-stamps it (recording "restarted").
+    // so the next record re-stamps it (recording "restarted"). Earliest stamp wins,
+    // the min semantics `mergeStartedAt` uses: a replayed older record must not
+    // report a later "started" date.
     const srvStarted = this.startedAt[data.serverUrl] ?? (this.startedAt[data.serverUrl] = {});
-    if (srvStarted[data.modelId] === undefined) srvStarted[data.modelId] = Date.now();
+    if (srvStarted[data.modelId] === undefined || ts < srvStarted[data.modelId]) {
+      srvStarted[data.modelId] = ts;
+    }
 
     this.schedulePersist();
     this.host.onChange();

@@ -46,6 +46,7 @@ const ROW_ORDER = [
   'vllm-copilot.harness.toggleRecording',
   'vllm-copilot.harness.openRecording',
   'vllm-copilot.harness.installOrUpdate',
+  'vllm-copilot.harness.addCopilotModels',
   'vllm-copilot.harness.showLogs',
   'vllm-copilot.harness.report',
   FEEDBACK_COMMAND,
@@ -57,6 +58,7 @@ const ROW_ORDER = [
 /** Tree decoration per command; the manifest's icons are tuned for menus, not rows. */
 const HARNESS_ICONS: Record<string, string> = {
   'vllm-copilot.harness.installOrUpdate': 'cloud-download',
+  'vllm-copilot.harness.addCopilotModels': 'github',
   'vllm-copilot.harness.uninstall': 'trash',
   'vllm-copilot.harness.start': 'play',
   'vllm-copilot.harness.stop': 'debug-stop',

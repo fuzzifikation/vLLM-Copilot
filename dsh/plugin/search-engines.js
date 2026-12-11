@@ -41,7 +41,9 @@ const BROWSER_USER_AGENT =
 const TITLE_MAX_CHARS = 300
 const SNIPPET_MAX_CHARS = 400
 
-/** Every engine, in the order a search tries them: self-hosted, then keyed, then keyless. */
+/** Every engine, in the order a search tries them when `VLLMC_SEARCH_ENGINE`
+ *  names none: self-hosted, then keyed, then keyless. A named list replaces
+ *  this order entirely - see `readSettings`. */
 const ENGINE_ORDER = ['searxng', 'brave', 'tavily', 'duckduckgo', 'bing']
 
 /**
@@ -86,12 +88,17 @@ function pick(env, names) {
  */
 export function readSettings(env = {}) {
   const rejected = []
-  // One knob, list semantics: name the engines to allow, in the order you want
-  // them considered. Empty means "everything configured, in ENGINE_ORDER".
-  const named = (pick(env, ['VLLMC_SEARCH_ENGINE']) ?? '')
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry !== '')
+  // One knob, list semantics: name the engines to allow, IN THE ORDER you want
+  // them considered (repeats ignored). Empty means "everything configured, in
+  // ENGINE_ORDER".
+  const named = [
+    ...new Set(
+      (pick(env, ['VLLMC_SEARCH_ENGINE']) ?? '')
+        .split(',')
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => entry !== ''),
+    ),
+  ]
   const searxngUrl = pick(env, ['VLLMC_SEARCH_SEARXNG_URL'])
   const braveKey = pick(env, ['VLLMC_SEARCH_BRAVE_API_KEY', 'BRAVE_API_KEY'])
   const tavilyKey = pick(env, ['VLLMC_SEARCH_TAVILY_API_KEY', 'TAVILY_API_KEY'])
@@ -114,7 +121,8 @@ export function readSettings(env = {}) {
   if (braveKey !== undefined) configured.push({ engine: 'brave', apiKey: braveKey })
   if (tavilyKey !== undefined) configured.push({ engine: 'tavily', apiKey: tavilyKey })
   // The keyless floor: DuckDuckGo, with Bing behind it for the days DDG decides
-  // we are a bot. Naming engines in VLLMC_SEARCH_ENGINE narrows this down.
+  // we are a bot. Naming engines in VLLMC_SEARCH_ENGINE narrows this down and
+  // puts them in the order the user wrote.
   configured.push({ engine: 'duckduckgo' }, { engine: 'bing' })
 
   let engines = configured
@@ -122,7 +130,11 @@ export function readSettings(env = {}) {
     for (const name of named.filter((entry) => !ENGINE_ORDER.includes(entry))) {
       rejected.push({ engine: name, reason: 'VLLMC_SEARCH_ENGINE names an engine that does not exist' })
     }
-    engines = configured.filter((entry) => named.includes(entry.engine))
+    // The user's order, not ENGINE_ORDER's: walking `named` is what makes
+    // `bing,duckduckgo` mean Bing first. Filtering `configured` would keep the
+    // built-in precedence and quietly ignore the half of the setting that says
+    // in what order.
+    engines = named.flatMap((name) => configured.filter((entry) => entry.engine === name))
     if (engines.length === 0) {
       rejected.push({ engine: named.join(','), reason: 'VLLMC_SEARCH_ENGINE names no engine that is configured' })
       engines = configured // the keyless floor beats a tool that can never answer
@@ -319,7 +331,9 @@ export function parseJsonSources(engine, payload) {
     // whichever one carries text wins, so an empty-string field never hides the other.
     const excerptSource = [item?.description, item?.content].find((value) => typeof value === 'string' && value.trim() !== '')
     const body = textOf(excerptSource ?? '', SNIPPET_MAX_CHARS)
-    const publishedAt = typeof item?.published_date === 'string' && item.published_at !== '' ? item.published_date : undefined
+    // `published_date` on both sides: reading `published_at` here let an empty
+    // string through as `publishedAt: ""`, which the seam renders as a date.
+    const publishedAt = typeof item?.published_date === 'string' && item.published_date !== '' ? item.published_date : undefined
     seen.add(url)
     sources.push({
       url,
@@ -348,7 +362,12 @@ export function parseBingRss(body) {
       const match = item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, 'i'))
       if (match === null) return ''
       const cdata = /^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/.exec(match[1])
-      return decodeEntities(cdata === null ? match[1] : cdata[1]).trim()
+      // RAW, and decoded exactly once downstream: `textOf` strips the HTML tags
+      // Bing wraps a snippet in and decodes only then, `normalizeResultUrl`
+      // decodes the href once. Decoding here first turned an escaped
+      // `&lt;div&gt;` into what looked like a tag, which `textOf` then deleted -
+      // so angle-bracketed text vanished from titles and excerpts.
+      return (cdata === null ? match[1] : cdata[1]).trim()
     }
     const url = normalizeResultUrl(rawField('link'))
     if (url === undefined || seen.has(url)) continue
@@ -455,15 +474,24 @@ export async function runSearch({ query, maxResults, signal, env = {}, fetchImpl
         continue
       }
       const parsed = parseResponse(target, body)
+      // A 200 whose body is the captcha page is the SAME refusal as the 202 one
+      // above, so it counts as a failure and not as an answer: an all-200
+      // challenge cascade must reach the honest failure below (with the page to
+      // open by hand) instead of reporting an empty web.
+      if (parsed.sources.length === 0 && looksLikeChallenge(body)) {
+        sawChallenge = true
+        failures.push(`${target.engine}(bot challenge)`)
+        onSkip?.(target.engine, 'bot challenge')
+        continue
+      }
       // An engine that answers with nothing has ANSWERED: only a transport error,
-      // a refused status or an unparseable body counts as a failure. A day with no
-      // results is reported as an empty result, never as a broken tool.
+      // a refused status, a bot challenge or an unparseable body counts as a
+      // failure. A day with no results is reported as an empty result, never as
+      // a broken tool.
       answered += 1
       if (parsed.sources.length === 0) {
-        const reason = looksLikeChallenge(body) ? 'bot challenge' : 'no results'
-        if (reason === 'bot challenge') sawChallenge = true
-        failures.push(`${target.engine}(${reason})`)
-        onSkip?.(target.engine, reason)
+        failures.push(`${target.engine}(no results)`)
+        onSkip?.(target.engine, 'no results')
         continue
       }
       const capped = Number.isFinite(maxResults) && maxResults > 0 ? parsed.sources.slice(0, Math.floor(maxResults)) : parsed.sources

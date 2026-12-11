@@ -45,6 +45,59 @@ describe('discoverModels', () => {
     expect(models).toHaveLength(0);
   });
 
+  it('names the unusable serverUrl instead of claiming an unknown server', async () => {
+    const output = makeOutput();
+    const models = await discoverModels(
+      [{ id: 'm1', server: 'broken' }],
+      [{ id: 'broken', serverUrl: 'http://' }],
+      makeClient(),
+      output,
+    );
+    // The ref resolves to a registered entry whose URL is host-less, so the
+    // message must point at that URL, not at a reference to fix.
+    expect(models).toHaveLength(0);
+    const all = lines(output);
+    expect(all).toContain('"serverUrl" is invalid or missing');
+    expect(all).not.toContain('unknown server');
+  });
+
+  it('skips an entry with neither id nor vllmModelId instead of probing an empty model', async () => {
+    const output = makeOutput();
+    const probe = vi.fn(async () => ({ contextWindow: 4096 }));
+    const models = await discoverModels(
+      [{ server: 'srv' } as any],
+      servers,
+      { getModelContextWindow: probe },
+      output,
+    );
+    expect(models).toHaveLength(0);
+    expect(probe).not.toHaveBeenCalled();
+    expect(lines(output)).toContain('neither an id nor a vllmModelId');
+  });
+
+  it('keys tracked mode/length picks by the config id, not by `id` alone', async () => {
+    const output = makeOutput();
+    // Legacy entries carry no `id`: their picker id IS the wire id, so the
+    // provider tracks their picks under `vllmModelId`. Keying the lookups on
+    // `override.id` would silently drop both picks (default budget instead).
+    const models = await discoverModels(
+      [
+        { vllmModelId: 'org/mode', server: 'srv', family: 'test-family', modelModes: { 'Think Max': { max_tokens: 2000 } } },
+        { vllmModelId: 'org/len', server: 'srv', family: 'test-family', maxOutputTokens: [1024, 2048] },
+      ] as any,
+      servers,
+      makeClient({ getModelContextWindow: async () => ({ contextWindow: 8192 }) }),
+      output,
+      undefined,
+      new Map([['org/mode', 'Think Max']]),
+      new Map([['org/len', 2048]]),
+    );
+    expect(models.map(m => m.id)).toEqual(['org/mode', 'org/len']);
+    // Mode pick → 2000 (else the 4096 default); length pick → 2048 (else the 1024 head).
+    expect(models[0].maxOutputTokens).toBe(2000);
+    expect(models[1].maxOutputTokens).toBe(2048);
+  });
+
 
 
   it('a model whose server does not answer is dropped from the picker (no fabrication)', async () => {

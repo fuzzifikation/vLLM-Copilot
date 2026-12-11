@@ -165,10 +165,11 @@ export function rowIds(dumpText) {
 }
 
 /**
- * The literal `config:` block lines belonging to a top-level `- id:` row,
- * returned without the leading `config:` line and de-indented by two. Empty
- * when the row has no config or is absent. Text is copied verbatim so scalars,
- * nested maps, and `!!js` tags survive a regenerate unchanged.
+ * The literal `config:` block lines belonging to a top-level `- id:` row, minus
+ * the leading `config:` line. Indentation travels verbatim - children are
+ * recognised at four spaces and re-emitted exactly as they came - so scalars,
+ * nested maps, and `!!js` tags survive a regenerate unchanged. Empty when the
+ * row has no config or is absent.
  */
 export function rowConfigLines(dumpText, rowId) {
   const lines = dumpText.split(/\r?\n/)

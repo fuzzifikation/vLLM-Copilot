@@ -8,6 +8,7 @@
   "exports": {
     ".": "./index.js",
     "./search": "./search.js",
+    "./subagent-models": "./subagent-models.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },

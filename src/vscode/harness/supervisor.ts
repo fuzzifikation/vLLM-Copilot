@@ -14,7 +14,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import path from 'node:path'
-import { drainActiveRequests } from './ingest.js'
+import { drainActiveRequests, isProcessAlive } from './ingest.js'
 
 export interface SupervisorLog {
   info(message: string): void
@@ -101,17 +101,6 @@ export function clearPidRecord(pidFile: string): void {
     unlinkSync(pidFile)
   } catch {
     /* already gone */
-  }
-}
-
-/** Signal 0 probes existence without touching the process. */
-export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    // EPERM means the pid exists but belongs to someone else: still alive.
-    return (err as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
@@ -252,9 +241,10 @@ export async function probeHarness(url: string, timeoutMs = 1500): Promise<boole
   try {
     await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' })
     return true
-  } catch (err) {
-    // A non-2xx arrives as a response, so anything thrown here is transport level.
-    return (err as { name?: string }).name === 'Response'
+  } catch {
+    // A non-2xx answer arrives as a response, so anything thrown here is a
+    // transport failure: nothing is listening there.
+    return false
   }
 }
 
@@ -308,7 +298,13 @@ export interface SupervisorOptions {
 
 export class Supervisor {
   private child: ChildProcess | undefined
-  private exitPromise: Promise<{ code: number | null; signal: string | null }> | undefined
+  /**
+   * `{ code, signal, owned }`: `owned` is whether the pid record still named
+   * this child at the moment the exit handler unlinked it. The crash witness
+   * below needs that fact, and only the unlinker can know it: anyone reading
+   * the file afterwards sees only the hole the handler left.
+   */
+  private exitPromise: Promise<{ code: number | null; signal: string | null; owned: boolean }> | undefined
   private stopping = false
   private adoptedPid: number | undefined
   private tail = ''
@@ -493,27 +489,32 @@ export class Supervisor {
     this.url = undefined
     this.tail = ''
 
-    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
-      // Only clear the pid record while it still names THIS child. After a
-      // forced stop the exit event can land after a replacement harness has
-      // written a fresh record, and erasing that would blind the next window
-      // to a live harness (and a spawn that never got a pid must not clear
-      // whatever record another window legitimately owns).
-      const clearOwnPidRecord = (): void => {
-        const record = readPidRecord(o.pidFile)
-        if (record !== undefined && child.pid !== undefined && record.pid === child.pid) clearPidRecord(o.pidFile)
-      }
+    // Only clear the pid record while it still names THIS child. After a
+    // forced stop the exit event can land after a replacement harness has
+    // written a fresh record, and erasing that would blind the next window
+    // to a live harness (and a spawn that never got a pid must not clear
+    // whatever record another window legitimately owns). The answer doubles
+    // as the crash witness below: once this unlink runs, the record can
+    // never again tell anyone whose child it was.
+    const clearOwnPidRecord = (): boolean => {
+      const record = readPidRecord(o.pidFile)
+      const owned = record !== undefined && child.pid !== undefined && record.pid === child.pid
+      if (owned) clearPidRecord(o.pidFile)
+      return owned
+    }
+
+    const exited = new Promise<{ code: number | null; signal: string | null; owned: boolean }>((resolve) => {
       child.on('exit', (code, signal) => {
-        clearOwnPidRecord()
+        const owned = clearOwnPidRecord()
         this.child = undefined
         this.url = undefined
-        resolve({ code, signal })
+        resolve({ code, signal, owned })
       })
       child.on('error', () => {
-        clearOwnPidRecord()
+        const owned = clearOwnPidRecord()
         this.child = undefined
         this.url = undefined
-        resolve({ code: -1, signal: 'spawn-error' })
+        resolve({ code: -1, signal: 'spawn-error', owned })
       })
     })
     this.exitPromise = exited
@@ -523,19 +524,31 @@ export class Supervisor {
     writePidRecord(o.pidFile, { pid: child.pid, startedAt: new Date().toISOString(), profile: o.profile, dshVersion, url: '' })
 
     const urlFound = new Promise<string>((resolve, reject) => {
+      // The timeout handle lives here so the URL that does arrive cancels it.
+      let timer: NodeJS.Timeout | undefined
+      const win = (url: string): void => {
+        clearTimeout(timer)
+        resolve(url)
+      }
+      const fail = (err: Error): void => {
+        clearTimeout(timer)
+        reject(err)
+      }
       const settle = (line: string, source: 'stdout' | 'stderr'): void => {
         this.tail = `${this.tail}${line}\n`.slice(-8000)
         // Mirror EVERY line at debug: launcher boot chatter, plugin activation
         // notes, and HMR events are the only window into a harness that is
         // alive but misbehaving, and they used to vanish unless the line
-        // literally said "error". Gating is the channel level's job, not ours.
-        const mirror = line.trim()
+        // literally said "error". Gating is the channel level's job, not ours -
+        // except on the URL line, whose query is the harness UI's bearer token.
+        const mirrored = line.replace(URL_LINE, (_match, announced: string) => `dsh web: ${redactUrl(announced)}`)
+        const mirror = mirrored.trim()
         if (mirror) o.log.debug?.(`[harness ${source}] ${mirror}`)
         const match = URL_LINE.exec(line)
         if (match?.[1]) {
           this.url = match[1]
           o.log.info(`harness listening at ${redactUrl(match[1])}`)
-          resolve(match[1])
+          win(match[1])
           return
         }
         if (source === 'stderr' && /\b(error|Error:)\b/.test(line)) o.log.warn(line.trim())
@@ -563,13 +576,21 @@ export class Supervisor {
           settle(rest, 'stdout')
         }
         if (!this.url) {
-          reject(new Error(`harness exited before reporting a URL (code ${info.code}, signal ${info.signal})\n${this.tail.slice(-1500)}`))
+          fail(new Error(`harness exited before reporting a URL (code ${info.code}, signal ${info.signal})\n${this.tail.slice(-1500)}`))
         }
       })
-      setTimeout(
-        () => reject(new Error(`harness did not report a URL within ${o.urlTimeoutMs ?? 120_000} ms\n${this.tail.slice(-1500)}`)),
+      timer = setTimeout(
+        () => {
+          fail(new Error(`harness did not report a URL within ${o.urlTimeoutMs ?? 120_000} ms\n${this.tail.slice(-1500)}`))
+          // Silent and alive is the worst ending: this window has nothing to
+          // show, and the next one refuses to spawn because the record names a
+          // live pid whose `url` is empty. End it and drop the record.
+          if (child.pid !== undefined) terminateOnce(child.pid, true)
+          clearOwnPidRecord()
+        },
         o.urlTimeoutMs ?? 120_000,
-      ).unref?.()
+      )
+      timer.unref?.()
     })
 
     const url = await urlFound
@@ -587,13 +608,14 @@ export class Supervisor {
       // Another window's Stop clears (or replaces) the pid record while our
       // child dies: that exit is deliberate, and screaming "exited on its
       // own" at the owning window is a lie. A real crash leaves the record
-      // naming our pid, so the warning keeps its teeth.
-      const record = readPidRecord(o.pidFile)
-      if (child.pid !== undefined && record?.pid !== child.pid) {
+      // naming our pid, so the warning keeps its teeth. The verdict was taken
+      // inside the exit handler, before its own unlink: re-reading the file
+      // here would find the hole we just dug and mute every genuine crash.
+      if (!info.owned) {
         o.log.info('harness exited after the pid record moved on; treating it as a deliberate stop from another window')
         return
       }
-      o.onUnexpectedExit?.(info)
+      o.onUnexpectedExit?.({ code: info.code, signal: info.signal })
     })
     return url
   }
@@ -602,6 +624,12 @@ export class Supervisor {
    * Stop the harness, optionally waiting for in-flight requests first. The
    * caller must surface an undrained stop: silently truncating a user's turn is
    * the failure mode this whole path exists to avoid.
+   *
+   * Ownership law: this stops the harness this window SPAWNED or the one it
+   * ADOPTED on the user's explicit request. A window that did neither stops
+   * nothing it did not make — a live pid record names another window's harness,
+   * and this call leaves the process, the record, and the detached servers
+   * under this home running. Only `release()` belongs to a borrowing window.
    */
   async stop(opts: { drainMs?: number } = {}): Promise<{ drained: boolean; remaining: number }> {
     const o = this.opts
@@ -611,13 +639,27 @@ export class Supervisor {
     this.adoptedPid = undefined
     const child = this.child
     if (!child || child.exitCode !== null) {
-      // An adopted harness belongs to another window. Stopping it here is the
-      // user's explicit request, and a tree kill is honest ONLY while the pid
-      // record still names the very pid we adopted: minutes can pass between
-      // adopt and Stop, the owner may have replaced the harness in that time,
-      // and /F /T on a recycled pid is how unrelated processes die.
       const fresh = readPidRecord(o.pidFile)
-      if (adopted !== undefined && fresh !== undefined && fresh.pid !== adopted) {
+      if (adopted === undefined) {
+        // Nothing was ever ours to stop: this window neither spawned a child nor
+        // adopted a record. A LIVE record then belongs to another window, and
+        // this call is a teardown, not an order — clearing the record or
+        // sweeping this home would end a running agent and its detached servers
+        // because a second window closed or reloaded (the second-window
+        // shutdown bug: deactivate ran `stop()` unconditionally, and every
+        // borrowing window killed the owner's harness on its way out).
+        if (fresh !== undefined && isProcessAlive(fresh.pid)) {
+          o.log.info(`another window owns the running harness (pid ${fresh.pid}); this window leaves it, its record, and its servers alone`)
+          return drain
+        }
+        // No record, or its pid is dead: nothing lives under this home, and the
+        // sweep below is the honest reap of detached survivors.
+      } else if (fresh !== undefined && fresh.pid !== adopted) {
+        // An adopted harness belongs to another window. Stopping it here is the
+        // user's explicit request, and a tree kill is honest ONLY while the pid
+        // record still names the very pid we adopted: minutes can pass between
+        // adopt and Stop, the owner may have replaced the harness in that time,
+        // and /F /T on a recycled pid is how unrelated processes die.
         o.log.info('the borrowed harness was already replaced by its owning window; leaving the replacement running')
         return drain
       }
@@ -643,7 +685,7 @@ export class Supervisor {
     }
     const pid = child.pid
     if (pid !== undefined) terminateOnce(pid, false)
-    const exited = this.exitPromise ?? Promise.resolve({ code: 0, signal: null })
+    const exited = this.exitPromise ?? Promise.resolve({ code: 0, signal: null, owned: false })
     const timer = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 10_000).unref?.())
     const result = await Promise.race([exited, timer])
     if (result === 'timeout') {

@@ -32,12 +32,10 @@
         document.getElementById('content').innerHTML =
           '<div class="error-msg">Render error: ' + E(String(err && err.message ? err.message : err)) + '</div>';
       }
-      // Reset find overlay state — innerHTML replaced all DOM nodes
-      if (window._findMatches) {
-        window._findMatches = [];
-        var fc = document.querySelector('.find-count');
-        if (fc) fc.textContent = '';
-      }
+      // render() replaced every DOM node, so the highlights are gone: let the
+      // Find overlay re-mark its still-open query against the fresh content
+      // instead of silently dropping the matches mid-search.
+      if (window._findRefresh) window._findRefresh();
     }
   });
 
@@ -190,6 +188,17 @@
       }
       if (e.key === 'Escape' && overlay.style.display === 'block') hideFind();
     });
+
+    // Called by the data handler after a re-render: every highlight node went
+    // away with the old DOM. Re-mark the still-open query so the overlay keeps
+    // working across a refresh (highlightAll resets currentMatch and the count);
+    // a closed overlay just drops the stale count.
+    window._findRefresh = function () {
+      window._findMatches = [];
+      currentMatch = -1;
+      if (overlay.style.display === 'block') highlightAll(input.value);
+      else countEl.textContent = '';
+    };
   })();
 
   document.addEventListener('pointermove', function (event) {

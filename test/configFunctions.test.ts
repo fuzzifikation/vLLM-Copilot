@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import * as vscode from 'vscode';
-import { resolveServerType, resolveModelSettings, resolveMaxTokensForRequest, buildModelId, toPublicModelConfig, type ModelConfig } from '../src/core/config/config.js';
+import { resolveServerType, resolveModelSettings, resolveMaxTokensForRequest, buildModelId, toPublicModelConfig, normalizeModelEntry, type ModelConfig } from '../src/core/config/config.js';
 import { validateConfig } from '../src/vscode/state/config.js';
 import { buildAuthHeaders } from '../src/vscode/commands/serverAuth.js';
 import type { ServerEntry } from '../src/core/config/serverRegistry.js';
@@ -212,6 +212,84 @@ describe('validateConfig contextWindow validation', () => {
     expect(ctxWarnings(configWith(262144))).toEqual([]);
     expect(ctxWarnings(configWith(1e30))).toEqual([]);
     expect(ctxWarnings(configWith())).toEqual([]);
+  });
+});
+
+// ── validateConfig: maxOutputTokens vector (the Output length ladder) ─────────
+// The real contract is the one `buildOutputLengthLadder` emits and the picker
+// renders: head = the DEFAULT rung (the rung closest to 10% of the window, so
+// often NOT the largest), the tail strictly descending, no duplicates. A
+// validator that demanded a globally descending array flagged the ladder the
+// product itself writes into settings.json.
+
+describe('validateConfig maxOutputTokens vector validation', () => {
+  const configWith = (maxOutputTokens: unknown) => ({
+    models: [{ id: 'm', server: 's', maxOutputTokens }],
+    servers: [{ id: 's', serverUrl: 'http://h:1' }],
+  });
+  const budgetWarnings = (maxOutputTokens: unknown) =>
+    validateConfig(configWith(maxOutputTokens) as never).filter(w => w.includes('maxOutputTokens'));
+
+  it('accepts a generated ladder whose default rung is smaller than the rungs above it', () => {
+    // buildOutputLengthLadder(131072, 262144) — head 32768, tail descending.
+    expect(budgetWarnings([32768, 131072, 65536, 16384])).toEqual([]);
+    expect(budgetWarnings([50000, 25000, 16384])).toEqual([]);
+    expect(budgetWarnings([4096])).toEqual([]);
+    expect(budgetWarnings(4096)).toEqual([]);
+    expect(budgetWarnings(undefined)).toEqual([]);
+  });
+
+  it('warns when the entries after the default are not strictly descending', () => {
+    const ascending = budgetWarnings([32768, 16384, 65536]);
+    expect(ascending).toHaveLength(1);
+    expect(ascending[0]).toContain('descending');
+    // An equal neighbour in the tail is not a descent either.
+    expect(budgetWarnings([32768, 65536, 65536]).some(w => w.includes('descending'))).toBe(true);
+  });
+
+  it('warns about a duplicate rung anywhere in the vector', () => {
+    for (const dup of [[32768, 32768], [32768, 65536, 32768], [32768, 16384, 16384]]) {
+      const warnings = budgetWarnings(dup);
+      expect(warnings.some(w => w.includes('duplicate')), JSON.stringify(dup)).toBe(true);
+    }
+  });
+
+  it('still reports an empty array, a non-positive entry and a too-long menu', () => {
+    expect(budgetWarnings([])[0]).toContain('empty array');
+    expect(budgetWarnings([32768, 0])[0]).toContain('positive integers');
+    expect(budgetWarnings([9, 8, 7, 6, 5, 4, 3, 2, 1])[0]).toContain('only the first 8');
+  });
+});
+
+// ── normalizeModelEntry: the '' clear signal ─────────────────────────────────
+// Migrations express "remove this key" with `''` (the webview too). The mapping
+// lives BESIDE the modes and is not a `ModelConfig` key, so it needs its own
+// entry in the clearable set — otherwise a migration that prunes every alias
+// persists `"copilotHarnessMapping": ""` where every consumer demands an object
+// or absence.
+
+describe('normalizeModelEntry clears the harness mapping on the empty signal', () => {
+  // The entries below are deliberately smuggled through a cast: the whole point
+  // is a field the `ModelConfig` type does not carry.
+  type Raw = Record<string, unknown>;
+
+  it('deletes copilotHarnessMapping (and modelModes) set to an empty string', () => {
+    const entry = normalizeModelEntry({
+      id: 'm', server: 's',
+      modelModes: '',
+      copilotHarnessMapping: '',
+      defaultMode: 'Fast',
+    } as unknown as ModelConfig);
+    expect('modelModes' in entry).toBe(false);
+    expect('copilotHarnessMapping' in (entry as unknown as Raw)).toBe(false);
+    expect(entry.defaultMode).toBe('Fast'); // untouched fields survive
+  });
+
+  it('keeps a real mapping and leaves an absent one absent', () => {
+    const mapping = { high: 'Deep' };
+    const kept = normalizeModelEntry({ id: 'm', server: 's', copilotHarnessMapping: mapping } as unknown as ModelConfig);
+    expect((kept as unknown as Raw).copilotHarnessMapping).toEqual(mapping);
+    expect('copilotHarnessMapping' in (normalizeModelEntry({ id: 'm', server: 's' }) as unknown as Raw)).toBe(false);
   });
 });
 

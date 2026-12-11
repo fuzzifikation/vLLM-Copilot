@@ -23,6 +23,10 @@ function deepFreeze(value) {
 }
 
 function buildSnapshot(baseUrl) {
+  // `autoContinueRetries: 0` on every entry: these fixtures own their retry
+  // leg explicitly (see `retrySnapshot`), so an accidental core-default retry
+  // can never answer a scripted turn twice. The retry knob lives on the MODEL
+  // entry - a snapshot-wide `maxRetries` was dead config the adapter read.
   return {
     version: 1,
     config: {
@@ -34,14 +38,16 @@ function buildSnapshot(baseUrl) {
           vllmModelId: 'demo-model',
           displayName: 'Demo One',
           maxOutputTokens: 256,
+          autoContinueRetries: 0,
           defaultParams: { temperature: 0.55, top_k: 20, chat_template_kwargs: { thinking: true } },
         },
-        { id: 'cheap', server: 's1', vllmModelId: 'cheap-model', maxOutputTokens: 64 },
+        { id: 'cheap', server: 's1', vllmModelId: 'cheap-model', maxOutputTokens: 64, autoContinueRetries: 0 },
         {
           id: 'modes',
           server: 's1',
           vllmModelId: 'demo-model',
           maxOutputTokens: 128,
+          autoContinueRetries: 0,
           defaultParams: { temperature: 0.55 },
           modelModes: { fast: { temperature: 0.2 }, smart: { temperature: 0.8 } },
           defaultMode: 'smart',
@@ -50,7 +56,6 @@ function buildSnapshot(baseUrl) {
     },
     defaultModelId: 'm1',
     aux: { 'session-title': { modelId: 'cheap', maxTokens: 32 } },
-    maxRetries: 0,
   }
 }
 
@@ -522,10 +527,12 @@ describe('retried turns (core attemptRestart contract)', () => {
   // The core yields a bare { attemptRestart: true } between attempts. The
   // first production adapter walked event.finishedToolCalls on it and died
   // with a TypeError on every retried turn, invisible because every fixture
-  // pinned maxRetries to 0. These fixtures keep the retry leg of the contract
-  // under current: nudge, colon continuation, per-attempt metering.
+  // pinned the retry count to 0. These fixtures keep the retry leg of the
+  // contract under current: nudge, colon continuation, per-attempt metering.
+  // The count is the MODEL ENTRY's `autoContinueRetries` (the snapshot-wide
+  // `maxRetries` the adapter used to read is not a real setting).
   function retrySnapshot(snapshot) {
-    snapshot.maxRetries = 1
+    snapshot.config.models[0].autoContinueRetries = 1
   }
 
   it('catches the retry crash: an empty-reply nudge ends as the retried answer, not a request failure', async () => {
@@ -554,11 +561,77 @@ describe('retried turns (core attemptRestart contract)', () => {
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
   })
 
+  it('catches a snapshot-wide retry knob: the count lives on the model entry (0 never re-asks, 1 re-asks once, omitted is the core default)', async () => {
+    // 0 on the entry: an empty reply IS the answer. No nudge, no second call,
+    // no second metered record - the config said "do not re-ask".
+    await setup()
+    backend.reset()
+    backend.script({ reply: '' }, { reply: 'MUST-NOT-BE-ASKED' })
+    const suppressed = await collect(adapter.stream(options()))
+    expect(backend.requests).toHaveLength(1)
+    expect(suppressed.filter((c) => c.type === 'text-delta')).toEqual([])
+    expect(suppressed.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(readdirSync(outbox)).toHaveLength(1)
+
+    // 1 on the same entry: exactly one retry, and the retry's answer wins.
+    await setup((snapshot) => {
+      snapshot.config.models[0].autoContinueRetries = 1
+    })
+    backend.reset()
+    backend.script({ reply: '' }, { reply: 'ONCE' }, { reply: 'MUST-NOT-BE-ASKED' })
+    const retried = await collect(adapter.stream(options()))
+    expect(backend.requests).toHaveLength(2)
+    expect(retried.filter((c) => c.type === 'text-delta').map((c) => c.text).join('')).toBe('ONCE')
+
+    // Omitted: the core default (1) applies - not 0, and not the snapshot-wide
+    // value the adapter used to read.
+    await setup((snapshot) => {
+      delete snapshot.config.models[0].autoContinueRetries
+    })
+    backend.reset()
+    backend.script({ reply: '' }, { reply: 'FROM DEFAULT' }, { reply: 'MUST-NOT-BE-ASKED' })
+    const byDefault = await collect(adapter.stream(options()))
+    expect(backend.requests).toHaveLength(2)
+    expect(byDefault.filter((c) => c.type === 'text-delta').map((c) => c.text).join('')).toBe('FROM DEFAULT')
+  })
+
   it('catches unclean resolveModel failures: a dead server is a classified LlmError, never a raw core throw', async () => {
     await setup((snapshot) => {
       snapshot.config.servers[0].serverUrl = 'http://127.0.0.1:1'
     })
     await expect(adapter.resolveModel('vllmc', 'm1')).rejects.toBeInstanceOf(LlmError)
+  })
+})
+
+describe('server resolution (one resolver, one effective URL)', () => {
+  it('catches a doubled /v1: a serverUrl copied as the OpenAI base still probes exactly /v1/models', async () => {
+    await setup((snapshot) => {
+      // The shape users paste: the OpenAI base URL, `/v1` included. The raw
+      // entry went straight to the limits probe, which asked `/v1//v1/models`
+      // for a model the server does serve.
+      snapshot.config.servers[0].serverUrl = `${backend.url}/v1/`
+    })
+    const resolved = await adapter.resolveModel('vllmc', 'm1')
+    expect(resolved.context.contextWindow).toBe(200000)
+    expect(backend.modelProbes).toEqual(['/v1/models'])
+
+    // A streamed turn rides the same normalized base: one probe, one request.
+    await collect(adapter.stream(options()))
+    expect(backend.modelProbes).toEqual(['/v1/models'])
+    expect(backend.requests).toHaveLength(1)
+  })
+
+  it('catches the sentinel misroute: an entry with no usable serverUrl is INVALID_ARGS, never a probe of the localhost default', async () => {
+    await setup((snapshot) => {
+      snapshot.config.servers[0].serverUrl = 'http://' // hand-edited garbage
+    })
+    await expect(adapter.resolveModel('vllmc', 'm1')).rejects.toMatchObject({
+      name: 'LlmError',
+      code: 'INVALID_ARGS',
+      message: /has no usable serverUrl/,
+    })
+    await expect(collect(adapter.stream(options()))).rejects.toMatchObject({ name: 'LlmError', code: 'INVALID_ARGS' })
+    expect(backend.modelProbes).toEqual([])
   })
 })
 

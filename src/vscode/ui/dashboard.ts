@@ -154,10 +154,15 @@ class ServerTreeItem extends vscode.TreeItem {
         : new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.red'));
     // Compact one-line summary for the collapsed description (absorbed from
     // the former summaryLine helper — this constructor was its only caller).
+    // Request gauges are a vLLM reading. A backend that reports none shows plain
+    // 'Online' beside its green dot: 'idle' claims "reachable, nothing in
+    // flight", which only a gauge (or a vLLM backend, whose gauges are simply
+    // not in this snapshot) can support.
+    const isVllm = serverType === undefined || serverType === 'vllm';
     const summaryParts: string[] = [];
     if (metrics.runningRequests != null) summaryParts.push(`${metrics.runningRequests} running`);
     if (metrics.waitingRequests != null && metrics.waitingRequests > 0) summaryParts.push(`${metrics.waitingRequests} waiting`);
-    const summary = summaryParts.join('  ·  ') || 'idle';
+    const summary = summaryParts.join('  ·  ') || (isVllm ? 'idle' : 'Online');
 
     super(displayName, vscode.TreeItemCollapsibleState.Collapsed);
     this.iconPath = statusIcon;
@@ -188,7 +193,6 @@ class ServerTreeItem extends vscode.TreeItem {
     );
     // Context value encodes whether deep-dive applies: vLLM-only. Non-vLLM
     // servers expose auth/remove but not the vLLM metrics deep-dive.
-    const isVllm = serverType === undefined || serverType === 'vllm';
     const state = metrics.online ? 'serverOnline' : 'serverOffline';
     // OpenRouter relays get their own context-value pair: Deep-Dive is hidden
     // there (a relay has no vLLM engine metrics to show). Rename is NOT part
@@ -498,22 +502,33 @@ function usageLine(counts: UsageCounts, since?: number): string {
 
 // ─── Tree Data Provider ──────────────────────────────────────────────
 
+/** One live engine subscription. `dispose` is the engine's reference-count
+ *  decrement — the poller stops only when the last one is gone, which is why
+ *  `refreshSubscriptions` subscribes the new set before retiring the old. */
+type ServerSubscription = {
+  /** Registry entry id — node id, engine key, and what Deep-Dive resolves. */
+  serverId: string;
+  /** Normalized URL, for the shared-URL label suffix only. */
+  url: string;
+  serverType?: ServerType;
+  /** User-set server label (first non-empty among the group's models), or undefined. */
+  serverDisplayName?: string;
+  metrics: ServerMetrics;
+  dispose: () => void;
+};
+
+function disposeAll(subs: ServerSubscription[]): void {
+  for (const sub of subs) {
+    try { sub.dispose(); } catch { /* best-effort */ }
+  }
+}
+
 export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
   private _onDidChangeTreeData = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   /** Active engine subscriptions: one per server registry entry. */
-  private subscriptions: Array<{
-    /** Registry entry id — node id, engine key, and what Deep-Dive resolves. */
-    serverId: string;
-    /** Normalized URL, for the shared-URL label suffix only. */
-    url: string;
-    serverType?: ServerType;
-    /** User-set server label (first non-empty among the group's models), or undefined. */
-    serverDisplayName?: string;
-    metrics: ServerMetrics;
-    dispose: () => void;
-  }> = [];
+  private subscriptions: ServerSubscription[] = [];
   private outputChannel: vscode.OutputChannel;
   /** Flag to coalesce multiple per-server updates into one tree re-render. */
   private refreshScheduled = false;
@@ -583,16 +598,26 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
 
   private async refreshSubscriptions(): Promise<void> {
     const epoch = ++this.refreshEpoch;
-    this.disposeSubscriptions();
+    // The replacement set is built out of the tree and installed in one swap
+    // below, so a half-built set is never rendered — and never orphaned either.
+    const next: ServerSubscription[] = [];
+    // Deliberately NOT disposing first: disposing drops every engine's refcount,
+    // so the cached metrics go with it and the whole tree repaints "Loading" on
+    // every settings edit. The previous set stays live across the await and is
+    // retired below, after the new one exists — an unchanged engine then keeps
+    // refcount >= 1 and its cached reading.
     try {
       const config = await getConfig();
       // The await above is a genuine suspension point. Abort the continuation if
       // either condition held while getConfig was resolving:
       //  - the sidebar was hidden or the provider disposed (visible flag);
-      //  - a newer refresh started (epoch mismatch) and will subscribe itself.
-      // In both cases subscribing here would create orphaned or duplicated
-      // engine pollers.
+      //  - a newer refresh started (epoch mismatch) — it owns the live list now
+      //    and retires it after subscribing its own replacement.
+      // Nothing has been subscribed at this point, so the only cleanup left here
+      // is the hidden case: with no refresh following it, nobody else stops
+      // those pollers.
       if (!this.visible || epoch !== this.refreshEpoch) {
+        if (!this.visible) this.disposeSubscriptions();
         return;
       }
       // The dashboard is a projection of the server REGISTRY: every entry is a
@@ -658,21 +683,31 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
           // engine's stale fallback on the next refresh, not linger.
           fallbacksByEntry.get(entry.id) ?? {},
         );
+        let live: ServerSubscription;
         const sub = engine.subscribe((aggregated) => {
           // Update cached metrics and schedule a single re-render
-          const live = this.subscriptions.find(s => s.serverId === entry.id);
-          if (live) live.metrics = aggregated;
+          live.metrics = aggregated;
           this.fireTreeUpdate();
         });
-        this.subscriptions.push({
+        // Assigned before the callback can ever run: subscribe() only pushes the
+        // callback (its first tick is async), so `live` is never read unset.
+        live = {
           serverId: entry.id,
           url: normalizeServerUrl(entry.serverUrl),
           serverType: entry.serverType,
           serverDisplayName: name || undefined,
           metrics: engine.getCachedAggregated() ?? emptyMetrics('Loading…'),
           dispose: sub.dispose,
-        });
+        };
+        next.push(live);
       }
+      // Swap, THEN retire the previous set: every engine that survived the edit
+      // now has refcount >= 1 from the new subscription, so disposing the old one
+      // neither stops its poller nor drops its cached reading. Unchanged rows
+      // keep their metrics across a settings edit instead of flashing "Loading".
+      const previous = this.subscriptions;
+      this.subscriptions = next;
+      disposeAll(previous);
       // Repaint once the nodes exist. fireTreeUpdate() coalesces, so this is
       // usually folded into the repaint the caller already scheduled — but if
       // getConfig() resolves later than that microtask, the earlier repaint drew
@@ -680,14 +715,15 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
       // to the 5s timeout when a server is down).
       this.fireTreeUpdate();
     } catch (err) {
+      // A half-built set was never installed, so nothing else would ever dispose
+      // it — and the previous set stays, keeping the tree alive and polling.
+      disposeAll(next);
       this.outputChannel.appendLine(`[DASHBOARD] refreshSubscriptions failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
   private disposeSubscriptions(): void {
-    for (const sub of this.subscriptions) {
-      try { sub.dispose(); } catch { /* best-effort */ }
-    }
+    disposeAll(this.subscriptions);
     this.subscriptions = [];
   }
 
@@ -702,7 +738,9 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
       // — same setting, same default, same catch (P11-1).
       const intervalMs = getPollSettingMs();
       const pollItem = new vscode.TreeItem('Refresh Interval', vscode.TreeItemCollapsibleState.None);
-      pollItem.description = intervalMs < 60000 ? `${intervalMs / 1000}s` : `${Math.round(intervalMs / 1000)}s`;
+      // Whole minutes read as minutes (60000 → "1m", 300000 → "5m"); anything
+      // else stays in seconds (15s, 90s).
+      pollItem.description = intervalMs >= 60000 && intervalMs % 60000 === 0 ? `${intervalMs / 60000}m` : `${Math.round(intervalMs / 1000)}s`;
       pollItem.iconPath = new vscode.ThemeIcon('refresh');
       pollItem.command = { command: 'vllm-copilot.setPollInterval', title: 'Set Poll Interval' };
       pollItem.tooltip = new vscode.MarkdownString('Click to change polling interval');

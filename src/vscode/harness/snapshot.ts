@@ -77,6 +77,10 @@ export interface SnapshotInput {
    * one recording destination at a time.
    */
   captureFile?: string
+  /** Whether any-to-any subagent model authorization is enabled by default.
+   *  Absent or true enables all live models across all registered providers
+   *  unless overridden in dsh's Plugins -> Official -> Subagent page. */
+  subagentAllowAllByDefault?: boolean
   /** Reasons surfaced to the user rather than dropped silently. */
   onWarning?(message: string): void
 }
@@ -91,6 +95,8 @@ export interface SnapshotPayload {
   /** The workspace recording target, verbatim from SnapshotInput when it was
    *  an absolute path (absent = recording has no destination and stays off). */
   captureFile?: string
+  /** Default any-to-any subagent model authorization flag (absent = true). */
+  subagentAllowAllByDefault?: boolean
   warnings: string[]
 }
 
@@ -278,6 +284,9 @@ export function buildSnapshot(input: SnapshotInput): SnapshotPayload {
   if (typeof input.fixEmptyToolParameters === 'boolean') snapshot.fixEmptyToolParameters = input.fixEmptyToolParameters
   if (personalityFile) snapshot.personalityFile = personalityFile
   if (captureFile) snapshot.captureFile = captureFile
+  if (typeof input.subagentAllowAllByDefault === 'boolean') {
+    snapshot.subagentAllowAllByDefault = input.subagentAllowAllByDefault
+  }
   return snapshot
 }
 

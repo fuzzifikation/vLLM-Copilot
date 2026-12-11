@@ -133,6 +133,37 @@ describe('memory stays selectable after session history is cleared', () => {
     }
   });
 
+  it('refuses the destructive confirm when the selection deletes nothing', async () => {
+    // A "Repo memory only" workspace ticked WITHOUT any memory option: no
+    // sessions, no memory requested — the bullet list would be empty, so the
+    // "This permanently deletes:" modal must not open over it.
+    const root = mkdtempSync(join(tmpdir(), 'vllm-nothing-selected-'));
+    const workspaceDir = join(root, 'workspaceStorage', 'selected');
+    const memoryDir = join(workspaceDir, 'GitHub.copilot-chat', 'memory-tool', 'memories');
+    const note = join(memoryDir, 'repo', 'note.md');
+    mkdirSync(join(memoryDir, 'repo'), { recursive: true });
+    writeFileSync(join(workspaceDir, 'workspace.json'), '{"folder":"file:///g%3A/project"}');
+    writeFileSync(note, 'repo note');
+    setSessionManagerOutput({ appendLine: () => {} }, join(root, 'globalStorage', 'pub.ext'));
+    (vscode.commands as any)._registrations = [];
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue([
+      { id: 'selected', label: 'selected' },
+    ] as any);
+    const confirmation = vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue('Delete' as any);
+    const notice = vi.spyOn(vscode.window, 'showInformationMessage');
+    const disposable = registerCleanSessionsCommand({ appendLine: () => {} } as any);
+    try {
+      await (vscode.commands as any)._run('vllm-copilot.cleanCopilotSessions');
+      expect(confirmation).not.toHaveBeenCalled();
+      expect(notice.mock.calls[0][0]).toContain('Nothing selected to delete');
+      expect(existsSync(note)).toBe(true);
+    } finally {
+      disposable.dispose();
+      vi.restoreAllMocks();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not block session cleanup when unselected global memory is inaccessible', async () => {
     const root = mkdtempSync(join(tmpdir(), 'vllm-memory-scan-denied-'));
     const indexPath = join(root, 'globalStorage', 'state.vscdb');

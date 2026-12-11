@@ -160,6 +160,25 @@ describe('autoConfigureModel (via resolveModelConfigForAddSafely)', () => {
     expect(result!.summary.join('\n')).toContain('manual fallback, server reports none');
   });
 
+  it('cancels quietly when the manual context-window prompt is dismissed', async () => {
+    stubGatewayModel(() => jsonResponse({}, 404), 'gw-escape');
+    seedNoPresets();
+    const inputSpy = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue(undefined); // Escape
+    const errSpy = vi.spyOn(vscode.window, 'showErrorMessage').mockResolvedValue(undefined);
+    const output = fakeOutput();
+
+    const result = await resolveModelConfigForAddSafely(output, extContext, 'gw-escape', 'http://host:8000');
+
+    expect(inputSpy).toHaveBeenCalledTimes(1);
+    expect(result).toBeNull(); // nothing saved
+    // Escape is a cancel, not a "server-side defect": an [INFO] line and no red
+    // popup — the user chose to stop, and blaming their server is a lie.
+    expect(output.appendLine).toHaveBeenCalledWith(
+      expect.stringContaining('[INFO] Auto-configure cancelled for "gw-escape"'),
+    );
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
   it('reuses a stored VALID contextWindow without a prompt, but never an invalid one', async () => {
     seedNoPresets();
     stubGatewayModel(() => jsonResponse({}, 404), 'gw-stored');
@@ -268,11 +287,12 @@ describe('resolveModelConfigForAddSafely', () => {
   });
 
   it('logs the backend-specific detail and returns null instead of letting the strict error escape', async () => {
-    // No presets, and the server is llama.cpp-shaped: /v1/models reports
-    // owned_by "llamacpp" but no max_model_len → the strict vLLM resolver throws.
+    // No presets, and the requested model simply is not served here: the strict
+    // resolver throws a plain error (no metadata gap), so the manual
+    // context-window prompt never appears and the failure reaches the wrapper.
     (vscode as any).workspace._mockFsReadDirectory = () => Promise.resolve([]);
     vi.stubGlobal('fetch', vi.fn(async () =>
-      jsonResponse({ data: [{ id: 'unknown-model', owned_by: 'llamacpp' }] })
+      jsonResponse({ data: [{ id: 'some-other-model', max_model_len: 4096 }] })
     ));
     const errSpy = vi.spyOn(vscode.window, 'showErrorMessage').mockResolvedValue(undefined);
 
@@ -288,7 +308,7 @@ describe('resolveModelConfigForAddSafely', () => {
       expect.stringContaining('[ERROR] Auto-configure failed for "unknown-model"'),
     );
     // Popup so the user KNOWS; the output channel carries the full detail.
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('serverType'));
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('is not served'));
     expect(output.show).toHaveBeenCalledWith(true);
   });
 });

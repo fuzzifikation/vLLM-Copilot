@@ -61,6 +61,13 @@ interface VllmModelInfo {
 // ---- Public API ----
 
 /**
+ * The user dismissed the manual context-window InputBox. Not a server failure:
+ * `resolveModelConfigForAddSafely` turns it into an `[INFO]` cancel line instead
+ * of the red "Auto-configure failed … server-side defect" popup.
+ */
+class ManualContextWindowCancelled extends Error {}
+
+/**
  * Strict context resolution with one metadata-gap exception: the requested
  * model exists in `/v1/models`, but its entry has no positive max_model_len.
  * That exact shape makes the resolver throw {@link MissingContextWindowError}.
@@ -71,9 +78,11 @@ interface VllmModelInfo {
  * are full-replaces — an unpersisted value silently vanishes on the next
  * re-configure). Any other throw — network, auth, model not served —
  * propagates untouched: the no-fabrication policy stays absolute everywhere
- * else. Cancel re-throws the original error. The resolver is deliberately
- * called WITHOUT the fallback here so `fromServer` is exact; every non-
- * interactive consumer passes the fallback to the resolver instead.
+ * else. Escaping the prompt is a decision, not a server defect, so it raises
+ * {@link ManualContextWindowCancelled} — which the command boundary reports as a
+ * quiet cancellation, like every other cancel point in the flow. The resolver is
+ * deliberately called WITHOUT the fallback here so `fromServer` is exact; every
+ * non-interactive consumer passes the fallback to the resolver instead.
  */
 async function resolveLimitsOrAskManually(
   modelId: string,
@@ -97,7 +106,7 @@ async function resolveLimitsOrAskManually(
       ignoreFocusOut: true,
       validateInput: (v) => (isValidContextWindow(Number(v.trim())) ? undefined : 'Enter a whole number of tokens above 50,000 (e.g. 262144) - Copilot needs the headroom.'),
     });
-    if (answer === undefined) throw err;
+    if (answer === undefined) throw new ManualContextWindowCancelled();
     return { contextWindow: Number(answer.trim()), fromServer: false };
   }
 }
@@ -518,7 +527,9 @@ async function resolveModelConfigForAdd(
  * the model will not be served). Unwrapped, those throws surface as VS Code's generic
  * contributed-command failure with nothing backend-specific in the output. This wrapper
  * logs the actionable detail to the output channel and shows a real error message, then
- * returns null (the caller treats null as "cancelled/not saved").
+ * returns null (the caller treats null as "cancelled/not saved"). Escaping the
+ * manual context-window prompt is NOT such a failure: it cancels quietly — an
+ * `[INFO]` line and null, no red popup.
  */
 export async function resolveModelConfigForAddSafely(
   output: vscode.OutputChannel,
@@ -536,6 +547,12 @@ export async function resolveModelConfigForAddSafely(
       msg => output.appendLine(msg),
     );
   } catch (err) {
+    if (err instanceof ManualContextWindowCancelled) {
+      // Escape at the manual prompt is a cancel like any other: nothing saved,
+      // nothing broken — the server-side-defect popup would blame the user.
+      output.appendLine(`[INFO] Auto-configure cancelled for "${modelId}" - no context window entered. Nothing was saved.`);
+      return null;
+    }
     const detail = err instanceof Error ? err.message : String(err);
     output.appendLine(`[ERROR] Auto-configure failed for "${modelId}" on ${serverUrl}: ${detail}`);
     output.show(true);

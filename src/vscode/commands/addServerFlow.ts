@@ -151,9 +151,14 @@ export function registerAddServerCommand(
     if (!entry) return;
     const { id, created } = entry;
     if (!created) {
-      void vscode.window.showInformationMessage(
-        `Server ${serverUrl} is already registered as "${id}".`
+      // Revisiting a registered server must not dead-end — the zero-model entry
+      // this command creates on purpose is exactly what needs finishing later, so
+      // offer the same 'Add a Model' handoff the freshly-created path offers.
+      const pick = await vscode.window.showInformationMessage(
+        `Server ${serverUrl} is already registered as "${id}".`,
+        'Add a Model'
       );
+      if (pick === 'Add a Model') await addModelToServer(context, provider, output, id);
       return;
     }
     output.appendLine(`[INFO] Registered server "${id}" (${serverUrl}) - no model yet.`);
@@ -308,6 +313,33 @@ export function registerAddServerModelCommand(
       }
       output.appendLine(`[INFO] Add Server cancelled - server ${serverUrl} already configured.`);
       return; // cancelled
+    }
+
+    // No model references this URL, but an ENTRY for it may still exist — the
+    // zero-model entry 'Add Server (without model)' creates on purpose. Reusing
+    // it is the whole point: falling through to the auth prompt made a blank key
+    // mint a duplicate KEYLESS twin of a keyed entry, and the model landed there.
+    const parkedEntry = [...firstEntryById(registeredServers).values()].find(
+      s => resolveServer(s.id, registeredServers)?.serverUrl === serverUrl
+    );
+    if (parkedEntry) {
+      const pick = await vscode.window.showInformationMessage(
+        `Server ${serverUrl} is already registered as "${parkedEntry.id}" and has no models yet.`,
+        { modal: true },
+        'Add a Model',
+        'Update Auth',
+      );
+      if (pick === 'Update Auth') {
+        await vscode.commands.executeCommand('vllm-copilot.updateServerAuth', serverUrl);
+        return;
+      }
+      if (pick !== 'Add a Model') {
+        output.appendLine(`[INFO] Add Server cancelled - server ${serverUrl} is already registered.`);
+        return;
+      }
+      // The entry already carries URL and credentials — nothing to re-enter.
+      await addModelToServer(context, provider, output, parkedEntry.id);
+      return;
     }
 
     // 2. STEP ONE — collect auth and register the server BEFORE any model is

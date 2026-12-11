@@ -616,4 +616,26 @@ describe('buildRequest', () => {
     expect(vllm.vllmModelId).toBe('deepseek/deepseek-v4-pro-0813');
     expect(vllm.wireModelId).toBe('deepseek/deepseek-v4-pro-0813');
   });
+
+  it('names the invalid serverUrl rather than an unknown server when the entry exists', () => {
+    // resolveServer refuses a host-less URL (it would normalize to the
+    // localhost:8000 sentinel), so the entry IS registered — the URL is broken.
+    let message = '';
+    try {
+      buildRequest(
+        model,
+        [] as any,
+        opts(),
+        {
+          models: [{ id: 'm', server: 'srv' }],
+          servers: [{ id: 'srv', serverUrl: 'http://' }],
+        },
+        output,
+      );
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/server "srv" whose "serverUrl" is invalid or missing/);
+    expect(message).not.toMatch(/unknown server/);
+  });
 });

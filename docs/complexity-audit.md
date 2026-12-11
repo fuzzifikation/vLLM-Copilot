@@ -404,7 +404,7 @@ flowchart LR
     RS[removeServer: one id, two refuse gates] --> W
     RM[removeModel: id+configId pair] --> W
     CC[configureCost: URL to id-set then patchModelConfig] --> W
-    TR[testAndRefresh: zero writes, 1 group probe + N memoized ctx probes] --> PC[provider.clearCache + resetOpenRouterCaches finally]
+    TR[testAndRefresh: zero writes, cache reset BEFORE probing, 1 group probe + N memoized ctx probes] --> PC[provider.clearCache + resetOpenRouterCaches before the first probe]
     UA -->|per transition| EH[refreshEngineHeaders]
 ```
 
@@ -575,7 +575,7 @@ flowchart TD
     SSV[serverSettings provider dropdown] --> EP
     TICK --> ACC[probeOpenRouterKey + fetchOpenRouterCredits, one private probe body]
     RB[requestBuilder: pin = body provider.only, mode = wire-id suffix] --> DUAL[dual-id feeds usage keying]
-    EXT[settings listener .servers/.models + Test and Refresh finally] -->|resetOpenRouterCaches| CAT
+    EXT[settings listener .servers/.models + Test and Refresh BEFORE probing] -->|resetOpenRouterCaches| CAT
 ```
 
 Routing suffix lives ONLY on the outbound wire id; base ids are never
@@ -595,7 +595,7 @@ clear hook, all five re-verified:
 
 | Cache | Owner | TTL / lifetime | Cleared by |
 |---|---|---|---|
-| `catalogMemo` (in-flight shared, failures never cached) | `openRouter.ts` | 60 s | `resetOpenRouterCaches` <- settings listener (.servers/.models) AND Test & Refresh finally |
+| `catalogMemo` (in-flight shared, failures never cached) | `openRouter.ts` | 60 s | `resetOpenRouterCaches` <- settings listener (.servers/.models) AND Test & Refresh BEFORE probing (a finally-block reset served the previous session's snapshot to the pass that promised live truth) |
 | provider list cache + in-flight + failure backoff | `openRouter.ts` | 5 min / 60 s backoff | same hook, same triggers |
 | `limitsMemo` + `listMemo` | `runtimeLimits.ts` | 5 s | `clearRuntimeLimitsCache` <- `invalidateConfigCache` (every settings change, model CRUD, Test & Refresh) |
 | engine per-model resolved limits | `vllmMetrics.ts` | engine lifetime | `setModelIds` prune; cleared on url/type repoint; dies with last subscriber |
@@ -874,240 +874,39 @@ the table instead of trusting memory or this document, and diff the census
 afterward. The census is also the amputation tripwire: if an absorbed
 function had a live organ, `npm run compile` screams.
 
-## Pass 3 findings: placement (cluster lens, 2026-09-04)
-
-The lens nominated 19 candidates; every one was checked against bytes before
-any ruling. Executed:
-
-- **C-1** `usageStore` display family: `fmtCount` (18 dashboard call sites,
-  zero in-store) and `computeCost` (pure render-time money math, dashboard
-  only) moved into `dashboard.ts`'s formatting section as private functions
-  (same precedent as the U7 move). Test reroute: `usageStore.test.ts` carried
-  dead imports of both - deleted, no pin lost. WAIVED siblings with reasons:
-  `emptyCounts` (3 in-store call sites, moving it would force the
-  usageStore -> dashboard import cycle), `getModelStartedAt` /
-  `getServerUsage` / `resetUsage` (store accessors: the graph reads a single
-  consumer as homelessness, the store IS their job), `formatCost` (live
-  internal caller `formatCostSummary`).
-- **C-2** `config.buildAuthHeaders` -> `commands/serverAuth.ts`, its only
-  caller; the config docstring had been apologizing for exactly this for
-  months. Bearer-shape tripwire pin rerouted, export kept as tripwire crew.
-
-Ruled KEEP / noted (no action): **C-3** `config.normalizeModelEntry`
-(ModelConfig invariant guardian, belongs with the type; the graph is evidence
-not law); **C-4** `promptReplacer.loadPersonalityMeta` weak 3-edge signal;
-`register*` candidates are ENTRY wiring (standing rule); class members
-nominated by external callers (`FileLogger#isActive`,
-`OpenRouterAccountTreeItem#ctor`, `VllmClient#chatCompletionStream`) are
-API-surface notes; `buildModelId`, `formatUsdRate`, `finalizePendingToolCalls`
-are honest module APIs (multi-file consumers).
-
-Post-move baseline: candidates 19 -> 16, Q 0.704 -> 0.736, SCCs still 0.
-Remaining 16 are the waived/noise set above plus new same-family echoes.
-
-## Round 7: full re-review via the portable agent (2026-09-04, executed same session)
-
-Clean-slate review under the language-agnostic `Structural Review` agent; all
-prior IDs stay dead, standing rulings (rules 7/8/9) were loaded as law.
-Native tooling won per Step 0 (`dep:check` / `rent` / `cluster`, evidence
-snapshots in `temp/`, double-run determinism verified). dep:check clean,
-SCCs 0, Q held baseline: no regression, the ratchet holds. Survivors: 3,
-verified against bytes before execution, all executed same session.
-
-- **R7-P5-1** (placement): the 30-line anonymous `openDeepDive` command
-  closure in `extension.ts` (domain logic: entry lookup by id, vLLM guard,
-  URL/header normalization, sole reason two config helpers were imported)
-  absorbed into `registerOpenDeepDiveCommand` in `ui/deepDiveView.ts`, the
-  domain home. The census now sees it: `BIG_SINGLE`, caller
-  `extension.ts::(module scope)` = ENTRY wiring, ruled keep.
-- **R7-P5-2** (placement): the anonymous `setPollInterval` closure moved to
-  `registerSetPollIntervalCommand` in `ui/vllmMetrics.ts`, directly under
-  `getPollSettingMs` - the key's writer and reader now share one file.
-  Census row as expected. One forced adjustment: the closure's
-  `validateInput` returned `null` (accepted only by old dts); now returns
-  `undefined`. Falsy-contract unchanged.
-- **R7-P14-1** (existence): `usageStore.resetUsageStoreForTests` deleted
-  (prod:0, test:1, no escape applies). `usageStore.test.ts` rerouted per
-  structure-beats-seams: `vi.resetModules()` + dynamic namespace per test
-  (30 call sites; the mid-test "window reload" case literally re-imports),
-  plus 8 dead names swept from its import block. TEST_ONLY 13 -> 12.
-
-Both closures were invisible to every census while anonymous - the ENTRY-
-class blind spot made flesh; grepping `vscode.commands.registerCommand` in
-`extension.ts` now returns 0 and belongs in the next round's checks.
-
-Notable waivers (full graveyard in the review report): the `usageStore`
-collapse-chain nominations are a false chain (`mergePersisted` is a
-5-plane merge fan-out with per-plane clamp/reset semantics);
-`isVersionAtLeast` not absorbed (would inline a documented gate invariant
-into the path's largest builder); the webview's local `clearCache?.()` is
-multi-trigger fan-in onto one owner, not dual ownership; TEST_ONLY names
-whose bodies are internally REUSED stay un-export-hygiene, not structure.
-
-Post-round baseline: candidates 16 unchanged (moves don't touch the call
-graph's shape), Q 0.736 -> 0.753 (placement improved: two blocks now sit
-where their weight points), SCCs 0, tests 826 pass / 3 skip.
-
 **Census caveat, permanent**: rent's `prod:N` counts distinct caller
-MODULES, not call sites. `normalizeModelEntry` prints `prod:1` while
-having four call sites (`configStore.ts:129,134,203,209`). C-3's KEEP is
-strengthened, and any ABSORB_SMALL execution must recount sites by hand
-first. Also this round caught the search index hallucinating a ledger
-section that did not exist on disk: rule 9e now covers your own grep tool.
-
-## Round 8: Cluster B semantic pass (request path, 2026-09-05)
-
-Findings re-verified against bytes before acting; all executed items are in
-commit `e19ae55` and later the same day.
-
-- **EXECUTED** - `VllmClient` ctor dropped its never-read `ExtensionContext`
-  (TS6138); dead imports `ModelConfig` (commands.ts), `buildEndpoint` +
-  `ServerEntry` (serverSettingsView.ts) deleted; unreachable outer try/catch
-  around the replacements block in `systemMessagePipeline` removed (its only
-  unguarded statements were pure `path.resolve` calls; every real fallible
-  keeps its own guard).
-- **EXECUTED** - build policy: `tsconfig.json` now enables `noUnusedLocals`,
-  `noUnusedParameters`, `noImplicitOverride`, `noImplicitReturns`,
-  `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` on top of
-  `strict`. The flags immediately found three more real violations, all
-  fixed: unused `context` params on `registerDiagnoseConnectionCommand` and
-  `registerTestAndRefreshModelsCommand` (fake ownership, same family as the
-  VllmClient param) and mixed value/bare returns in the `addServerModel`
-  callback (TS7030; the return values were never consumed - now plain
-  `await` + `return`).
-- **RULING (P2-5, accepted)** - `everStreamed` (CR-38 sticky bit) now also
-  counts `hadReasoning`: a thinking block the user watched is visible output,
-  so the final empty attempt after reasoning-then-empty attempts must not
-  print "the model returned no output" in chat. The retry decision is
-  unaffected - `shouldRetry` reads the fresh per-attempt fields, so a
-  reasoning-only `stop` is still nudged (user ruling: "as long as we still
-  react to that, it is fine"). Pinned by two tripwires in
-  `postStream.test.ts` (suppress-when-sticky, warn-when-retries-off).
-- **NOT enabled** - `noUncheckedIndexedAccess` (82 errors) and
-  `exactOptionalPropertyTypes` (53): both would force ~135 defensive
-  guards/casts, violating the no-unnecessary-guards doctrine. Revisit only
-  on a specific class of bug they would have caught.
-
-## Round 9: full-repo re-review via the portable agent (2026-09-11, executed same session)
-
-Whole-repo pass on owner request ("we changed so much"), v1.36.10 `b971bdb`. Native tooling per Step 0, double-run determinism verified; `dep:check` both cruises clean (68 modules, 0 violations), SCCs 0, rent 472 targets, `validate-webview-js` 4/4. New path 20 (Model Selector, v1.36.7+) reviewed against a stated intent and found minimal: one postMessage, all cost math client-side, "Use now" reuses the shared `addServerCore` gate+save. All 16 cluster MOVE_GAINs dispositioned (14 by standing rulings; 2 rejected below).
-
-- **P5-9 (medium, EXECUTED)** - the test mock's dialog signature was shaping production: `test/__mocks__/vscode.ts` typed every `show*Message` as `Promise<string | undefined>`, so four production call sites carried dead `as string | { title?: string }` + `typeof` branches that can never fire against the real API (`serverRegistryMigration.ts`, `outputLengthMigration.ts` ×2, `hfDiscovery.ts`). The mock now mirrors the real `@types/vscode` overload set (string items resolve the string, `MessageItem` items resolve the item); the four normalizations are gone, call sites read `choice?.title` directly. Production no longer bends to mock shape - tests are not customers, and this one had a customer-sized lie. Verification: `grep -rn "as string | { title" src/` → empty.
-- **P6-2 (low, EXECUTED)** - `provider.ts` fabricated a full `vscode.OutputChannel` via `as unknown as` (6 stub members, lying `dispose`) so `discoverModels` could call the ONE member it uses. `discoverModels` now takes the structural `DiscoveryLogSink { appendLine }` (the `ClearCacheProvider` pattern), the fake channel collapsed to a one-method closure, the double-cast is gone. A future `output.show()` inside discovery is now a type error instead of a silent no-op.
-- **N-1 (EXECUTED, owner ruling "all 4")** - four exports bought only by tests went module-private, tests rerouted to their sole production caller: `ServerMetricsEngine` (`vllmMetrics.test.ts` drives `getMetricsEngine` + `ReturnType` seam), `resolveDetectedServerType` (`serverSettingsView.test.ts` drives `refreshWebview` with the file's fetch-stub harness, asserting the posted `detectedServerType`), `extractFamilyWithSource` (`modelInfo.test.ts` asserts `buildModelInfo` `family` + `onFamilyFallback`, +1 preset-authoritative case), `presetBasenameOf` (`personalityStore.test.ts` gains a Linux-stored-path resolver case, the cross-OS split proven at the level that ships). Census TEST_ONLY 10 → 6. Gotcha: the detection reroute initially failed because all five cases shared one server URL and `serverListOnce`'s layer-1 memo served the first answer to all - `clearRuntimeLimitsCache()` in `beforeEach`, the TTL-memo afterEach doctrine biting a third time.
-
-Round-9 waivers (do not re-propose): `toSelectorEndpoint` (view-vocabulary adapter; weight points at the generic `perMillion` helper - moving selector wire vocabulary into the vendor plane pollutes it); `pathsEquivalent` (2 external consumers, honest API beside its sibling in `config.ts`); `fetchOpenRouterAccount`/`fetchOpenRouterCredits` (same precedent as `parseOpenRouterBranchInput`: absorbing would export the private body across the module wall); `refreshEngineHeaders`, `updateDeepDiveTitle`, `clearPersonalityCache`, `mergePresetWithUserConfig` (guard module-private state, absorb impossible without exporting the organ); `migratePersonalityPathRefs`, `DashboardDndController` (ENTRY/activation wiring placement); manual-contextWindow offer shells (shared rule `isValidContextWindow` already extracted, shells differ by flow position).
-
-Noted, not proposed: `getMetricsEngine` grew a 7th positional param (`undefined` = don't-manage) - same family as the waived `buildModelInfo`/`consumeStream` signature-hygiene precedents.
-
-Baseline delta: dep:check clean → clean; SCCs 0 → 0; candidates 16 → 16; Q 0.753 → 0.743 with ~+70 functions (different node set, not comparable - record the line, no regression flag); TEST_ONLY 10 → 6; net production change of the round: −4 dead mock-shaped branches, −6 lying adapter members + 1 double-cast.
-
-## Round 10: six-cluster re-review, three execution units (2026-09-26)
-
-Whole-repo pass on owner request ("are we over-engineered?"), v1.36.16-rc1 with a clean tree at `8271e49`. Native tooling; rent 506 fns / 1671 call edges, `dep:check` clean both cruises (70/69 modules), SCCs 0, Q 0.792 (node set differs from Round 9 - record the line, no regression flag), DEAD 0. Six cluster reviewers (A-F) produced Tier-A reports; every published claim was independently byte-verified by the executing session before anything was recorded (one reviewer mislabeled an exported symbol as private; grep outranks report). Headline verdict, asked and answered: **not over-engineered**. No node died on any path; what the round found was duplicated authorities - facts with two owners - not node count.
-
-- **Cluster E scored zero.** The `usageStore` getter family is an honest stateful-store query surface guarding five private planes (absorbing a getter would export the mutable state through the module wall); `dashboard.ts` at 1,544 lines contains ZERO `setInterval`/`setTimeout`/`fetch(` - pure render leaf over one emitter; `ServerMetricsEngine#getServerModels` has a real second consumer (`serverSettingsView` subscribes like any viewer); `FileLogger#isActive` kept: deleting the predicate hands activation a shadow copy of the logger's state. Census honesty note: cluster prints `extFiles=2` where bytes show one file with two caller functions.
-- **Wizard-skeleton charge DISMISSED** (cluster D's own bait): the OpenRouter and generic add flows diverge honestly at every step (catalog+typeahead vs probe+picker); only their post-gate tails were copy-pasted - filed as P D-1 instead.
-- Round-10 waivers (do not re-propose): the `toListPrice`/`perMillion`/`toSelectorEndpoint` triangle is ONE shared low-level utility counted from both ends of the wire - moving either projection pollutes the vendor plane with view vocabulary (Round-9 `toSelectorEndpoint` reasoning extended); `loadPersonalityMeta` move refused (`readPersonalityFile`'s module-private cache is the organ); the two ~8-line price-tier maps in `modelSelectorView.ts` surfaced as owner's choice - no existing name owns them and the law does not invent names; `formatMigrationPreview` **parked** (strict-law inline, execute only when the file is next touched); `registerResetUsageCommand`/`registerConfigureCostCommand` stay in `commands.ts` (path-10 recorded intent includes configure cost).
-- Executed unit 1 (duplicate authorities, gauntlet-green + independent behavior-preservation audit): PB-1 one `STREAM_TIMEOUT_PREFIX` owner in `messageConverter.ts` (producers interpolate, matchers compare; composed strings byte-identical); PB-2 `chatTransport` logs through `buildRequestHeaders` - logged headers now equal wire headers including the CR-22 case-fold; PF-2 `countFilesInDirs` calls `storageDir` (the count path and the delete path cannot disagree anymore); P D-1 `completeDuplicateGate` in `addServerCore.ts` owns the post-gate decision tree both wizards hand-rolled (case matrix verified: same discards, same abort log prefixes via `abortLabel`, same abort toast, same target-id semantics, rotate-before-discard order kept) - side effect: `rotateEntryAuth` and `discardUnreferencedServerEntry` lost every external caller and were un-exported; P D-2 `assembleAddedModelConfig` owns composite-id assembly + `suggestedMaxOutputTokens` backfill (spread order verified identical; the OpenRouter flow keeps its catalog-field assembly).
-- Executed unit 2 (dead-name hygiene, gauntlet-green + independent audit: five EQUIVALENT verdicts, three review nitpocks fixed same pass): PF-1 `parseOpenRouterCatalogData` un-exported, phantom generic dropped, docstring lie replaced (census confirmation: it was already `INTERNAL_SINGLE` at baseline - the "shared with the metrics engine" export never had one external customer); PB-3 `parseToolCallArgs.onUnparseable` parameter deleted (zero production callers; the deleted `onUnparseable?.()` was a no-op on `undefined`); P A-1 `planOutputLengthMigration` + `OutputLengthProposal` module-private, `test/outputLengthMigration.test.ts` rebuilt to drive `maybeOfferOutputLengthMigration` end to end - skip paths now assert silence triple (no toast, no write, no flag) and the `''` CLEAR proposals now pin the WRITTEN entry (`modelModes`/`defaultParams` absent via `CLEARABLE_ON_EMPTY`), strictly more than the old proposal-payload stops; PF-3 the `readWorkspaceFolders` wrapper (zero prod callers, discarded `unresolved`) deleted, `resolveWorkspaceFolders` exported, five rerouted cases gained flag assertions incl. remote `unresolved=true`; PF-4 `getBundledPresetNameToBasename` inlined into its single caller, anti-hijack comment moved with it. Census: `readWorkspaceFolders`/`getBundledPresetNameToBasename` gone, `planOutputLengthMigration` TEST_ONLY → `INTERNAL_SINGLE`, `resolveWorkspaceFolders` exported as the honest test seam (`TEST_ONLY` by design, PF-3 ruling).
-- Executed unit 3 (relocations, gauntlet-green + independent audit: every moved block byte-identical to HEAD, six items EQUIVALENT, zero drift): P C-1 the whole janitor UI (banner, four id constants, `SessionPick`, `registerCleanSessionsCommand`, `isMemoryOption`, `confirmClean`, `reportClean`) carved out of `commands.ts` into `commands/cleanSessions.ts` - the file is now 664 lines (was 1,127) and holds only server-registry CRUD + usage/cost registrations; the header's "stable public facade, re-exports workflows" claim was a provable lie (HEAD had zero re-export statements) and the new header states the truth: NOT a facade, domain-owned commands are imported by `extension.ts` from their files. P C-2 (precedent R7-P5-1/2): `registerDiagnoseConnectionCommand` to `ui/diagnostics.ts` (gained one `state/config` import, ui->state lane pre-existing via `dashboard.ts`), `registerOpenLogFileCommand`/`registerClearLogFilesCommand` to `shared/logger.ts` (zero new imports, `FileLogger` same-file), `registerOpenDashboardWebCommand` to `ui/dashboard.ts` (zero new imports). Census: exactly the 8 moved functions + 1 type + 4 constants relocated with unchanged rent classes; `registerCleanSessionsCommand` stays `BIG_SINGLE` ENTRY wiring (extension activation); cluster modularity rose 0.792 -> 0.803 with the new module. Review-tooling hygiene found by the audit: `.tools/` (the review agent's sandbox) was not gitignored - now it is.
-- Ledger doc-rot fixed this round: Path 7's "dead context param" note and 784-line claim on `config.ts` (it takes no params now and is ~960); Path 16's shared-PARSE edge goes stale with PF-1.
+MODULES, not call sites (`normalizeModelEntry` prints `prod:1` while
+having four call sites in `configStore.ts`), so recount sites by hand
+before absorbing an `ABSORB_SMALL` target. Also never trust a search index
+over actual bytes on disk.
 
 ## Open queue (pending user rulings)
 
-No open queue. Round-10 rulings (2026-09-26): all filed findings accepted; P A-2
-parked until the file is next touched; the modelSelectorView tier maps waived as
-owner's choice. All three units executed 2026-09-26, one commit each,
-census-diffed and independently audited (every published claim byte-checked,
-reviewer corrections recorded in the unit bullets above).
+No open queue. Executed history from Pass 3 and Rounds 7-10 lives in git
+history (per the live-ledger rule); standing rulings and permanent waivers
+stay below so future reviews do not re-file them.
 
-The three older standing items were ruled at fix-pass 6 (2026-09-03):
+### Standing waivers from Rounds 7-10 (do not re-propose)
 
-- **P20-1**: KEEP `autoConfigureOpenRouterModel` as a named function. Its
-  @throws contract (`OpenRouterCatalogUnavailable` → caller falls back to the
-  byok draft + background refetch) is the concept; absorbing it into
-  `autoConfigureModel`'s branch would hide a cross-process failure mode inside
-  a linear flow. Rent law respected: the name guards a documented contract, it
-  is not a pass-through.
-- **U8b**: EXECUTED in full. The two HF fetchers folded into
-  `autoConfigureModel` (gloss + generation config stay live on two call sites
-  and remain functions); `resolveModelConfigForAdd` collapsed into its Safely
-  wrapper; `formatPerMillionUsd` deleted; `resolveOpenRouterRuntimeLimits`
-  ruled KEEP (its three-line body encodes the no-merge load-order rule where
-  the invariant lives); `fetchVllmModelInfo` KEEP as ruled.
-- **Un-export hygiene**: EXECUTED where it was junk (`ResolvedModelSettings`
-  type un-exported, internalized in `config.ts`; `ConfigExports` facade
-  deleted). The remaining test-only exports are the **auth tripwire crew**
-  (`isModelNotInRuntimeError`,
-  `isRetriableFetchError`, `isAuthError`) and the live flow seams
-  (`ensureServerEntry`, `runOpenRouterAddFlow`,
-  `userDataRootFromGlobalStorage`) - all ruled KEEP under the tests-vs-structure
-  doctrine: they pin the silent-failure classes (un-authed 401, no-catalog
-  price lie) that a wrong refactor would ship silently. The doctrine already
-  accepted structure concessions to test seams (2026-09-03).
-  ROUND-8 CORRECTION (2026-09-05): this list had rotted.
-  `promptAddServer`, `runAutoConfigureFlow`, `discoverAndAddHfModels` no
-  longer exist (deleted by the wizard rebuild); `pickOpenRouterModel`,
-  `buildOpenRouterSummary`, `formatMigrationPreview` lost their test
-  consumers and are now module-private (census: INTERNAL_SINGLE, 0
-  external users - the `export` was pure lie, one still said "Exported
-  for testing" with no test left). When a seam's test dies, the export's
-  KEEP ruling dies with it - re-check crew membership after any flow
-  rebuild.
-
-### Executed units (gauntlet-green, census-diffed)
-
-- **Fix pass 6** (round-1 re-review execution, 2026-09-03): the per-path
-  amputations this ledger recorded as executed had their rows pruned here
-  (P1-1, P1-2, P2-4, P5-8, P6-1, P7-8, P8-2, P8-6, P8-7, P14-2, P16-3, P19-2,
-  P19-3); git history carries the diffs. The round-1 survivor fixes
-  (CR-19/20/22/25/26/27/29/31/74/81/87/94) shipped with it; CR-94's validator
-  documented as a deliberate tripwire, not a bug.
-
-- **P1-1 + P6-1**: one `readPickerSelection` reader and one
-  `normalizePickerTokens` rule in `state/config.ts`; provider tracking and the
-  request builder read the same parse, tracked values are normalized exactly
-  like the wire value.
-- **P1-2**: `max_tokens` is no longer seeded into the params layering at all;
-  the output budget is decided once, after the spread, by
-  `resolveMaxTokensForRequest`.
-- **P2-4**: `isTransportFailureText` exported from `messageConverter.ts`;
-  `formatError` and the orchestrator's cache-invalidation decision share it.
-- **P5-8**: host predicate relocated to `state/serverCore.ts`, lane closes the
-  `backends/` hole.
-- **P7-8**: both lying caller comments in `config.ts` corrected to the true
-  single customers (`serverAuth.ts`; the `configStore.ts` write paths).
-- **P8-2**: `openRouterCatalogConfigFields` + `openRouterInfoDetailLines` in
-  `backends/openRouter.ts` - Add flow and Auto-Configure consume the same
-  projection; flow-specific head/trailer lines stay at the call sites.
-- **P8-6**: `Promise.allSettled` replaced with `Promise.all` in
-  `autoConfigureModel`; the fetchers swallow to `null`, the rejection branches
-  were unreachable.
-- **P8-7**: `serverRoot` threads into `autoConfigureModel`; a caller that
-  already probed `/v1/models` skips the second identical probe.
-- **P14-2**: `createUsageDataPart` absorbed into `reportTokenUsage`; the
-  wire-shape tests drive the progress sink (fake progress collecting parts).
-- **P17-1**: `getBundledPersonalitiesDir` getter - three hand-rolled joins
-  collapsed to one named fact.
-- **P19-2**: `sanitizePresetMeta` folded into `parsePresetEnvelope` (lenient
-  meta rule kept verbatim).
-- **P19-3**: `parsePresetRawJson` is the test-facing parse boundary (canary
-  tests rerouted). The comment stripper is no longer private to that module:
-  `stripJsonc` in `src/core/shared/jsonc.ts` is the single implementation, shared
-  with the session janitor, which must read user-editable `.code-workspace`
-  files. The generator's `//`-only mirror in `scripts/gen-preset-index.mjs`
-  stays, because that script is dependency-free and cannot import TypeScript;
-  the invariant is directional and now enforced: the runtime parser accepts
-  strictly more, and no shipped preset may use what the generator cannot read.
-- **testAndRefresh x3**: one per-task `errorResult(errorMessage)` closure
-  replaces three byte-identical all-parked skeletons.
-- **PF-2**: `LastRequestTreeItem` carries the `LastRequestData` record plus
-  the tree-context `serverType` - 21 positional params to 2; the derived
-  server timings are fields on the item.
-- **P16-3**: runtime-truth doc comment on `serverCore`'s `isOpenRouterUrl`:
-  the declarative `serverType` field is the sole runtime truth, the host
-  predicate is a detection/migration concern and must never gate behavior.
+- **Never-enabled compiler flags**: `noUncheckedIndexedAccess` and
+  `exactOptionalPropertyTypes` were deliberately skipped (~135 defensive
+  casts violating the no-unnecessary-guards doctrine).
+- **Accepted behavior ruling (`P2-5`)**: `everStreamed` counts `hadReasoning`
+  so a thinking block the user watched suppresses "the model returned no
+  output", while `shouldRetry` still nudges reasoning-only stops.
+- **Module-boundary & state-guarding waivers**: `autoConfigureOpenRouterModel`
+  (owns `@throws OpenRouterCatalogUnavailable`), `resolveOpenRouterRuntimeLimits`
+  (encodes load-order rule), `fetchVllmModelInfo`, `toSelectorEndpoint` /
+  `toListPrice` / `perMillion` (shared wire utility; moving view vocabulary
+  into vendor pollutes it), `fetchOpenRouterAccount`/`fetchOpenRouterCredits`,
+  `refreshEngineHeaders`/`updateDeepDiveTitle`/`clearPersonalityCache`/
+  `mergePresetWithUserConfig`/`loadPersonalityMeta` (guard module-private
+  state), `usageStore` getters, `FileLogger#isActive`, `isVersionAtLeast`,
+  `DashboardDndController`, `migratePersonalityPathRefs`, `register*` ENTRY
+  wiring, `formatMigrationPreview` (parked), and the `auth` test-seam crew
+  (`isModelNotInRuntimeError`, `isRetriableFetchError`, `isAuthError`,
+  `ensureServerEntry`, `runOpenRouterAddFlow`, `userDataRootFromGlobalStorage`,
+  `resolveWorkspaceFolders` — re-check membership whenever a flow's test dies).
 
 ## Settled rulings (single source of truth for standing decisions)
 

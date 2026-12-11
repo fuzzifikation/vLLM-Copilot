@@ -21,6 +21,15 @@
     if (saveBtn) saveBtn.disabled = !dirty;
     if (revertBtn) revertBtn.disabled = !dirty;
   }
+  // Navigating away from the current server/model re-renders from the persisted
+  // store, which throws an unsaved draft away — so ask first, and on Cancel run
+  // `restore` INSTEAD of render(): the form fields and the dirty flag survive.
+  // Clean forms take the synchronous path (no prompt, no await).
+  function guardDraft(apply, restore) {
+    if (!dirty) { apply(); return; }
+    void webviewConfirm('You have unsaved changes. Discard them?')
+      .then(ok => { if (ok) { apply(); } else { restore(); } });
+  }
   // Routing mode only applies when routing is Auto. Called on render (initial
   // paint) and whenever the Provider dropdown changes, so the Routing dropdown
   // tracks the LIVE provider selection instead of the last-saved config.
@@ -120,6 +129,13 @@
           harnessSection.innerHTML = sec('DeepSeek Harness (session)', harnessCard());
           wireHarness();
         }
+        // Same story for the Copilot capture toggle: it lives OUTSIDE the model
+        // draft (its own handler posts immediately, and markDirty excludes it),
+        // so syncing it cannot clobber an unsaved edit — while skipping the sync
+        // left the checkbox lying after a toggle from Settings, a command, or
+        // another window arrived while this form happened to be dirty.
+        const captureCb = document.getElementById('captureCb');
+        if (captureCb) captureCb.checked = S.systemMessageCapture;
       } else {
         try { render(); } catch(err) {
           document.getElementById('root').innerHTML = '<p style="color:var(--vscode-errorForeground)">Render error: ' + E(err.message) + '</p>';
@@ -229,12 +245,29 @@
     const body = document.getElementById('modalBody');
     body.innerHTML = html;
     overlay.classList.add('show');
-    const input = body.querySelector('input');
-    if (input) setTimeout(() => input.focus(), 50);
+    // First CONTROL, not just the first input: webviewParamPick's <select> needs
+    // focus so the dialog is operable (and keys land on it) without a mouse.
+    const first = body.querySelector('input, select');
+    if (first) setTimeout(() => first.focus(), 50);
     return new Promise(resolve => {
-      body.querySelector('#modalOk').onclick = () => { resolve(onOk ? onOk() : null); overlay.classList.remove('show'); };
+      // Capture phase on the document: the dialog owns Escape/Enter while open,
+      // wherever the focus sits inside it.
+      const onKey = e => {
+        const tag = (e.target && e.target.tagName) || '';
+        if (e.key === 'Escape') { e.preventDefault(); close(null); }
+        // Enter confirms — except where it means something else: a newline in a
+        // textarea, or activating the focused button (Cancel stays Cancel).
+        else if (e.key === 'Enter' && tag !== 'TEXTAREA' && tag !== 'BUTTON') { e.preventDefault(); close(onOk ? onOk() : null); }
+      };
+      const close = value => {
+        document.removeEventListener('keydown', onKey, true);
+        resolve(value);
+        overlay.classList.remove('show');
+      };
+      body.querySelector('#modalOk').onclick = () => close(onOk ? onOk() : null);
       const cancel = body.querySelector('#modalCancel');
-      if (cancel) cancel.onclick = () => { resolve(null); overlay.classList.remove('show'); };
+      if (cancel) cancel.onclick = () => close(null);
+      document.addEventListener('keydown', onKey, true);
     });
   }
 
@@ -407,9 +440,24 @@
         const title = titleParts.length > 0 ? ' title="' + E(ep.providerName + ' - ' + titleParts.join(', ')) + '"' : '';
         h += '<option value="' + E(ep.tag) + '"' + (mc.provider === ep.tag ? ' selected' : '') + title + '>' + E(label + limits + pricing) + '</option>';
       });
+      // Honesty + pin preservation (mirrors the personality dropdown's fallback
+      // option): a pinned tag the fetched list does not contain — list still
+      // loading, fetch failed, provider delisted — must still render as a
+      // selected option. Without it the select silently shows "Auto", a Save
+      // WIPES the pin, and syncRoutingMode() wrongly re-enables Routing while
+      // the stored config still pins a provider.
+      if (mc.provider && !endpoints.some(ep => ep.tag === mc.provider)) {
+        h += '<option value="' + E(mc.provider) + '" selected>' + E(mc.provider) + ' (not listed - provider list may be stale)</option>';
+      }
       h += '</select>';
+      // The empty list is ALWAYS worth naming: with a pinned provider "Auto"
+      // is not the whole truth — the pin renders on a fallback option the list
+      // never offered. Same honesty in both shapes, only the wording differs
+      // (a pin survives a stale list; bare Auto means exactly what it says).
       if (endpoints.length === 0) {
-        h += '<div class="field-hint">Provider list unavailable - only Auto. Check the connection and reopen Model Settings.</div>';
+        h += '<div class="field-hint">' + (mc.provider
+          ? 'Provider list unavailable - keeping your pinned provider. Check the connection and reopen Model Settings.'
+          : 'Provider list unavailable - only Auto. Check the connection and reopen Model Settings.') + '</div>';
       }
       // Routing mode — how OpenRouter sorts among providers when routing is Auto.
       // Standard (default) = price-weighted load balancing; Nitro = throughput-first;
@@ -490,7 +538,7 @@
       h += sec('Token Budget',
         '<div class="field"><label>maxOutputTokens</label>' +
         '<input type="text" data-f="maxOutputTokens" placeholder="65536, 32768, 16384" value="' + E(Array.isArray(m.maxOutputTokens) ? m.maxOutputTokens.join(', ') : String(m.maxOutputTokens ?? '')) + '">' +
-        '<div class="field-hint">Max output tokens - or comma-separated choices (descending, first = default) to show the Copilot picker\'s "Output Length" dropdown. Values above the model cap are hidden. Empty = default 4096</div></div>' +
+        '<div class="field-hint">Max output tokens - or comma-separated choices (first = default, rest descending) to show the Copilot picker\'s "Output Length" dropdown. Values above the model cap are hidden. Empty = default 4096</div></div>' +
         fields([{ k: 'maxInputTokens', t: 'number', v: m.maxInputTokens ?? '', h: 'Auto-computed; set to reserve headroom' },
         { k: 'estimateCharsPerToken', t: 'number', v: m.estimateCharsPerToken ?? 3.5, h: 'Avg chars/token (default: 3.5)' }]));
       h += sec('Capabilities',
@@ -526,7 +574,11 @@
       d.ontoggle = () => { if (title) secState[title] = d.open; };
     });
 
-    document.getElementById('sSel').onchange = () => { S.selServer = document.getElementById('sSel').value; render(); };
+    const sSel = document.getElementById('sSel');
+    sSel.onchange = () => {
+      const wanted = sSel.value;
+      guardDraft(() => { S.selServer = wanted; render(); }, () => { sSel.value = S.selServer; });
+    };
     // Searchable model picker (vendored Choices.js, see resources/choices.min.*).
     // The library builds its own control around the native select: click opens
     // the dropdown, typing filters label AND id, arrow keys move the highlight,
@@ -558,7 +610,19 @@
         console.warn('Choices.js: _searcher field not found - keeping bundled search. Re-check after a vendor:choices bump.');
       }
     }
-    mSel.addEventListener('change', () => { S.selModel = mSel.value; render(); });
+    mSel.addEventListener('change', () => {
+      const wanted = mSel.value;
+      guardDraft(
+        () => { S.selModel = wanted; render(); },
+        // Cancelled: put BOTH pickers back — the native select and the Choices
+        // display built around it (setting .value alone leaves the visible item
+        // on the model the form no longer shows).
+        () => {
+          mSel.value = S.selModel;
+          if (mChoices) mChoices.setChoiceByValue(S.selModel);
+        },
+      );
+    });
     // Server type is an entry-level fact — applying it posts immediately and the
     // host's 'vllm-copilot.servers' listener answers with a fresh re-render.
     document.getElementById('sTypeSel').onchange = () => {
@@ -753,7 +817,7 @@
     h += '<div class="field-hint">Session-wide and independent of Copilot: the harness runs its own personality file and its own recording - neither reads this model\'s personality, and nothing here changes Copilot.</div>';
     h += '<div class="field-hint"><strong>Personality:</strong> ' + E(hst.personality || 'Default (upstream DeepSeek Harness prompt)') + '</div>';
     h += '<div class="field-hint"><strong>Prompt recording:</strong> ' + recordingStatusLine(hst) + '</div>';
-    h += '<div class="personality-actions" style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">';
+    h += '<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">';
     h += '<button class="secondary" id="harnessPersBtn" title="Default, one of your harness personality files, Load or Create a new one (session-wide)">Set Harness Personality\u2026</button>';
     h += '<button class="secondary" id="harnessRecBtn" title="Records the harness system prompts to this workspace\'s .vllm\\dsh-system-messages.json - a file of yours; uninstalling the harness runtime does not delete it. Needs a folder open. A running harness starts or stops recording with its next request; OFF also drops queued, not-yet-committed writes on the spot.">' + (hst.recording ? 'Turn Recording OFF' : 'Turn Recording ON') + '</button>';
     h += '<button class="secondary" id="harnessRecOpenBtn" title="Open this workspace\'s .vllm\\dsh-system-messages.json harness recording">Open Recording</button>';
@@ -792,7 +856,7 @@
     // "Load" needs a configured model to write the path onto, so it follows
     // the select's disabled state. No "Active:" echo below: the select above
     // already shows what is active.
-    h += '<div class="personality-actions" style="display:flex;gap:8px;margin-top:6px">';
+    h += '<div style="display:flex;gap:8px;margin-top:6px">';
     h += '<button class="secondary" id="newPersBtn" title="Open a personality template in a new editor - save it wherever you like">+ New</button>';
     h += '<button class="secondary" id="pickPersBtn" title="Attach a personality replacements file to this model"' + (isConfigured ? '' : ' disabled') + '>Load</button>';
     h += '</div>';
@@ -894,6 +958,13 @@
       // `0` is a real value and stays (e.g. streamInactivityTimeout 0 = infinite).
       u[k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
     });
+    // A personality NAME (preset) outranks systemMessageReplacementsFile when the
+    // request is built, so a file typed next to a preset would be silently
+    // ignored. Typing a different file IS the decision to leave the preset: drop
+    // the name so the typed path actually takes effect.
+    if (u.systemMessageReplacementsFile && u.systemMessageReplacementsFile !== (mc.systemMessageReplacementsFile || '')) {
+      u.personality = '';
+    }
     // maxOutputTokens: scalar cap OR comma-separated vector (Output Length
     // dropdown choices). One value → number; several → number[]. Empty input is
     // the '' CLEAR signal (normalizeModelEntry deletes the key → default,
@@ -946,7 +1017,14 @@
       });
       modes[pn] = ps;
     });
-    u.modelModes = modes;
+    // An emptied mode list is an explicit CLEAR, not `{}`: the store maps the
+    // '' signal to key deletion (same rule as defaultParams below), so a model
+    // with every mode removed ships without a vestigial empty `modelModes`.
+    u.modelModes = Object.keys(modes).length ? modes : '';
+    // Invariant: defaultMode must name a key of the modes being saved. The live
+    // sync above usually holds, but a stale selection must never survive into
+    // storage — '' is the CLEAR signal the store deletes.
+    if (u.defaultMode && !Object.keys(modes).includes(u.defaultMode)) u.defaultMode = '';
     const dp = {};
     document.querySelectorAll('[data-dk]').forEach(inp => {
       // Only real controls carry values. dpSection/addDp also stamp data-dk on
@@ -1008,6 +1086,23 @@
     if (btn.classList.contains('remove-param-btn')) { removeParam(btn); e.preventDefault(); return; }
   });
 
+  // The defaultMode dropdown is rendered from the persisted mode list; the
+  // add/rename/remove handlers change the cards LIVE, so the dropdown must
+  // follow or a Save posts a stale defaultMode (a vanished mode, or one that
+  // just lost its new name). Rebuilt from the LIVE .mode-card set: a rename of
+  // the selected entry follows it, a selection that no longer names a card
+  // falls back to "(none)" — the same '' the host maps to a key deletion.
+  function syncDefaultModeSelect(renamedFrom, renamedTo) {
+    const sel = document.querySelector('select[data-f="defaultMode"]');
+    if (!sel) return;
+    let cur = sel.value;
+    if (renamedTo && cur === renamedFrom) cur = renamedTo;
+    const names = [...document.querySelectorAll('.mode-card')].map(c => c.dataset.mn);
+    if (cur && !names.includes(cur)) cur = '';
+    sel.innerHTML = '<option value="">(none)</option>' +
+      names.map(n => '<option value="' + E(n) + '">' + E(n) + '</option>').join('');
+    sel.value = cur;
+  }
   async function addMode() {
     const name = (await webviewPrompt('Mode name (e.g. "Think", "Coding"):') || '').trim();
     if (!name) return;
@@ -1016,6 +1111,7 @@
       return;
     }
     document.getElementById('modesList').insertAdjacentHTML('beforeend', modeCard(name, {}));
+    syncDefaultModeSelect();
     markDirty();
   }
   async function renameMode(btn) {
@@ -1029,11 +1125,12 @@
     }
     card.dataset.mn = nw;
     card.querySelector('.mode-title').textContent = nw;
+    syncDefaultModeSelect(old, nw);
     markDirty();
   }
   async function removeMode(btn) {
     const card = btn.closest('.mode-card');
-    if (await webviewConfirm('Remove mode "' + card.dataset.mn + '"?')) { card.remove(); markDirty(); }
+    if (await webviewConfirm('Remove mode "' + card.dataset.mn + '"?')) { card.remove(); syncDefaultModeSelect(); markDirty(); }
   }
   async function addModeParam(btn) {
     const card = btn.closest('.mode-card');
@@ -1081,26 +1178,39 @@
   async function addDp() {
     const used = [...document.querySelectorAll('[data-dk]')].map(el => el.dataset.dk);
     const avail = Object.entries(S.knownParams).filter(([k]) => !used.includes(k));
-    const pick = await webviewParamPick(avail);
-    if (!pick) return;
-    const list = document.getElementById('dpList');
-    const div = document.createElement('div'); div.className = 'field-param'; div.dataset.dk = pick.key;
-    if (pick.info.type === 'json')
-      div.innerHTML = '<label>' + E(pick.info.label) + '</label><textarea data-dk="' + E(pick.key) + '">{}</textarea>' +
-        '<button class="secondary remove-param-btn" data-dk="' + E(pick.key) + '">⊗</button>';
-    else if (pick.info.options)
-      div.innerHTML = '<label>' + E(pick.info.label) + '</label><select data-dk="' + E(pick.key) + '">' +
+    let key, info;
+    if (avail.length) {
+      const pick = await webviewParamPick(avail);
+      if (!pick) return;
+      key = pick.key; info = pick.info;
+    } else {
+      // Every known parameter is in use — fall back to a free-form name, exactly
+      // like addModeParam: a server flag we do not know about stays reachable.
+      key = (await webviewPrompt('Parameter name (snake_case):') || '').trim();
+      if (!key) return;
+      if (used.includes(key)) {
+        await webviewAlert('Parameter "' + key + '" already exists.');
+        return;
+      }
+      info = { label: key, type: 'number' };
+    }
+    const div = document.createElement('div'); div.className = 'field-param'; div.dataset.dk = key;
+    if (info.type === 'json')
+      div.innerHTML = '<label>' + E(info.label) + '</label><textarea data-dk="' + E(key) + '">{}</textarea>' +
+        '<button class="secondary remove-param-btn" data-dk="' + E(key) + '">⊗</button>';
+    else if (info.options)
+      div.innerHTML = '<label>' + E(info.label) + '</label><select data-dk="' + E(key) + '">' +
         '<option value="">(auto)</option>' +
-        pick.info.options.map(o => '<option value="' + E(o) + '">' + E(o) + '</option>').join('') +
+        info.options.map(o => '<option value="' + E(o) + '">' + E(o) + '</option>').join('') +
         '</select>' +
-        '<button class="secondary remove-param-btn" data-dk="' + E(pick.key) + '">⊗</button>';
-    else if (pick.info.type === 'string')
-      div.innerHTML = '<label>' + E(pick.info.label) + '</label><input type="text" data-dk="' + E(pick.key) + '">' +
-        '<button class="secondary remove-param-btn" data-dk="' + E(pick.key) + '">⊗</button>';
+        '<button class="secondary remove-param-btn" data-dk="' + E(key) + '">⊗</button>';
+    else if (info.type === 'string')
+      div.innerHTML = '<label>' + E(info.label) + '</label><input type="text" data-dk="' + E(key) + '">' +
+        '<button class="secondary remove-param-btn" data-dk="' + E(key) + '">⊗</button>';
     else
-      div.innerHTML = '<label>' + E(pick.info.label) + '</label><input type="number" data-dk="' + E(pick.key) + '" step="any">' +
-        '<button class="secondary remove-param-btn" data-dk="' + E(pick.key) + '">⊗</button>';
-    list.appendChild(div);
+      div.innerHTML = '<label>' + E(info.label) + '</label><input type="number" data-dk="' + E(key) + '" step="any">' +
+        '<button class="secondary remove-param-btn" data-dk="' + E(key) + '">⊗</button>';
+    document.getElementById('dpList').appendChild(div);
     markDirty();
   }
   function webviewParamPick(avail) {

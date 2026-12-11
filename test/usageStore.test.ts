@@ -60,6 +60,97 @@ async function freshStore(): Promise<void> {
   S = await import('../src/vscode/state/usageStore.js');
 }
 
+describe('recordExternalRequest — day bucket follows the request timestamp', () => {
+  beforeEach(freshStore);
+
+  // External ingestion replays traffic that completed EARLIER (the OpenRouter
+  // usage poller). Bucketing by the clock at fold time landed every replayed
+  // request in Today, inflating the daily rows, the cost-per-day chart and the
+  // "started X ago" label while all-time totals stayed right.
+
+  it('buckets yesterday\'s traffic under yesterday, leaving Today at zero', async () => {
+    const m = makeMemento();
+    S.initUsageStore({ globalState: m.memento, subscriptions: [] } as any, output);
+    const yesterdayTs = Date.now() - 24 * 60 * 60 * 1000;
+
+    S.recordExternalRequest(req({ timestamp: yesterdayTs, actualCost: 0.25 }));
+    await flushWrites(m, 1);
+
+    // The dashboard's Today rows stay empty.
+    expect(S.getServerUsage(url).today).toEqual({});
+    expect(S.getServerCost(url).today).toEqual({});
+    // Nothing was lost: the all-time planes carry the traffic.
+    expect(S.getServerUsage(url).allTime['m1']).toEqual({ prompt: 100, completion: 50, cached: 10, reasoning: 5 });
+    expect(S.getServerCost(url).allTime['m1']).toBeCloseTo(0.25, 10);
+    // And it landed in yesterday's buckets, tokens and cost alike.
+    const y = todayKey(yesterdayTs);
+    expect(y).not.toBe(todayKey());
+    expect(m.stored.days[y][url]['m1'].prompt).toBe(100);
+    expect(m.stored.daysCost[y][url]['m1']).toBeCloseTo(0.25, 10);
+    expect(m.stored.days[todayKey()]).toBeUndefined();
+    // "Started" follows the record, matching mergeStartedAt's min semantics.
+    expect(S.getModelStartedAt(url, 'm1')).toBe(yesterdayTs);
+  });
+
+  it('keeps traffic older than the retention window out of the day buckets', async () => {
+    const m = makeMemento();
+    S.initUsageStore({ globalState: m.memento, subscriptions: [] } as any, output);
+    const ancientTs = Date.now() - 200 * 24 * 60 * 60 * 1000; // > RETENTION_DAYS
+
+    S.recordExternalRequest(req({ timestamp: ancientTs, actualCost: 0.25 }));
+    await flushWrites(m, 1);
+
+    // allTime always accumulates — retention applies to the day planes only.
+    expect(S.getServerUsage(url).allTime['m1'].prompt).toBe(100);
+    expect(S.getServerCost(url).allTime['m1']).toBeCloseTo(0.25, 10);
+    // No expired bucket was written — not under its own key, not as a bonus
+    // "today" bucket that the next merge would prune again anyway.
+    expect(S.getServerUsage(url).today).toEqual({});
+    expect(Object.keys(m.stored.days)).toEqual([]);
+    expect(Object.keys(m.stored.daysCost)).toEqual([]);
+  });
+
+  it('folds a record with an unusable timestamp into today', async () => {
+    const m = makeMemento();
+    S.initUsageStore({ globalState: m.memento, subscriptions: [] } as any, output);
+
+    S.recordExternalRequest(req({ timestamp: 0, promptTokens: 7 }));
+    await flushWrites(m, 1);
+
+    expect(S.getServerUsage(url).today['m1'].prompt).toBe(7);
+    expect(m.stored.days[todayKey()][url]['m1'].prompt).toBe(7);
+    expect(typeof S.getModelStartedAt(url, 'm1')).toBe('number');
+  });
+
+  it('clamps a clock-skewed FUTURE timestamp into today\'s bucket', async () => {
+    // Retention prunes keys BEFORE the cutoff only, so a bucket stamped by a
+    // machine whose clock runs ahead (a replayed record, a skewed harness host)
+    // could never be pruned again: `2027-…` would sit in the persisted blob
+    // forever as a phantom day in the daily rows and the cost-per-day chart.
+    // A future timestamp therefore clamps down to "now".
+    const m = makeMemento();
+    S.initUsageStore({ globalState: m.memento, subscriptions: [] } as any, output);
+    const futureTs = Date.now() + 365 * 86_400_000;
+    expect(todayKey(futureTs)).not.toBe(todayKey()); // sanity: really another day
+
+    S.recordExternalRequest(req({ timestamp: futureTs, actualCost: 0.25 }));
+    await flushWrites(m, 1);
+
+    // Nothing was lost — the traffic still counts.
+    expect(S.getServerUsage(url).allTime['m1'].prompt).toBe(100);
+    expect(S.getServerCost(url).allTime['m1']).toBeCloseTo(0.25, 10);
+    // Today is the only day key in the blob: tokens and cost alike, no future key.
+    expect(Object.keys(m.stored.days)).toEqual([todayKey()]);
+    expect(Object.keys(m.stored.daysCost)).toEqual([todayKey()]);
+    expect(m.stored.days[todayKey()][url]['m1'].prompt).toBe(100);
+    expect(m.stored.daysCost[todayKey()][url]['m1']).toBeCloseTo(0.25, 10);
+    expect(S.getServerUsage(url).today['m1'].prompt).toBe(100);
+    expect(S.getServerCost(url).today['m1']).toBeCloseTo(0.25, 10);
+    // The "started X ago" stamp clamps too — it can never claim the future.
+    expect(S.getModelStartedAt(url, 'm1')).toBeLessThanOrEqual(Date.now());
+  });
+});
+
 describe('recordRequest — last request + accumulation', () => {
   beforeEach(freshStore);
 

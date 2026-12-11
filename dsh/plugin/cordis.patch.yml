@@ -17,3 +17,17 @@
       config: {}
     - id: web-search-vllmc
       name: '@fuzzifikation/dsh-adapter-vllmc/search'
+    - id: subagent-models-vllmc
+      name: '@fuzzifikation/dsh-adapter-vllmc/subagent-models'
+
+# Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
+# "Model selection" card: starts ON when any-to-any default is active so users
+# see the live default honestly and can toggle OFF or uncheck models in one
+# click (writing a user override outside our generated block). Removing that
+# user override row hands control back to subagent-models-vllmc.
+- id: subagent-model-selection-settings
+  config:
+    enabled: !!js >-
+      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); return d.subagentAllowAllByDefault !== false && Array.isArray(d.config?.models) && d.config.models.some((m) => typeof m?.id === 'string' && m.id.length > 0); } catch { return false; } })()
+    allowedModels: !!js >-
+      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d.subagentAllowAllByDefault === false) return []; const seen = new Set(); const out = []; for (const m of d.config?.models ?? []) { if (typeof m?.id === 'string' && m.id && !seen.has(m.id)) { seen.add(m.id); out.push({ provider: 'vllmc', model: m.id }); } } return out; } catch { return []; } })()

@@ -77,6 +77,11 @@ export function registerOpenDeepDiveCommand(
     // /metrics, so the panel would be all empty rows. Guard even though the
     // context menu already hides it for non-vLLM servers (defense in depth).
     if (serverType !== 'vllm') {
+      // A panel opened while this entry was still vLLM is now unrefreshable —
+      // this command is its only refresh gesture and the guard just refused it.
+      // Drop the ghost instead of leaving stale metrics on screen.
+      const stalePanel = openPanels.get(entry.id);
+      if (stalePanel) stalePanel.panel.dispose(); // onDidDispose clears the map
       vscode.window.showInformationMessage(
         `Deep-Dive is a vLLM-only view. ${serverType} servers don't expose vLLM metrics (KV cache, throughput, TTFT).`
       );

@@ -756,6 +756,151 @@ describe('server type detection (via refreshWebview)', () => {
   });
 });
 
+// Cluster D regressions: the form RENDERS the systemMessageCapture toggle and
+// the harness card, so config changes to those sections must refresh it (a
+// toggle from Settings or another window used to leave a stale checkbox ON/OFF
+// until some unrelated write landed). And a collapsed (hidden) view must not
+// keep the metrics poll loop alive — the dashboard's visibility lifecycle,
+// mirrored here (see the provider's viewVisible/refreshGeneration docs).
+describe('ServerSettingsViewProvider config listener + visibility lifecycle', () => {
+  let provider: ServerSettingsViewProvider;
+  let mockContext: any;
+
+  beforeEach(() => {
+    resetOpenRouterCaches();
+    clearRuntimeLimitsCache();
+    mockContext = {
+      extensionUri: { fsPath: 'extension' },
+      globalStorageUri: { fsPath: 'global-storage' },
+      subscriptions: [],
+      secrets: { get: () => Promise.resolve(undefined), store: () => Promise.resolve(), delete: () => Promise.resolve() },
+    };
+    provider = new ServerSettingsViewProvider(mockContext, { appendLine: vi.fn(), dispose: vi.fn() } as any);
+  });
+
+  afterEach(() => {
+    provider.dispose();
+    vi.restoreAllMocks();
+    vscode.workspace._mockConfig = {};
+  });
+
+  /** Minimal WebviewView double: captures the listeners the provider registers
+   *  so a test can drive 'ready', visibility flips, disposal, and config events. */
+  function makeView(visible = true) {
+    const messageHandlers: Array<(msg: any) => void> = [];
+    const visibilityHandlers: Array<() => void> = [];
+    const disposeHandlers: Array<() => void> = [];
+    const view: any = {
+      visible,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'vscode-webview:',
+        asWebviewUri: (u: unknown) => u,
+        postMessage: vi.fn().mockResolvedValue(true),
+        onDidReceiveMessage: (l: (msg: any) => void) => { messageHandlers.push(l); return { dispose: vi.fn() }; },
+      },
+      onDidChangeVisibility: (l: () => void) => { visibilityHandlers.push(l); return { dispose: vi.fn() }; },
+      onDidDispose: (l: () => void) => { disposeHandlers.push(l); return { dispose: vi.fn() }; },
+    };
+    return { view, messageHandlers, visibilityHandlers, disposeHandlers };
+  }
+
+  it('refreshes on systemMessageCapture and harness config changes, and ignores unrelated sections', () => {
+    const configListeners: Array<(e: any) => void> = [];
+    vi.spyOn(vscode.workspace, 'onDidChangeConfiguration').mockImplementation(((l: any) => {
+      configListeners.push(l);
+      return { dispose: vi.fn() };
+    }) as any);
+    const refreshSpy = vi.spyOn(provider as any, 'refreshWebview').mockResolvedValue(undefined);
+    provider.resolveWebviewView(makeView().view);
+    expect(configListeners).toHaveLength(1);
+
+    // Real ConfigurationChangeEvent semantics: a change UNDER a section also
+    // affects the section itself (prefix match).
+    const fire = (changed: string) =>
+      configListeners[0]({ affectsConfiguration: (section: string) => changed === section || changed.startsWith(section + '.') });
+
+    fire('vllm-copilot.systemMessageCapture');
+    fire('vllm-copilot.harness.personality');
+    fire('vllm-copilot.models');
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
+
+    // Unrelated sections still must not tear the form down.
+    fire('vllm-copilot.logLevel');
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('hiding releases the metrics subscriptions; showing re-subscribes and refreshes', async () => {
+    vscode.workspace._mockConfig = {
+      get: (key: string) => key === 'models'
+        ? []
+        : key === 'servers' ? [{ id: 'vis-srv', serverUrl: 'http://vis:8000' }] : undefined,
+      update: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    const { view, messageHandlers, visibilityHandlers } = makeView();
+    provider.resolveWebviewView(view);
+    // The real webview posts 'ready' after boot - drive the full path.
+    await messageHandlers[0]({ type: 'ready' });
+    const sub = (provider as any).engineSubs.get('vis-srv');
+    expect(sub).toBeDefined();
+    // vi.spyOn keeps calling through - the engine REALLY releases the sub,
+    // exactly as on a real hide; the spy only proves this view pulled the trigger.
+    const disposeSpy = vi.spyOn(sub, 'dispose');
+
+    // Hide: the subscription this view kept alive is released, and the entry
+    // fingerprints go too (a re-show must re-subscribe cleanly, not dedup
+    // against stale bookkeeping).
+    view.visible = false;
+    visibilityHandlers[0]();
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect((provider as any).engineSubs.size).toBe(0);
+    expect((provider as any).engineEntryFp.size).toBe(0);
+
+    // Show again: re-subscribed, and the view re-renders.
+    const postsBefore = view.webview.postMessage.mock.calls.length;
+    view.visible = true;
+    visibilityHandlers[0]();
+    await vi.waitFor(() => expect((provider as any).engineSubs.size).toBe(1));
+    await vi.waitFor(() => expect(view.webview.postMessage.mock.calls.length).toBeGreaterThan(postsBefore));
+  });
+
+  it('disposing the view invalidates a refresh that is mid-await, so a dead webview never subscribes', async () => {
+    // The hide path already aborts mid-await refreshes; disposal must too. A
+    // refresh that cleared the entry guard and is suspended on `await
+    // getConfig()` would otherwise resume against a webview that no longer
+    // exists and hand the metrics engine a subscriber nobody will ever release.
+    vscode.workspace._mockConfig = {
+      get: (key: string) => key === 'models'
+        ? []
+        : key === 'servers' ? [{ id: 'dead-srv', serverUrl: 'http://dead:8000' }] : undefined,
+      update: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    const { view, disposeHandlers } = makeView();
+    provider.resolveWebviewView(view);
+    (provider as any).isWebviewReady = true;
+    expect(disposeHandlers).toHaveLength(1);
+
+    // Same synchronous turn: the refresh suspends at `await getConfig()`, THEN
+    // the disposal lands — exactly the interleaving the abort has to survive.
+    const inflight = (provider as any).refreshWebview();
+    disposeHandlers[0]();
+    await inflight;
+
+    expect((provider as any).view).toBeUndefined();
+    // Observable proof the continuation aborted: it never subscribed for the
+    // dead view, and it never posted data to it.
+    expect((provider as any).engineSubs.size).toBe(0);
+    expect(view.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'data' }));
+  });
+});
+
 describe('personalityTemplate (+ New seed content)', () => {
   // Real breakage caught: the template is generated JSON (a copy of the Raw
   // preset) shipped to every user who clicks the button. Pinning: valid JSON,

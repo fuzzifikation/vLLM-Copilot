@@ -355,6 +355,12 @@
         "title": "Open Harness Recording",
         "category": "DeepSeek Harness",
         "icon": "$(output)"
+      },
+      {
+        "command": "vllm-copilot.harness.addCopilotModels",
+        "title": "Add GitHub Copilot Models…",
+        "category": "DeepSeek Harness",
+        "icon": "$(github)"
       }
     ],
     "menus": {
@@ -636,7 +642,7 @@
                     }
                   ],
                   "default": 4096,
-                  "markdownDescription": "Output budget. **Number** = single cap, no dropdown. **Array** = ordered response-length choices (strictly descending, FIRST element = default and desired budget) shown as an **Output Length** dropdown in the model picker. Array entries above the model's ceiling are dropped; fewer than two usable values = no dropdown. When the dropdown exists, the user's pick owns `max_tokens` **and** the advertised output budget; a shorter pick grows the prompt budget. Always clamped to the context window and the server-reported output ceiling. **Default: 4096.**"
+                  "markdownDescription": "Output budget. **Number** = single cap, no dropdown. **Array** = ordered response-length choices (FIRST element = default and desired budget and may be any size, remaining entries strictly descending, no duplicates) shown as an **Output Length** dropdown in the model picker. Array entries above the model's ceiling are dropped; fewer than two usable values = no dropdown. When the dropdown exists, the user's pick owns `max_tokens` **and** the advertised output budget; a shorter pick grows the prompt budget. Always clamped to the context window and the server-reported output ceiling. **Default: 4096.**"
                 },
                 "maxInputTokens": {
                   "type": "number",
@@ -956,6 +962,11 @@
             "type": "boolean",
             "default": false,
             "markdownDescription": "**DeepSeek Harness only** - record the harness's system prompts (received text, delivered text, matched rules) to the workspace file `.vllm/dsh-system-messages.json` - the harness' own recording, kept strictly separate from Copilot's `#vllm-copilot.systemMessageCapture#`, which keeps writing the workspace's `.vllm/system-messages.json`. Recordings belong to your workspace: with no folder open there is no destination and recording stays off (never written to some other location as a fallback), and uninstalling the harness runtime does NOT delete them. Nothing leaves this machine; the running harness re-checks consent at every request, so switching OFF stops recording with the next request - no restart. Use **DeepSeek Harness: Toggle Harness Prompt Recording** / **Open Harness Recording** instead of editing this by hand."
+          },
+          "vllm-copilot.harness.subagentAllowAllByDefault": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "**DeepSeek Harness only** - allow any model in the harness to delegate subagents to any other configured model (`vllmc` local + OpenRouter, GitHub Copilot, and any BYOK provider added in DeepSeek Harness) by default, on every new session. Turn OFF to restore vanilla DeepSeek Harness behavior (subagents locked to the parent session's model until enabled per-model). For fine-grained per-model checkboxes, explicit opt-out, or recursion/parallelism limits, open **Plugins → Official → Subagent** inside the DeepSeek Harness UI - any Save there overrides this default."
           }
         }
       }
@@ -1013,7 +1024,8 @@
     "jsdom": "^31.0.0",
     "license-checker-rseidelsohn": "^5.0.1",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "yaml": "^2.9.1"
   },
   "dependencies": {
     "best-effort-json-parser": "^1.5.1",

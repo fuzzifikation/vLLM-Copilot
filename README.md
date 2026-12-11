@@ -263,7 +263,7 @@ Copilot keeps taking controls away, and editors such as VSCodium ship no Copilot
 3. **Open:** press **Open Harness** in the section, or click the whale pill in the status bar. The harness arrives as a tab in the editor with no browser chrome, its tab named after the conversation it shows. A registry or harness-setting change reaches it through a draining restart that waits for your in-flight request; **Open Another Harness View** gives you a second conversation on the same harness, and **Show Harness Logs** shows what it is doing.
 4. **It needs no Copilot:** in VSCodium, installed from Open VSX, the same four steps give you a complete agent on your own servers.
 
-**What it is.** Plain `@deepseek-ai/dsh`, never forked and never patched, running in its own Node process and loading its plugins from this extension: the model adapter and the web-search provider. That adapter routes every generation through the same request pipeline Copilot uses, which is where your model modes, sampling parameters, output budgets, headers and token accounting live - plus the harness's own session personality: one of the four bundled voices or a find/replace file of yours, session-wide and independent of Copilot's per-model presets, which are never selected automatically for dsh (**Set Harness Personality…**). The agent can also reach your editor: open files and diffs, read diagnostics, run commands in your terminal, ask you a question. It reaches the web too, with no account and no API key: **web search** asks DuckDuckGo first and Bing behind it, and a query goes to that one engine and never to DeepSeek. It is in alpha, and **Report an Issue** in that section is what it runs on. Architecture, owner rulings and verification gates: [docs/harness.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness.md).
+**What it is.** Plain `@deepseek-ai/dsh`, never forked and never patched, running in its own Node process and loading its plugins from this extension: the model adapter, the web-search provider, and default any-to-any subagent model routing across all configured providers (overridable per-model in **Plugins → Official → Subagent** inside the harness UI, or turned off via `vllm-copilot.harness.subagentAllowAllByDefault`). That adapter routes every generation through the same request pipeline Copilot uses, which is where your model modes, sampling parameters, output budgets, headers and token accounting live - plus the harness's own session personality: one of the four bundled voices or a find/replace file of yours, session-wide and independent of Copilot's per-model presets, which are never selected automatically for dsh (**Set Harness Personality…**). The agent can also reach your editor: open files and diffs, read diagnostics, run commands in your terminal, ask you a question. It reaches the web too, with no account and no API key: **web search** asks DuckDuckGo first and Bing behind it, and a query goes to that one engine and never to DeepSeek. It is in alpha, and **Report an Issue** in that section is what it runs on. Architecture, owner rulings and verification gates: [docs/harness.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness.md).
 
 #### Can I add other providers inside the harness?
 
@@ -288,6 +288,12 @@ The verified door is the profile's own patch layer, `dsh-home/profiles/vllmc/cor
 Routes apply on the next request, no harness restart needed. The installed pi-ai catalogs (OpenAI, Anthropic, and the rest) are configured the same way, and dsh has a Models settings page too; the patch layer is the path we verified end to end.
 
 The honest boundary: **usage accounting only sees traffic that passes through vLLM-Copilot.** The dashboard totals come from our adapter, so a turn routed through pi-ai spends tokens you track on your own side. The registry also stays first-class by architecture rather than marketing: the harness boots through it, so zero-config personalities, served-model filtering and the token ledger ride that door alone.
+
+#### Can I bring my GitHub Copilot models into the harness?
+
+Yes - **DeepSeek Harness: Add GitHub Copilot Models…** in the command palette opens that door for you. It runs GitHub's own device sign-in (the same flow the editor's Copilot uses): leave the one question about the domain empty for **github.com**, or answer it with **your company's GitHub Enterprise domain** if your Copilot seat lives there - a personal access token does not work for this API, GitHub refuses it, which is exactly why the command drives the device flow instead. You then approve a short code in your browser, and the command stores the sign-in in the harness credential store (owner-only file, renews itself) and writes the provider row into the profile's own patch layer for you - no YAML editing, and no endpoint or token ever appears in a config file, because both travel with the stored sign-in. The models of **your plan's picker** (whichever of them this runtime's catalog already knows) appear in the harness model selector grouped as "GitHub Copilot" once the harness restarts - the command offers the restart right after writing the row; the sign-in itself is live immediately. Re-run the command anytime to renew the sign-in or refresh the list after a plan change; re-running never touches anything else in the patch layer.
+
+The same honest boundary as any pi-ai door: Copilot usage is billed by your GitHub plan (or your company's enterprise billing) and never appears in the dashboard totals.
 
 ### Model Settings
 Open it with the **V** icon in the activity bar (left sidebar); it sits below the DeepSeek Harness section.
@@ -334,10 +340,6 @@ A visual editor for per-model configuration, no `settings.json` required:
 <img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/model-mode.png" width="100%" alt="Model mode picker showing different configurations">
 
 <em>Switch model modes in the Copilot model picker: reasoning rungs carry VS Code's own effort labels (High, Extra High, None), behavior modes keep their own name.</em>
-
-<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/OutputLength_Picker_Workaround.png" width="100%" alt="Model list hover card showing the Output Length chip to click">
-
-<em>Dropdown not showing right after an update? Open the model list and click the <b>Output Length</b> chip (arrow). One click heals VS Code's stale picker snapshot.</em>
 
 </td>
 </tr>

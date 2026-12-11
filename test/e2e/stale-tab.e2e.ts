@@ -13,8 +13,8 @@
  *
  * Everything here goes through the real command, the real served-urls file
  * and real browser tabs, in the real extension host. Ported from the retired
- * standalone bridge (docs/extension-merger-plan.md); the harness history now
- * lives in THIS extension's own globalStorage.
+ * standalone bridge; the harness history now lives in THIS extension's own
+ * globalStorage.
  */
 import * as assert from 'node:assert/strict';
 import * as http from 'node:http';

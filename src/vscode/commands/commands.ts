@@ -22,7 +22,8 @@ import { promptForServerAuth } from './serverAuth.js';
 import { refreshEngineHeaders } from '../ui/vllmMetrics.js';
 import { updateDeepDiveTitle } from '../ui/deepDiveView.js';
 import { resetUsage, getServersWithUsage } from '../state/usageStore.js';
-import { normalizeServerUrl, sanitizeRequestHeaders, sameHeaders, isOpenRouterUrl } from '../../core/config/serverCore.js';
+import { normalizeServerUrl, sanitizeRequestHeaders, isOpenRouterUrl } from '../../core/config/serverCore.js';
+import { storedHeadersMatchExactly } from './addServerCore.js';
 
 /**
  * Run a settings write so a rejection never escapes as VS Code's anonymous
@@ -129,15 +130,20 @@ export function registerUpdateServerAuthCommand(
     const transitions: Array<{ id: string; to: Record<string, string> }> = [];
     for (const { i } of targetIdx) {
       const current = currentServers[i];
-      // Sanitize BOTH sides. Stored headers come from hand-editable settings and
-      // may carry blocked names or a second spelling (`authorization` next to
-      // the `Authorization` this prompt produces). Merging raw would persist both
-      // spellings and send a doubled auth header. Sanitizing the merge result
+      // Sanitize BOTH sides of the MERGE. Stored headers come from hand-editable
+      // settings and may carry blocked names or a second spelling (`authorization`
+      // next to the `Authorization` this prompt produces). Merging raw would persist
+      // both spellings and send a doubled auth header. Sanitizing the merge result
       // makes the freshly entered value win the collision (last occurrence wins).
-      const existingHeaders = sanitizeRequestHeaders(current.requestHeaders ?? {});
+      // The WRITE GATE, though, compares against the RAW entry: the sanitized
+      // baseline collapses a stored duplicate before the merge even sees it, so
+      // re-entering the still-current key reported "no changes" and left the
+      // superseded secret in settings.json (see storedHeadersMatchExactly).
+      const rawHeaders = current.requestHeaders;
+      const existingHeaders = sanitizeRequestHeaders(rawHeaders ?? {});
       const merged = mergeAuthHeaders(existingHeaders, combinedHeaders) ?? existingHeaders;
       const nextHeaders = sanitizeRequestHeaders(merged);
-      if (!sameHeaders(nextHeaders, existingHeaders)) {
+      if (!storedHeadersMatchExactly(rawHeaders, nextHeaders)) {
         updatedServers[i] = { ...current, requestHeaders: nextHeaders };
         transitions.push({ id: current.id, to: nextHeaders });
       }
@@ -436,7 +442,8 @@ export function registerRemoveServerCommand(
     // dialog was open. Match by id (not a stale index) so a concurrent edit
     // can't drop the wrong entry — and can only ever drop this one.
     const currentServers = readServers();
-    if (!currentServers.some(s => s.id === serverId)) {
+    const idx = currentServers.findIndex(s => s.id === serverId);
+    if (idx < 0) {
       vscode.window.showInformationMessage(`Server "${label}" was already removed.`);
       return;
     }
@@ -453,7 +460,11 @@ export function registerRemoveServerCommand(
       );
       return;
     }
-    if (!(await attemptWrite(outputChannel, 'Remove Server', () => writeServers(currentServers.filter(s => s.id !== serverId))))) return;
+    // Splice the ONE addressed entry: a hand-edited duplicate-id twin below it
+    // stays put, exactly as the confirmation dialog promised.
+    const kept = currentServers.slice();
+    kept.splice(idx, 1);
+    if (!(await attemptWrite(outputChannel, 'Remove Server', () => writeServers(kept)))) return;
     _provider.clearCache();
     outputChannel.appendLine(`[INFO] Removed server "${serverId}" (${label}).`);
     vscode.window.showInformationMessage(`Removed server "${label}".`);

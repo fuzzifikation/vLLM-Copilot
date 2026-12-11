@@ -60,7 +60,3 @@ OpenRouter's public [rankings](https://openrouter.ai/rankings) attribute traffic
 ```
 
 These are only for attribution and rankings. Chat works fine without them, and most users can ignore this.
-
-## Architecture notes
-
-For how the integration is built (data flow, provider handling, per-provider limits), see [openrouter-integration.md](openrouter-integration.md).

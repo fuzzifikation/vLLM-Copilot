@@ -140,6 +140,7 @@ try {
   writeFileSync(dumpFile, dumped.stdout)
   if (!dumped.stdout.includes('vllmc-adapter')) fail('composed tree missing the vllmc-adapter bundle row', dumped)
   if (!dumped.stdout.includes('web-search-vllmc')) fail('composed tree missing the web-search-vllmc bundle row', dumped)
+  if (!dumped.stdout.includes('subagent-models-vllmc')) fail('composed tree missing the subagent-models-vllmc bundle row', dumped)
 
   const overlay = path.join(work, 'overlay.yml')
   const gen = run(process.execPath, [path.join(root, 'scripts', 'harness', 'generate-overlay.mjs'), '--dump', dumpFile, '--out', overlay, '--model', 'probe'])

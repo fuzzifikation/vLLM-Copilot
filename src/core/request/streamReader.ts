@@ -29,9 +29,15 @@ interface StreamReaderOptions {
  * line (\n\n) to mark the end of an event. OpenAI/vLLM servers send each
  * "data:" line followed by a single \n, without empty lines between events.
  * This prepends \n before each "data:" line to create proper event boundaries.
+ *
+ * Only LINE STARTS qualify: a chunk is an arbitrary byte slice, so its first
+ * characters can be the literal `data:` inside a JSON payload — injecting there
+ * truncates the event and silently drops content. `atLineStart` gates the index-0
+ * case; the lookbehind covers internal occurrences and cannot match at index 0.
  */
-function normalizeSSE(text: string): string {
-  return text.replace(/^data:/gm, '\ndata:');
+function normalizeSSE(text: string, atLineStart: boolean): string {
+  const out = text.replace(/(?<=[\r\n])data:/g, '\ndata:');
+  return atLineStart && out.startsWith('data:') ? `\n${out}` : out;
 }
 
 /**
@@ -138,6 +144,9 @@ export async function* readSseStream(
   }
   try {
     const decoder = new TextDecoder();
+    // Does the NEXT chunk begin at a line start? True at the top of the stream and
+    // after any chunk ending in a newline (vLLM's usual one-line flush). See normalizeSSE.
+    let atLineStart = true;
 
     while (true) {
       if (signal.aborted) {
@@ -228,7 +237,11 @@ export async function* readSseStream(
       if (value && value.length > 0) {
         const chunkText = decoder.decode(value, { stream: !done });
         if (chunkText) {
-          parser.feed(normalizeSSE(chunkText));
+          parser.feed(normalizeSSE(chunkText, atLineStart));
+          // Only a NON-EMPTY decoded chunk may move the flag: a multibyte
+          // character split across chunks decodes to '' and would otherwise
+          // reset a genuine line start to false, corrupting the next boundary.
+          atLineStart = /[\r\n]$/.test(chunkText);
         }
       }
 

@@ -52,9 +52,18 @@ function isRecord(value: unknown): value is ExternalRequestRecord {
 function parseOutboxRecord(raw: unknown): ExternalRequestRecord | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined
   const v = raw as Record<string, unknown>
+  // A record that finished before a reset must not be folded in after it, and
+  // the ledger compares `recordedAt` against the barrier. `now` is the one
+  // value that guarantees the wrong answer: a record whose writer omitted the
+  // field would always look fresher than every barrier, so it pays out tokens
+  // the user already cleared. Its own request timestamp is the truth the writer
+  // had, so that is what stands in; `now` remains only for a record that
+  // carries neither, which `isRecord` rejects below anyway.
+  const stamp = (v.lastRequest as Record<string, unknown> | undefined)?.timestamp
+  const fallback = typeof stamp === 'number' && Number.isFinite(stamp) && stamp > 0 ? new Date(stamp).toISOString() : new Date().toISOString()
   const candidate = {
     recordId: typeof v.recordId === 'string' ? v.recordId : '',
-    recordedAt: typeof v.recordedAt === 'string' ? v.recordedAt : new Date().toISOString(),
+    recordedAt: typeof v.recordedAt === 'string' && v.recordedAt.length > 0 ? v.recordedAt : fallback,
     request: v.lastRequest,
   }
   return isRecord(candidate) ? candidate : undefined
@@ -84,37 +93,121 @@ export function emptyOutcome(): IngestOutcome {
 }
 
 interface Pending {
+  /** The path this pass owns: the claimed file, or the original when claiming failed. */
   file: string
+  /** The original `.json` path, to hand a deferred record back by rename. */
+  original: string
   record?: ExternalRequestRecord
   problem?: string
 }
 
-/** Read candidate files. `.tmp` leftovers from a crashed write are ignored. */
-function readPending(outboxDir: string): Pending[] {
+/**
+ * Claimed file names look like `<original>.<pid>.claimed`. The suffix ends in
+ * `.claimed`, never `.json`, so no window's scan ever reads a record another
+ * window is mid-handoff on, and the pid tells the next pass whose claim it
+ * was: live windows still work on theirs, dead windows abandoned theirs.
+ */
+const CLAIMED = /^(.*)\.(\d+)\.claimed$/
+
+/**
+ * Signal 0 probes existence without touching the process; EPERM means the pid
+ * exists but belongs to someone else, which is still alive. Lives here rather
+ * than in `supervisor.ts` because that module already imports this one for
+ * `drainActiveRequests` — a value import back would close a circular edge (the
+ * no-circular law in `.dependency-cruiser.cjs`).
+ */
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/**
+ * Rename the abandoned claims of dead windows back into the pool. A file
+ * claimed by a process that no longer exists can never be settled by that
+ * process, and leaving it alone hides the record from every later pass (those
+ * scan `.json` only) - the user's tokens would go permanently unpaid.
+ *
+ * @returns whether anything was recovered (the caller rescans to catch it).
+ */
+function reclaimAbandoned(outboxDir: string, names: string[]): boolean {
+  let recovered = false
+  for (const name of names) {
+    const m = CLAIMED.exec(name)
+    if (!m) continue
+    const pid = Number(m[2])
+    if (isProcessAlive(pid)) continue
+    try {
+      renameSync(path.join(outboxDir, name), path.join(outboxDir, m[1]))
+      recovered = true
+    } catch {
+      /* lost the race with another window's sweep: either outcome is fine */
+    }
+  }
+  return recovered
+}
+
+/**
+ * Read candidate files (`.tmp` leftovers from a crashed write are ignored),
+ * CLAIMING each by atomic rename first: every window of this installation polls
+ * the same outbox, and whoever wins the rename owns the record for this pass —
+ * the loser's rename hits ENOENT and it moves on.
+ *
+ * A claim that fails for any other reason (Windows answers `EPERM` while the
+ * writer still holds the file open) is transient, not corrupt: the file never
+ * left the pool, so it stays there for the next pass. Reporting it as a problem
+ * would quarantine a good record, leaving the user's tokens unpaid with no
+ * diagnostic pointing at why.
+ */
+function readPending(outboxDir: string, log: IngestLog): Pending[] {
   let names: string[]
   try {
     names = readdirSync(outboxDir)
   } catch {
     return [] // no outbox yet = nothing ingested, not an error
   }
+  // A crashed window's claims come back first; rescan so the recovered
+  // records ride THIS pass, not the one after the next timer fires.
+  if (reclaimAbandoned(outboxDir, names)) {
+    try {
+      names = readdirSync(outboxDir)
+    } catch {
+      return []
+    }
+  }
   const pending: Pending[] = []
   for (const name of names.filter((n) => n.endsWith('.json'))) {
-    const file = path.join(outboxDir, name)
+    const original = path.join(outboxDir, name)
+    const file = `${original}.${process.pid}.claimed`
+    try {
+      renameSync(original, file)
+    } catch (err) {
+      // ENOENT is the loss of the claim race (another window owns that record);
+      // anything else is a transient denial, said once and retried next pass.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log.warn(`outbox record is not claimable yet, retrying next pass (${name}): ${(err as Error).message}`)
+      }
+      continue
+    }
     let text: string
     try {
       text = readFileSync(file, 'utf8')
     } catch (err) {
-      // Vanishing between readdir and read means another pass (or a restart
-      // sweep) already took it. Anything else is worth a line in the log.
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') pending.push({ file, problem: `read failed: ${(err as Error).message}` })
+      // Vanishing between claim and read means an outside hand cleared the
+      // outbox (the supervisor's ghost sweep, say). Anything else is worth a
+      // line in the log.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') pending.push({ file, original, problem: `read failed: ${(err as Error).message}` })
       continue
     }
     try {
       const record = parseOutboxRecord(JSON.parse(text))
-      if (record) pending.push({ file, record })
-      else pending.push({ file, problem: 'record is missing recordId or required counters' })
+      if (record) pending.push({ file, original, record })
+      else pending.push({ file, original, problem: 'record is missing recordId or required counters' })
     } catch (err) {
-      pending.push({ file, problem: `not valid JSON: ${(err as Error).message}` })
+      pending.push({ file, original, problem: `not valid JSON: ${(err as Error).message}` })
     }
   }
   // Oldest first, so a backlog drains in request order.
@@ -122,26 +215,46 @@ function readPending(outboxDir: string): Pending[] {
 }
 
 /**
- * Park an unreadable record in `quarantineDir` instead of deleting it. A record
- * we cannot parse is evidence about a bug; silently dropping it would also
- * silently drop the user's tokens.
+ * Park an unreadable record in `quarantineDir` instead of deleting it: a record
+ * we cannot parse is evidence about a bug, and silently dropping it would also
+ * silently drop the user's tokens. A quarantine that will not take the file
+ * hands the claim back, because a `.claimed` name is invisible to every later
+ * scan and the record would sit there until this window exits.
  */
-function quarantine(file: string, quarantineDir: string, reason: string, log: IngestLog): void {
+function quarantine(item: Pending, quarantineDir: string, reason: string, log: IngestLog): void {
   try {
     mkdirSync(quarantineDir, { recursive: true })
-    // Quarantine holds evidence, and a rename silently replaces on Windows,
-    // so a name collision gets a suffix instead of destroying the older
-    // artifact of a previous bug.
-    const name = path.basename(file)
+    // Quarantine holds evidence and a rename silently replaces on Windows, so a
+    // collision gets a suffix and the artifact keeps the name the harness wrote.
+    const name = path.basename(item.file).replace(CLAIMED, '$1')
     let target = path.join(quarantineDir, name)
     for (let i = 0; existsSync(target); i++) {
       target = path.join(quarantineDir, `${name.replace(/\.json$/, '')}.${Date.now()}-${i}.rejected`)
     }
-    renameSync(file, target)
-    log.warn(`outbox record quarantined (${reason}): ${path.basename(file)}`)
+    renameSync(item.file, target)
+    log.warn(`outbox record quarantined (${reason}): ${name}`)
   } catch (err) {
-    // Leave the file alone rather than lose it; it will be retried next pass.
-    log.warn(`could not quarantine ${path.basename(file)} (${reason}): ${(err as Error).message}`)
+    // Leave the file alone rather than lose it; it will be retried next pass,
+    // under the name the harness wrote, not this pass's claim scratch name.
+    log.warn(`could not quarantine ${path.basename(item.original)} (${reason}): ${(err as Error).message}`)
+    releaseClaim(item, log)
+  }
+}
+
+/**
+ * Hand an unsettled claim back: rename the claimed file to its original
+ * `.json` name so any window's next pass may pick it up again. An unsettled
+ * record is never settled evidence; keeping it claimed is how a deferred
+ * record silently vanishes from every later scan.
+ */
+function releaseClaim(item: Pending, log: IngestLog): void {
+  if (item.file === item.original) return // never claimed: it never left the pool
+  try {
+    renameSync(item.file, item.original)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log.warn(`could not release claim on ${path.basename(item.original)} for retry: ${(err as Error).message}`)
+    }
   }
 }
 
@@ -170,12 +283,12 @@ export async function ingestOutbox(
 ): Promise<IngestOutcome> {
   const log = opts.log ?? { info() {}, warn() {} }
   const outcome = emptyOutcome()
-  const pending = readPending(opts.outboxDir)
+  const pending = readPending(opts.outboxDir, log)
   if (pending.length === 0) return outcome
 
   for (const item of pending) {
     if (item.problem) {
-      quarantine(item.file, opts.quarantineDir, item.problem, log)
+      quarantine(item, opts.quarantineDir, item.problem, log)
       outcome.malformed++
     }
   }
@@ -190,6 +303,7 @@ export async function ingestOutbox(
     } catch (err) {
       log.warn(`ledger handoff failed, keeping ${batch.length} record(s) for retry: ${(err as Error).message}`)
       outcome.deferred += batch.length
+      for (const item of batch) releaseClaim(item, log)
       continue
     }
     const settled = new Set([...result.accepted, ...result.duplicate, ...result.preReset, ...result.rejected])
@@ -204,11 +318,16 @@ export async function ingestOutbox(
       if (!settled.has(item.record.recordId)) {
         // The owner did not account for this id: keep it, do not guess.
         outcome.deferred++
+        releaseClaim(item, log)
         continue
       }
       try {
         rmSync(item.file, { force: true })
       } catch (err) {
+        // The ledger has already paid for this id, so a second delivery is
+        // harmless: put the file back so a later pass redelivers and dedups
+        // rather than stranding it under this window's claim.
+        releaseClaim(item, log)
         log.warn(`record acknowledged but not deleted (will dedup next pass): ${(err as Error).message}`)
       }
     }

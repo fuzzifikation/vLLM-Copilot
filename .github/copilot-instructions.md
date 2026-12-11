@@ -23,7 +23,7 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 
 ### DeepSeek Harness: standing rulings (do not re-propose around them)
 
-The full law, the architecture drawings and the verification gates are [docs/harness.md](../docs/harness.md); the surface spec is [docs/harness-ui.md](../docs/harness-ui.md); the retired bridge's dated decision journal is [docs/harness-journal.md](../docs/harness-journal.md). The rulings that bind every code change:
+The full law, the architecture drawings and the verification gates are [docs/harness.md](../docs/harness.md); the surface spec is [docs/harness-ui.md](../docs/harness-ui.md). The rulings that bind every code change:
 
 - **dsh stays 100% upstream**: overlays and supervision only, never a fork, never a patched install. The certified version is the pin in `dsh/dsh.json`, and `npm run harness:fresh` is what moves it.
 - **The harness owns the conversation, vLLM-Copilot owns the request.** dsh's model `compat` keys stay unset in the route profile; every model behaviour comes from our model configs on the way out.

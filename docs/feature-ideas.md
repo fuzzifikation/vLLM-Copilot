@@ -226,6 +226,44 @@ The UI should show the current assignment, capability warnings, and the effectiv
 
 ---
 
+## ✨ Default Subagent Model (DeepSeek Harness + Copilot)
+
+**Category:** Painkiller / cost control (cross-interface delegation)
+**Status:** Idea, not implemented.
+
+Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local `vllmc` model for subagents delivers frontier orchestration at near-zero marginal cost. Today, unless the prompt explicitly names the cheap model on every delegation, subagents either inherit the expensive lead model (in DeepSeek Harness) or fall back to a metered Copilot SKU (in Copilot - verified in this repo's usage table: an unnamed subagent call billed 106 requests to `claude-sonnet-5.5` inside a free local-model session).
+
+**What it should do across both interfaces:**
+- **DeepSeek Harness:** add `vllm-copilot.harness.defaultSubagentModel` (and optional reasoning effort), surfaced alongside `titleModel` and `compactionModel` in settings and the harness sidebar. When set, `dsh/plugin/subagent-models.js` seeds the subagent default route for every new session so omitted `provider`/`model` arguments automatically land on that model while explicit per-call overrides still win.
+- **GitHub Copilot:** wire the same default into Copilot's subagent model configuration as soon as VS Code exposes a stable setting and lifts the Agent Host BYOK subagent block ([microsoft/vscode#333802](https://github.com/microsoft/vscode/issues/333802), open as of 2026-12-10). While `#333802` remains open, check whether custom agent/subagent instruction hints or VS Code's subagent model setting can guide explicit model naming without silently billing a metered SKU.
+
+**Why it matters:** makes mixed frontier-lead + local-worker workflows automatic instead of requiring repeated manual prompt instructions, and protects users from accidental metered subagent billing.
+
+**Effort:** Low for DeepSeek Harness (our `subagent-models.js` seam already owns session policy seeding); blocked on upstream `#333802` for true Copilot Agent Host enforcement.
+
+---
+
+## 🛡️ One-Click Model Smoke Test (Tool-Call + Speed Probe)
+
+**Category:** Painkiller (live verification)
+**Status:** Idea, not implemented.
+
+`Test & Refresh Models` probes only `/v1/models` metadata - a server can pass `/v1/models` and still fail on the first real chat turn because of a broken chat template, an unsupported sampling parameter in `defaultParams`/`modelModes`, missing `--enable-auto-tool-choice` / tool-call parser flags, or an upstream OpenRouter provider returning 502 on zero-argument tools.
+
+**What it does:** an explicit, user-triggered **Smoke Test Model** action (from Dashboard context menu and Model Settings) that runs a single tiny, non-polluting chat completion through the exact core request pipeline (`assembleRequest` + `executeChatRequest`) using the model's real `defaultParams`, selected `modelModes`, and one minimal zero-argument tool definition. It reports:
+- Pass/fail for plain text output, reasoning output (when thinking is enabled), and tool-call round-trip parsing.
+- Measured live TTFT, generation speed (`tok/s`), and exact wire error body when the server rejects a parameter or template.
+
+**Why it matters:** catches broken vLLM launch flags, chat-template mismatches, and flaky OpenRouter providers in two seconds without cluttering a real Copilot or harness chat session, and exercises the real body-parameter passthrough that Copilot BYOK cannot test.
+
+**Open questions:**
+- Should it stay strictly manual (button/command) so it never spends tokens unasked? Yes - zero background probing.
+- Should it optionally compare two configured models or OpenRouter providers side-by-side (TTFT + tok/s)? Nice follow-up, not needed for v1.
+
+**Effort:** Low to medium - reuses `assembleRequest`, `executeChatRequest`, and the existing timing/usage math directly.
+
+---
+
 ## ✨ Availability health without false alarms
 
 **Category:** Vitamin (operational clarity)

@@ -109,8 +109,9 @@ export async function handleMcpRequest(
         capabilities: { tools: {} },
         serverInfo: { name: deps.serverInfo.name, version: deps.serverInfo.version },
         instructions:
-          'These tools act inside the user VS Code editor. Reads are workspace-scoped. ' +
-          'Prefer run_terminal for anything the user should watch, and editor_ask when a decision belongs to the human.',
+          'These tools act inside the user VS Code editor (mounted as mcp__vllmc_editor__*). Reads are workspace-scoped. ' +
+          'Prefer mcp__vllmc_editor__run_terminal for interactive commands the user should watch, and mcp__vllmc_editor__editor_ask when a decision belongs to the human. ' +
+          'Delegated subagents should use the built-in shell tool (pwsh/bash) instead of the editor terminal or mcp__vllmc_editor__editor_ask.',
       })
     }
     case 'ping':

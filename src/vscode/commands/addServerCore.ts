@@ -11,7 +11,7 @@
 
 import * as vscode from 'vscode';
 import type { ServerType } from '../../core/config/serverCore.js';
-import { normalizeServerUrl, sanitizeRequestHeaders, sameHeaders, isUsableServerUrl } from '../../core/config/serverCore.js';
+import { normalizeServerUrl, sanitizeRequestHeaders, isUsableServerUrl } from '../../core/config/serverCore.js';
 import { mergeAuthHeaders, resolveVllmModelId, resolveConfigId, toPublicModelConfig, buildModelId } from '../../core/config/config.js';
 import { replaceModelConfig, readModels, readServers, writeServers, type IdentifiedModelConfig } from '../state/configStore.js';
 import type { ServerEntry } from '../../core/config/serverRegistry.js';
@@ -97,6 +97,24 @@ export async function ensureServerEntry(options: {
 }
 
 /**
+ * Auth write gate: does the RAW `requestHeaders` on disk hold EXACTLY this map —
+ * same spellings, same values? Never its sanitized twin: sanitizing collapses a
+ * stored `authorization`/`Authorization` pair up front, so re-entering the
+ * still-current key read as "no changes" and left the superseded secret in
+ * settings.json forever. Shared by both auth-rotation sites so they can't drift.
+ */
+export function storedHeadersMatchExactly(
+  raw: Record<string, string> | undefined,
+  next: Record<string, string>,
+): boolean {
+  const stored = raw ?? {};
+  return (
+    Object.keys(stored).length === Object.keys(next).length &&
+    Object.entries(next).every(([k, v]) => stored[k] === v)
+  );
+}
+
+/**
  * Rotate freshly entered credentials into an EXISTING registry entry instead of
  * connection-matching the entered auth into (possibly) a different one.
  *
@@ -115,23 +133,24 @@ async function rotateEntryAuth(
   output: vscode.OutputChannel,
 ): Promise<string | undefined> {
   if (!entryId) return undefined;
-  // Resolve through firstEntryById — the registry's first-wins rule, the same
-  // resolver every request path uses. servers.find() could grab a shadowed
-  // duplicate-id twin and rotate credentials onto an entry that receives no
-  // traffic. (The write below deliberately maps ALL same-id twins: until
-  // activation repairs a hand-edited duplicate, both twins carry the fresh auth.)
+  // firstEntryById = the registry's first-wins rule: a shadowed duplicate-id twin
+  // gets no credentials (the write below still refreshes every same-id twin).
   const entry = firstEntryById(readServers()).get(entryId);
   if (!entry) return undefined;
-  const existingHeaders = sanitizeRequestHeaders(entry.requestHeaders ?? {});
-  const merged = mergeAuthHeaders(existingHeaders, sanitizeRequestHeaders(enteredHeaders));
-  if (merged && !sameHeaders(merged, existingHeaders)) {
-    // Re-read at write time so an entry another flow added while this flow's
-    // dialogs were open is not stomped by a whole-array write of a stale list.
+  // RAW on disk is the write-gate baseline, the sanitized copy only the merge
+  // baseline (see storedHeadersMatchExactly).
+  const rawHeaders = entry.requestHeaders;
+  const existingHeaders = sanitizeRequestHeaders(rawHeaders ?? {});
+  const mergedInto = mergeAuthHeaders(existingHeaders, enteredHeaders);
+  // Single sanitize of the RESULT, exactly like `registerUpdateServerAuthCommand`:
+  // nothing case-variant or blocked reaches settings.json.
+  const merged = mergedInto ? sanitizeRequestHeaders(mergedInto) : mergedInto;
+  if (merged && !storedHeadersMatchExactly(rawHeaders, merged)) {
+    // Re-read at write time so entries another flow added meanwhile survive this
+    // whole-array write.
     await writeServers(readServers().map(s => (s.id === entryId ? { ...s, requestHeaders: merged } : s)));
-    // The write happens BEFORE the model confirm (the config to review needs a
-    // resolved server), so a later "Copy JSON"/dismiss leaves the rotated
-    // credentials in place. That must not be a secret: credentials on a shared
-    // entry are a fact about the server, not about the abandoned model.
+    // Deliberately before the model confirm: credentials on a shared entry are a
+    // fact about the server, not about the abandoned model.
     output.appendLine(`[INFO] Rotated credentials into server entry "${entryId}" (Replace Config).`);
   }
   return entryId;

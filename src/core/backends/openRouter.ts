@@ -303,6 +303,17 @@ function supports(data: OpenRouterModelData, param: string): boolean {
 }
 
 /**
+ * Effort strength ranks (higher = stronger). The API ships `supported_efforts`
+ * with NO order, so sorting on these ranks makes the ladder deterministic
+ * instead of inheriting whatever order the catalog emitted. Unknown names rank
+ * 0: they land after every known rung and keep their relative order
+ * (`Array#sort` is stable).
+ */
+const EFFORT_RANK: Record<string, number> = {
+  ultra: 7, max: 6, xhigh: 5, high: 4, medium: 3, low: 2, minimal: 1,
+};
+
+/**
  * Normalize a single catalog entry into extension-config fields.
  * Pure — no I/O — so it is unit-testable in isolation.
  *
@@ -392,18 +403,19 @@ function normalizeOpenRouterModel(
       // honest shape. `Think` stays a name, not a token: it is not a rung.
       modelModes['Think'] = { reasoning: { enabled: true } };
     } else {
-      // Effort ladder from supported_efforts (API ships no order — the
-      // highest-effort defaultMode fallback below relies on catalog ordering,
-      // which is a contract this module does not get); skipping 'none'. Elements
-      // are validated, not trusted: an empty-string entry would become an empty
-      // mode identifier the picker can neither render nor round-trip, and a null
-      // one would poison the key (CR-55 — such a model must be reported, not
-      // retried forever in silence). Fall back to a single 'high' when the API
-      // omits the allowlist OR the usable list is empty.
+      // Effort ladder from supported_efforts, sorted highest-first: the picker
+      // dropdown and the highest-effort `defaultMode` fallback below both read
+      // key order, so they must not depend on catalog ordering; skipping 'none'.
+      // Elements are validated, not trusted: an empty-string entry would become
+      // an empty mode identifier the picker can neither render nor round-trip,
+      // and a null one would poison the key (CR-55 — such a model must be
+      // reported, not retried forever in silence). Fall back to a single 'high'
+      // when the API omits the allowlist OR the usable list is empty.
       const ladder = (reasoningCfg?.supported_efforts ?? []).filter(
         (e): e is string => typeof e === 'string' && e !== '' && e !== 'none'
       );
       const efforts = ladder.length > 0 ? ladder : ['high'];
+      efforts.sort((a, b) => (EFFORT_RANK[b] ?? 0) - (EFFORT_RANK[a] ?? 0));
       for (const effort of efforts) {
         modelModes[effort] = { reasoning: { enabled: true, effort } };
       }
@@ -932,8 +944,10 @@ export async function getOpenRouterModelEndpointsCached(
  * activation config listener (flushes when `vllm-copilot.servers`/`.models`
  * change, so auth rotation, server URL fixes, and model add/remove surface
  * fresh provider lists instead of serving stale entries for the rest of the
- * TTL) and Test & Refresh (its finally block — see the runtimeLimits.ts
- * module doc). Tests reuse it for isolation.
+ * TTL) and Test & Refresh, which clears it BEFORE probing (the old finally-block
+ * placement let the refresh run on the previous session's snapshot — see the
+ * runtimeLimits.ts module doc and the comment in testAndRefresh.ts). Tests reuse
+ * it for isolation.
  */
 export function resetOpenRouterCaches(): void {
   providerListCache.clear();

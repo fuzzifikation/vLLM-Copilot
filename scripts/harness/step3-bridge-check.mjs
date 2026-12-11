@@ -33,7 +33,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { bridgePaths, ensureBridgeDirs } from '../../out/vscode/harness/paths.js'
 import { Bridge } from '../../out/vscode/harness/bridge.js'
-import { classifyPidRecord, isProcessAlive, probeHarness } from '../../out/vscode/harness/supervisor.js'
+import { isProcessAlive } from '../../out/vscode/harness/ingest.js'
+import { classifyPidRecord, probeHarness } from '../../out/vscode/harness/supervisor.js'
 import { startDemoBackend } from '../../test/harness/demo-backend.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
 

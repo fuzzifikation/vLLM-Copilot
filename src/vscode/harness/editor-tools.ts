@@ -39,8 +39,14 @@ interface TerminalResult {
   timedOut: boolean
 }
 
+/** The one wording for a harness that hung up before its command could run. */
+const CONTROL_CLOSED = 'the harness closed the control channel while waiting for the editor terminal'
+
 export function createEditorTools(deps: { disposables: vscode.Disposable[] }): EditorTools {
   let harnessTerminal: vscode.Terminal | undefined
+  // One shared VS Code terminal cannot execute two commands simultaneously:
+  // serialize concurrent callers so parallel agents never interleave on it.
+  let terminalQueue: Promise<void> = Promise.resolve()
   deps.disposables.push(
     vscode.window.onDidCloseTerminal((closed) => {
       if (closed === harnessTerminal) harnessTerminal = undefined
@@ -48,87 +54,148 @@ export function createEditorTools(deps: { disposables: vscode.Disposable[] }): E
   )
 
   async function runInEditorTerminal(command: string, requestedTimeout: number | undefined, signal: AbortSignal): Promise<TerminalResult> {
-    if (!harnessTerminal || !vscode.window.terminals.includes(harnessTerminal)) {
-      harnessTerminal = vscode.window.createTerminal({ name: 'DSH Harness' })
-    }
-    const shell = harnessTerminal.shellIntegration
-    if (!shell) throw new Error('the editor terminal has no shell integration yet; retry in a moment')
-    const execution = shell.executeCommand(command)
-    // show(false): the command and its live output become visible without
-    // stealing focus from whatever the user is reading.
-    harnessTerminal.show(false)
-    const timeoutMs = requestedTimeout ?? 120_000
-    const deadline = Date.now() + timeoutMs
-    // The exit code only exists on the end event (documented contract); the
-    // read stream says nothing about it.
-    let endSubscription: vscode.Disposable | undefined
-    const ended = new Promise<number | undefined>((resolve) => {
-      const sub = vscode.window.onDidEndTerminalShellExecution((event) => {
-        if (event.execution === execution) {
-          resolve(event.exitCode)
-          sub.dispose()
+    const prev = terminalQueue
+    let release!: () => void
+    const ownTurn = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // Chain invariant: a turn ends only at its own `release()`, so a caller that
+    // aborts while queued still takes its turn rather than jumping the queue.
+    terminalQueue = prev.then(() => ownTurn)
+    try {
+      // Wait our turn, but bail the moment the harness hangs up — even mid-queue,
+      // so a caller nobody is waiting for any more never touches the terminal.
+      // `prev` never rejects, and the listener comes off with the turn, so an
+      // abort DURING the command stays the read loop's business below.
+      await new Promise<void>((resolve, reject) => {
+        const hangup = () => reject(new Error(CONTROL_CLOSED))
+        signal.addEventListener('abort', hangup, { once: true })
+        if (signal.aborted) return hangup()
+        prev.then(() => {
+          signal.removeEventListener('abort', hangup)
+          resolve()
+        })
+      })
+      if (!harnessTerminal || !vscode.window.terminals.includes(harnessTerminal)) {
+        harnessTerminal = vscode.window.createTerminal({ name: 'DSH Harness' })
+      }
+      const terminal = harnessTerminal
+      let shell = terminal.shellIntegration
+      if (!shell && !signal.aborted) {
+        // A freshly created terminal starts its shell asynchronously (~0.5-2 s
+        // for PowerShell/bash to attach shell integration). Wait for the event
+        // instead of failing every first call with an immediate retry error.
+        shell = await new Promise<vscode.TerminalShellIntegration | undefined>((resolve) => {
+          let settled = false
+          const finish = (value: vscode.TerminalShellIntegration | undefined) => {
+            if (settled) return
+            settled = true
+            clearTimeout(waitTimer)
+            subChange.dispose()
+            subClose.dispose()
+            signal.removeEventListener('abort', onAbort)
+            resolve(value)
+          }
+          const onAbort = () => finish(undefined)
+          const subChange = vscode.window.onDidChangeTerminalShellIntegration((event) => {
+            if (event.terminal === terminal) finish(event.shellIntegration)
+          })
+          const subClose = vscode.window.onDidCloseTerminal((closed) => {
+            if (closed === terminal) finish(undefined)
+          })
+          signal.addEventListener('abort', onAbort, { once: true })
+          const waitTimer = setTimeout(() => finish(terminal.shellIntegration), 10_000)
+          // Re-check after subscribing in case shell integration attached synchronously.
+          if (terminal.shellIntegration) finish(terminal.shellIntegration)
+        })
+      }
+      // Hung up during the waits above: never run a command nobody awaits.
+      if (signal.aborted) throw new Error(CONTROL_CLOSED)
+      if (!shell) {
+        throw new Error(
+          'the editor terminal did not attach shell integration within 10 s; ' +
+            'verify terminal.integrated.shellIntegration.enabled is on and that your default shell supports it',
+        )
+      }
+      const execution = shell.executeCommand(command)
+      // show(false): the command and its live output become visible without
+      // stealing focus from whatever the user is reading.
+      terminal.show(false)
+      const timeoutMs = requestedTimeout ?? 120_000
+      const deadline = Date.now() + timeoutMs
+      // The exit code only exists on the end event (documented contract); the
+      // read stream says nothing about it.
+      let endSubscription: vscode.Disposable | undefined
+      const ended = new Promise<number | undefined>((resolve) => {
+        const sub = vscode.window.onDidEndTerminalShellExecution((event) => {
+          if (event.execution === execution) {
+            resolve(event.exitCode)
+            sub.dispose()
+          }
+        })
+        endSubscription = sub
+      })
+      const iterator = execution.read()[Symbol.asyncIterator]()
+      let output = ''
+      let timedOut = false
+      // The abort promise is built once for the whole command: registering a
+      // listener per read iteration would pile up one permanent listener per
+      // output chunk on a signal that outlives them all.
+      let settleAborted: (value: 'aborted') => void = () => {}
+      const aborted = new Promise<'aborted'>((resolve) => {
+        settleAborted = resolve
+      })
+      signal.addEventListener('abort', () => settleAborted('aborted'), { once: true })
+      if (signal.aborted) settleAborted('aborted')
+      for (;;) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          timedOut = true
+          break
         }
-      })
-      endSubscription = sub
-    })
-    const iterator = execution.read()[Symbol.asyncIterator]()
-    let output = ''
-    let timedOut = false
-    // The abort promise is built once for the whole command: registering a
-    // listener per read iteration would pile up one permanent listener per
-    // output chunk on a signal that outlives them all.
-    let settleAborted: (value: 'aborted') => void = () => {}
-    const aborted = new Promise<'aborted'>((resolve) => {
-      settleAborted = resolve
-    })
-    signal.addEventListener('abort', () => settleAborted('aborted'), { once: true })
-    if (signal.aborted) settleAborted('aborted')
-    for (;;) {
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) {
-        timedOut = true
-        break
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const next: IteratorResult<string> | 'timeout' | 'aborted' = await Promise.race([
+          iterator.next(),
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), remaining)
+          }),
+          aborted,
+        ]).finally(() => {
+          // One live timer per command, not one orphan per chunk.
+          if (timer) clearTimeout(timer)
+        })
+        if (next === 'timeout') {
+          timedOut = true
+          // No orphan listener, no dangling stream: an abandoned build command
+          // must not leave this machinery attached to the terminal forever.
+          endSubscription?.dispose()
+          void iterator.return?.()
+          break
+        }
+        if (next === 'aborted') {
+          endSubscription?.dispose()
+          void iterator.return?.()
+          throw new Error('the harness closed the control channel while the command was still running')
+        }
+        if (next.done) break
+        output += next.value
       }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const next: IteratorResult<string> | 'timeout' | 'aborted' = await Promise.race([
-        iterator.next(),
-        new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(() => resolve('timeout'), remaining)
-        }),
-        aborted,
-      ]).finally(() => {
-        // One live timer per command, not one orphan per chunk.
-        if (timer) clearTimeout(timer)
-      })
-      if (next === 'timeout') {
-        timedOut = true
-        // No orphan listener, no dangling stream: an abandoned build command
-        // must not leave this machinery attached to the terminal forever.
-        endSubscription?.dispose()
-        void iterator.return?.()
-        break
+      let exitCode: number | null = null
+      if (!timedOut) {
+        // The end event trails the stream by a moment; a lost race means "no
+        // exit code", which the tool reports honestly rather than guessing 0.
+        const grace = await Promise.race([
+          ended,
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
+        ])
+        exitCode = grace ?? null
       }
-      if (next === 'aborted') {
-        endSubscription?.dispose()
-        void iterator.return?.()
-        throw new Error('the harness closed the control channel while the command was still running')
-      }
-      if (next.done) break
-      output += next.value
+      // The resolve path disposes its own listener; this covers the lost race.
+      endSubscription?.dispose()
+      return { output, exitCode, timedOut }
+    } finally {
+      release()
     }
-    let exitCode: number | null = null
-    if (!timedOut) {
-      // The end event trails the stream by a moment; a lost race means "no
-      // exit code", which the tool reports honestly rather than guessing 0.
-      const grace = await Promise.race([
-        ended,
-        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
-      ])
-      exitCode = grace ?? null
-    }
-    // The resolve path disposes its own listener; this covers the lost race.
-    endSubscription?.dispose()
-    return { output, exitCode, timedOut }
   }
 
   return {
@@ -301,7 +368,7 @@ export function createEditorTools(deps: { disposables: vscode.Disposable[] }): E
       {
         name: 'run_terminal',
         description:
-          'Run a shell command in the user VS Code editor terminal and return its combined output and exit code. Prefer this for anything the user should watch or interrupt (builds, tests, git): it runs visibly in the editor. The command runs in the terminal current directory, so cd within the command when it must run elsewhere. Keep timeoutMs generous for builds.',
+          'Run a shell command in the user VS Code editor terminal and return its combined output and exit code. Prefer this for interactive commands the user should watch or interrupt (builds, tests, git); delegated subagents should use the built-in shell tool instead so they do not contend for the single shared editor terminal. The command runs in the terminal current directory, so cd within the command when it must run elsewhere. Keep timeoutMs generous for builds.',
         inputSchema: {
           type: 'object',
           properties: {

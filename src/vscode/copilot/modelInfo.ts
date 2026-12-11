@@ -99,7 +99,10 @@ function buildPickerBanners(
     if (override.provider) {
       bits.push(`pinned to provider \"${override.provider}\"`);
     }
-    if (override.routingMode && override.routingMode !== 'standard') {
+    // A pinned provider supersedes sorting: the request path never sends both,
+    // and a hand-edited config carrying `provider` AND `routingMode` must not
+    // make the hover claim a request shape that can never happen.
+    if (!override.provider && override.routingMode && override.routingMode !== 'standard') {
       bits.push(`\"${override.routingMode}\" routing`);
     }
     if (bits.length > 0) {

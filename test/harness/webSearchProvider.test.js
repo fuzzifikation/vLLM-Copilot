@@ -137,6 +137,27 @@ describe('which engines the provider may use', () => {
     expect(unknown.rejected[0].reason).toMatch(/does not exist/)
   })
 
+  it('tries a named chain in the order it was written, not the order we ship', () => {
+    // The half of the setting that says IN WHAT ORDER is not a hint: Bing first
+    // is what `bing,duckduckgo` means, even though the built-in order is the
+    // other way round.
+    expect(readSettings(testEnv({ VLLMC_SEARCH_ENGINE: 'bing,duckduckgo' })).engines.map((e) => e.engine)).toEqual(['bing', 'duckduckgo'])
+    expect(readSettings(testEnv({ VLLMC_SEARCH_ENGINE: 'duckduckgo,brave', BRAVE_API_KEY: 'k' })).engines.map((e) => e.engine)).toEqual([
+      'duckduckgo',
+      'brave',
+    ])
+    // Repeats are one engine, at the position it was first written; case and
+    // padding carry no meaning either.
+    expect(readSettings(testEnv({ VLLMC_SEARCH_ENGINE: 'bing,bing' })).engines.map((e) => e.engine)).toEqual(['bing'])
+    const padded = readSettings(testEnv({ VLLMC_SEARCH_ENGINE: ' DUCKDUCKGO , Bing , duckduckgo ' }))
+    expect(padded.engines.map((e) => e.engine)).toEqual(['duckduckgo', 'bing'])
+    expect(padded.rejected).toEqual([])
+    // One unknown name is reported once, and the named ones still run.
+    const mixed = readSettings(testEnv({ VLLMC_SEARCH_ENGINE: 'google,bing,google' }))
+    expect(mixed.engines.map((e) => e.engine)).toEqual(['bing'])
+    expect(mixed.rejected.filter((entry) => /does not exist/.test(entry.reason))).toHaveLength(1)
+  })
+
   it('ignores a timeout it cannot trust', () => {
     expect(readSettings(testEnv({ VLLMC_SEARCH_TIMEOUT_MS: '5000' })).timeoutMs).toBe(5000)
     expect(readSettings(testEnv({ VLLMC_SEARCH_TIMEOUT_MS: '5' })).timeoutMs).toBe(20000)
@@ -237,6 +258,16 @@ describe('a search result the model can cite', () => {
     })
   })
 
+  it('omits publishedAt for an empty published_date instead of citing "" as a date', () => {
+    // `item.published_at` next to `item.published_date` made the empty-string
+    // guard always true, so `publishedAt: ""` reached the model as a citation.
+    const bare = parseJsonSources('tavily', { results: [{ title: 'T', url: 'https://t.test', content: 'c', published_date: '' }] })
+    expect(bare.sources[0]).toEqual({ url: 'https://t.test/', title: 'T', snippet: 'c' })
+    expect('publishedAt' in bare.sources[0]).toBe(false)
+    const searxng = parseJsonSources('searxng', { results: [{ title: 'S', url: 'https://s.test', published_date: '' }] })
+    expect(searxng.sources[0]).toEqual({ url: 'https://s.test/', title: 'S' })
+  })
+
   it('reads Bing RSS, unwraps CDATA, and drops an item with no citeable URL', () => {
     const sources = parseBingRss(BING_RSS)
     expect(sources).toHaveLength(2)
@@ -247,6 +278,24 @@ describe('a search result the model can cite', () => {
       publishedAt: '2026-12-09T10:56:00.000Z', // the RFC-822 stamp normalised, not passed through
     })
     expect(sources[1]).toEqual({ url: 'https://github.com/vllm-project/vllm', title: 'GitHub - vllm-project/vllm', snippet: 'CDATA item' })
+  })
+
+  it('keeps angle-bracketed text an RSS field escaped, instead of deleting it', () => {
+    // Decoding inside the field reader and again in `textOf` is one decode too
+    // many: `&lt;div&gt;` became a tag, and the tag stripper removed the words
+    // the user needs. One decode, after the tags are gone, keeps them.
+    const feed =
+      `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>` +
+      `<item><title>Generics: &lt;div&gt; and Array&lt;string&gt; in TS</title>` +
+      `<link>https://ts.test/generics?a=1&amp;b=2</link>` +
+      `<description><![CDATA[Wrap it in <em>&lt;div&gt;</em> and pass an Array&lt;string&gt;.]]></description></item>` +
+      `</channel></rss>`
+    const sources = parseBingRss(feed)
+    expect(sources).toHaveLength(1)
+    expect(sources[0].title).toBe('Generics: <div> and Array<string> in TS')
+    expect(sources[0].snippet).toBe('Wrap it in <div> and pass an Array<string>.')
+    // The link decodes exactly once too: one `&`, not a re-decoded mess.
+    expect(sources[0].url).toBe('https://ts.test/generics?a=1&b=2')
   })
 
   it('calls an anti-bot page what it is, and leaves a genuinely empty page as empty', () => {
@@ -361,16 +410,25 @@ describe('the cascade', () => {
     expect(result.sources[0].url).toBe('https://vllm.ai/')
   })
 
-  it('names a 200 interstitial a bot challenge, not an empty web', async () => {
+  it('names a 200 interstitial a bot challenge and fails the way a challenge must', async () => {
     const skipped = []
-    const result = await runSearch({
+    // The shape a challenge service starts answering with the moment it stops
+    // bothering with 202: every engine HTTP 200, every body the captcha page.
+    // Counting that as "answered" used to return an empty web and hide the fact
+    // that nothing ever answered at all.
+    const failure = await runSearch({
       query: 'q',
       env: testEnv(),
       fetchImpl: async () => response(DDG_BOT_CHECK),
       onSkip: (engine, reason) => skipped.push(`${engine}:${reason}`),
-    })
-    expect(skipped[0]).toBe('duckduckgo:bot challenge')
-    expect(result).toEqual({ sources: [], truncated: false })
+    }).catch((error) => error)
+    expect(skipped).toEqual(['duckduckgo:bot challenge', 'bing:bot challenge'])
+    expect(failure.code).toBe('WEB_PROVIDER_FAILED')
+    expect(failure.message).toContain('duckduckgo(bot challenge)')
+    expect(failure.message).toContain('bing(bot challenge)')
+    // The hand-off the 202 shape gets: the page itself, for a human to read.
+    expect(failure.message).toContain('in a browser')
+    expect(failure.message).toContain('https://duckduckgo.com/html/?q=q')
   })
 
   it('hands a captcha to a human honestly: the failure offers the page, never a bypass', async () => {

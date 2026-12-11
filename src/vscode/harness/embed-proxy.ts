@@ -267,6 +267,20 @@ export class EmbedProxy {
     return !((method === 'GET' || method === 'HEAD') && (dest === 'iframe' || dest === 'document'))
   }
 
+  /**
+   * The beacons write into the editor - a chord runs a workbench command, a
+   * title renames a tab - so they never get the cross-site navigation
+   * exemption an iframe load legitimately needs. Only the frame's own document
+   * may ring them: `same-origin`, `none`, or no browser identity at all. A
+   * foreign `Origin` is already refused by `crossSite` above.
+   */
+  private beaconForbidden(req: IncomingMessage): boolean {
+    const url = req.url ?? '/'
+    if (!url.startsWith('/__dsh-title') && !url.startsWith('/__dsh-key')) return false
+    const site = req.headers['sec-fetch-site']
+    return typeof site === 'string' && site !== 'same-origin' && site !== 'none'
+  }
+
   private refuse(req: IncomingMessage, res: ServerResponse): void {
     this.deps.log.debug?.(`embed proxy refused a foreign request (${req.headers['sec-fetch-site'] ?? req.headers.origin ?? '?'}) for ${(req.url ?? '/').split('?')[0]}`)
     res.writeHead(403, { 'content-type': 'application/json' })
@@ -274,7 +288,7 @@ export class EmbedProxy {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (this.crossSite(req)) {
+    if (this.crossSite(req) || this.beaconForbidden(req)) {
       this.refuse(req, res)
       return
     }

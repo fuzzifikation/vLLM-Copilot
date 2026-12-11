@@ -99,6 +99,13 @@ describe('existing model mode migration', () => {
 
   const run = () => maybeRunModelModeMigration(context as vscode.ExtensionContext, output);
 
+  /** Simulate an extension update: the version-valued marker forces a re-run. */
+  const withVersion = (version: string) => {
+    const host = context as unknown as { extension?: { packageJSON: { version: string } } };
+    if (host.extension) host.extension.packageJSON.version = version;
+    else host.extension = { packageJSON: { version } };
+  };
+
   it('migrates the legacy names and missing mappings for every bundled preset', async () => {
     const directory = join(import.meta.dirname, '..', 'model-configs');
     for (const file of readdirSync(directory).filter(name => name.endsWith('.json') && name !== 'index.json')) {
@@ -344,5 +351,138 @@ describe('existing model mode migration', () => {
     expect(marker).toBeUndefined();
     expect(update).not.toHaveBeenCalled();
     expect(info).not.toHaveBeenCalled();
+  });
+
+  it('keeps custom Local-only modes out of the toast on every version bump', async () => {
+    // A modes map with no effort token and no matching bundled preset is a
+    // legitimate Local configuration (model-configs/README.md): the Output
+    // note explains why no harness alias was invented. The version-valued
+    // marker keeps RE-RUNNING the check on every release — that must not
+    // resurrect the warning popup for this unchanged, working setup.
+    const modes = { 'My Deep Lane': { temperature: 0.9 }, 'Fast Lane': { temperature: 0.3 } };
+    models = [{
+      id: 'local-custom', vllmModelId: 'acme/local-only', server: 'srv',
+      modelModes: structuredClone(modes), defaultMode: 'My Deep Lane',
+    }];
+    withVersion('1.0.0');
+    await run();
+    // Honest log level: a Local-only modes map with no preset is a supported
+    // configuration, not a warning — the line is an [INFO] trace.
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('[INFO] Mode migration: model "local-custom" has no matching bundled harness mapping'));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('[WARN] Mode migration: model "local-custom" has no matching bundled harness mapping'));
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(models[0].modelModes).toEqual(modes);
+    expect(models[0].copilotHarnessMapping).toBeUndefined();
+    expect(globalFlags.get('vllmCopilot.modelModeMigration.reviewed.user')).toEqual([]);
+    withVersion('2.0.0');
+    log.mockClear();
+    await run();
+    expect(marker).toBe('2.0.0');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('no matching bundled harness mapping'));
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('toasts a genuine review item once per new finding, not on every version bump', async () => {
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    const REVIEWED = 'vllmCopilot.modelModeMigration.reviewed.user';
+    const collision = 'collider|srv|mode slug collision';
+    models = [{
+      id: 'collider', vllmModelId: 'acme/collider', server: 'srv',
+      modelModes: { 'Think (General)': { temperature: 1 }, 'Think-General': { temperature: 0.5 } },
+    }];
+    withVersion('1.0.0');
+    await run();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('need manual mode migration'));
+    expect(globalFlags.get(REVIEWED)).toEqual([collision]);
+    expect(models[0].modelModes).toEqual({
+      'Think (General)': { temperature: 1 }, 'Think-General': { temperature: 0.5 },
+    }); // kept unchanged for manual review
+
+    // Version bump over unchanged settings: re-checked (Output keeps the
+    // trace, marker records the release) but the acknowledged finding is silent.
+    withVersion('2.0.0');
+    log.mockClear();
+    await run();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('slug collision'));
+    expect(marker).toBe('2.0.0');
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // A NEW genuine finding on another model does toast.
+    models.push({
+      id: 'badalias', vllmModelId: 'acme/badalias', server: 'srv',
+      modelModes: { 'My Lane': { temperature: 1 } },
+      copilotHarnessMapping: { high: 'Ghost Mode' },
+    });
+    withVersion('3.0.0');
+    await run();
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(globalFlags.get(REVIEWED)).toEqual(
+      expect.arrayContaining([collision, 'badalias|srv|copilotHarnessMapping is invalid']),
+    );
+
+    // Repairing the second model prunes its stale signature…
+    models.pop();
+    withVersion('4.0.0');
+    await run();
+    expect(warn).toHaveBeenCalledTimes(2); // silent: nothing new
+    expect(globalFlags.get(REVIEWED)).toEqual([collision]);
+  });
+
+  it('counts two distinct models that need review even when their ids contain the signature separator', async () => {
+    // Findings persist as `${configId}|${server}|${reason}` and the OLD toast
+    // recovered the model by splitting that string on `|`. Ids and server ids
+    // are free-form text (nothing in the store forbids `|`), so `"x|y" @ "srv"`
+    // and `"x" @ "y|srv"` collapse to the SAME prefix — and the toast told the
+    // user about one model when two needed work.
+    const collide = (id: string, server: string): ModelConfig => ({
+      id, server, vllmModelId: 'acme/collider',
+      modelModes: { 'Think (General)': { temperature: 1 }, 'Think-General': { temperature: 0.5 } },
+    });
+    models = [collide('x|y', 'srv'), collide('x', 'y|srv')];
+    withVersion('1.0.0');
+    await run();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('2 model(s) need manual mode migration'),
+    );
+    // The persisted signatures ARE identical for these two pathologically named
+    // models (a string signature cannot say otherwise) — the COUNT is what the
+    // index-carrying entries fix, and it is what the user reads.
+    expect(globalFlags.get('vllmCopilot.modelModeMigration.reviewed.user'))
+      .toEqual(['x|y|srv|mode slug collision']);
+  });
+
+  it('does not re-count an acknowledged finding when an unrelated model migrates', async () => {
+    const REVIEWED = 'vllmCopilot.modelModeMigration.reviewed.user';
+    const collider = (): ModelConfig => ({
+      id: 'collider', vllmModelId: 'acme/collider', server: 'srv',
+      modelModes: { 'Think (General)': { temperature: 1 }, 'Think-General': { temperature: 0.5 } },
+    });
+    const migratable = (): ModelConfig => ({
+      id: 'qwen', vllmModelId: 'Qwen/Qwen3.6-27B', server: 'srv',
+      modelModes: { 'Think (General)': { chat_template_kwargs: { enable_thinking: true }, temperature: 1 } },
+      defaultMode: 'Think (General)',
+    });
+    models = [collider(), migratable()];
+    withVersion('1.0.0');
+    await run();
+    // First run: the rename lands AND the untouched collider is genuinely new.
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('1 model(s) need manual review'));
+
+    // A later release, same collider still unfixed, plus a model to migrate:
+    // the user was already told about the collider, so the SUCCESS toast stays
+    // about the migration it actually performed.
+    models = [collider(), migratable()];
+    withVersion('2.0.0');
+    info.mockClear();
+    await run();
+    expect(models[1].defaultMode).toBe('Think-General'); // the migration really ran
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('updated mode identifiers'));
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('need manual review'));
+    // Still persisted, so a regression after a repair would toast again.
+    expect(globalFlags.get(REVIEWED)).toEqual(['collider|srv|mode slug collision']);
   });
 });

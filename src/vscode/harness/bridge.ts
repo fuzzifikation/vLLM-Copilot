@@ -56,6 +56,7 @@ export interface BridgeChoices {
   title?: AuxChoice
   compaction?: AuxChoice
   drainTimeoutMs: number
+  subagentAllowAllByDefault?: boolean
 }
 
 export interface BridgeDeps {
@@ -458,10 +459,7 @@ export class Bridge {
 
   private async acquire(): Promise<string> {
     const first = await this.adoptCandidate()
-    if (first) {
-      const url = await this.adopt(first)
-      if (url) return url
-    }
+    if (first) return this.adopt(first)
     // Captured before prepare() restages the trees under the running harness.
     const predating = await this.liveRecord()
     const held = await acquireStartLock({
@@ -472,10 +470,8 @@ export class Bridge {
       // never borrow a harness whose composition predates this build.
       isAdoptable: async () => !(await this.needsRestage()),
     })
-    if (held.kind === 'adopt') {
-      const url = await this.adopt(held.record)
-      if (url) return url
-    } else if (held.kind === 'busy') {
+    if (held.kind === 'adopt') return this.adopt(held.record)
+    if (held.kind === 'busy') {
       throw new Error(
         'another editor window is still preparing the harness and did not finish within the wait budget; start again after it reports',
       )
@@ -484,10 +480,7 @@ export class Bridge {
       // While this window queued for the lock, its holder may have produced a
       // harness worth adopting after all.
       const second = await this.adoptCandidate()
-      if (second) {
-        const url = await this.adopt(second)
-        if (url) return url
-      }
+      if (second) return this.adopt(second)
       // A borrow this window made earlier may name a harness that stopped
       // answering (wedged): liveRecord refuses it, so nothing below drains it,
       // and the stale adoption would both block setBinPath and pretend the
@@ -528,7 +521,7 @@ export class Bridge {
       this.deps.progress?.('starting the harness and waiting for its address', 3)
       return await this.supervisor.start()
     } finally {
-      if (held.kind === 'acquired') held.lock.release()
+      held.lock.release()
     }
   }
 
@@ -545,12 +538,10 @@ export class Bridge {
     return undefined
   }
 
-  /** Borrow a recorded harness; undefined when the record carried no usable URL. */
-  private async adopt(record: PidRecord): Promise<string | undefined> {
+  /** Borrow a recorded harness. Every caller probed its URL first, so it answers. */
+  private adopt(record: PidRecord): string {
     this.supervisor.adopt(record)
-    if (this.supervisor.url) return this.supervisor.url
-    this.supervisor.dropAdoption()
-    return undefined
+    return record.url
   }
 
   /**

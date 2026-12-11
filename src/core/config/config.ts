@@ -40,16 +40,20 @@ export interface ModelConfig {
    * Output budget — TWO shapes, one field:
    * - `number`: a single cap. No dropdown, budget = that value (clamped to the
    *   context window and any server-reported output ceiling).
-   * - `number[]`: ordered response lengths (positive ints, strictly descending,
-   *   ≤ 8) rendered as the model picker's second **Output Length** dropdown —
-   *   the OUTPUT axis, independent of `modelModes` (behavior). The FIRST entry
-   *   is both the picker default and the desired output budget; entries above
-   *   the clamped ceiling are dropped from the menu, and the user's pick IS the
-   *   advertised output budget (shorter pick = more prompt headroom). Fewer
-   *   than two usable entries suppress the dropdown — preset authors own the
-   *   menu, runtime invents nothing. When the dropdown exists its selection
-   *   OWNS the request's `max_tokens`, outranking mode/defaultParams layers.
-   * See `resolveOutputLengthVector` / `resolveOutputBudgetScalar` (tokenBudget.ts).
+   * - `number[]`: ordered response lengths (positive ints, ≤ 8, no duplicates)
+   *   rendered as the model picker's second **Output Length** dropdown — the
+   *   OUTPUT axis, independent of `modelModes` (behavior). The FIRST entry is
+   *   both the picker default and the desired output budget and may be ANY of
+   *   the rungs (discovery heads its ladder with the rung closest to 10% of the
+   *   window so the prompt keeps its headroom); the entries AFTER it are
+   *   strictly descending. Entries above the clamped ceiling are dropped from
+   *   the menu, and the user's pick IS the advertised output budget (shorter
+   *   pick = more prompt headroom). Fewer than two usable entries suppress the
+   *   dropdown — preset authors own the menu, runtime invents nothing. When the
+   *   dropdown exists its selection OWNS the request's `max_tokens`,
+   *   outranking mode/defaultParams layers.
+   * See `resolveOutputLengthVector` / `resolveOutputBudgetScalar` (tokenBudget.ts)
+   * and `buildOutputLengthLadder` for the generated shape.
    */
   maxOutputTokens?: number | number[];
   capabilities?: {
@@ -528,6 +532,11 @@ export function buildEndpoint(baseUrl: string, path: string): string {
  * Authorization, entered headers merge on top, and anything left empty keeps the
  * existing value. Returns the SAME reference when nothing changes so callers can
  * detect a no-op (clearing auth entirely is done by editing settings.json).
+ *
+ * Header names are case-INSENSITIVE on the wire (RFC 7230 §3.2), so an entered
+ * key retires EVERY stored spelling of that folded name — a leftover variant
+ * would keep the superseded secret readable. The only true no-op is therefore
+ * "one stored spelling, spelled and valued exactly like the incoming key".
  */
 export function mergeAuthHeaders(
   existing: Record<string, string> | undefined,
@@ -535,12 +544,28 @@ export function mergeAuthHeaders(
 ): Record<string, string> | undefined {
   if (Object.keys(incoming).length === 0) return existing; // nothing entered → no-op
   const merged: Record<string, string> = { ...(existing ?? {}) };
+  // EVERY current spelling per case-folded name, so an incoming key retires the
+  // whole variant set it collides with (same rule `sanitizeRequestHeaders` uses).
+  const spellings = new Map<string, string[]>();
+  for (const key of Object.keys(merged)) {
+    const lower = key.toLowerCase();
+    const known = spellings.get(lower);
+    if (known) known.push(key);
+    else spellings.set(lower, [key]);
+  }
   let changed = false;
   for (const [k, v] of Object.entries(incoming)) {
-    if (merged[k] !== v) {
-      merged[k] = v;
-      changed = true;
+    const lower = k.toLowerCase();
+    const known = spellings.get(lower);
+    // True no-op only when exactly ONE stored spelling matches the incoming key
+    // and value; retiring a duplicate or normalizing a casing is a change.
+    if (known !== undefined && known.length === 1 && known[0] === k && merged[k] === v) continue;
+    for (const previous of known ?? []) {
+      if (previous !== k) delete merged[previous];
     }
+    merged[k] = v;
+    spellings.set(lower, [k]);
+    changed = true;
   }
   return changed ? merged : existing;
 }
@@ -675,8 +700,9 @@ export function validateConfig(config: VllmConfig): string[] {
     }
 
     // maxOutputTokens: scalar budget OR an ordered vector (the picker's Output
-    // length menu, head = default). Keep the vector contract honest — positive
-    // integers, strictly descending, ≤ 8 menu entries.
+    // length menu, as `buildOutputLengthLadder` emits it): the HEAD is the DEFAULT
+    // rung (the advertised budget), the tail strictly descending; positive
+    // integers, no repeats, ≤ 8 entries.
     if (Array.isArray(model.maxOutputTokens)) {
       const lengths = model.maxOutputTokens;
       if (lengths.length === 0) {
@@ -685,8 +711,14 @@ export function validateConfig(config: VllmConfig): string[] {
         if (lengths.some(n => !Number.isInteger(n) || n <= 0)) {
           warnings.push(`Model "${display}": maxOutputTokens as a vector must contain positive integers only.`);
         }
-        if (lengths.length > 1 && lengths.some((n, i) => i > 0 && n >= lengths[i - 1])) {
-          warnings.push(`Model "${display}": maxOutputTokens as a vector should be strictly descending (the first entry is the default).`);
+        if (new Set(lengths).size !== lengths.length) {
+          warnings.push(`Model "${display}": maxOutputTokens vector has duplicate entries - each length may appear only once.`);
+        }
+        // The head is compared with NOTHING: it is the default, not the maximum.
+        // Descent is a property of the tail (index 0 of `tail` is lengths[1]).
+        const tail = lengths.slice(1);
+        if (tail.some((n, i) => i > 0 && n >= tail[i - 1])) {
+          warnings.push(`Model "${display}": maxOutputTokens entries after the first should be strictly descending (the first entry is the default and may be any size).`);
         }
         if (lengths.length > 8) {
           warnings.push(`Model "${display}": maxOutputTokens vector has ${lengths.length} entries; only the first 8 are offered in the picker.`);
@@ -727,10 +759,9 @@ export function validateConfig(config: VllmConfig): string[] {
         );
       }
     } else if (model.defaultMode && !model.modelModes) {
-      // The other half of the pairing (CR-62): a defaultMode with NO modelModes
-      // is dead config — no dropdown, no mode, silently ignored. The webview's
-      // empty-the-modes-editor path leaves exactly this shape behind, since
-      // defaultMode is not in its clearable-on-empty set.
+      // The other half of the pairing (CR-62): a defaultMode with NO modelModes is
+      // dead config — no dropdown, no mode. The webview clears it on save, so this
+      // warns about hand-edited settings.json and presets.
       warnings.push(
         `Model "${display}": defaultMode "${model.defaultMode}" is set but modelModes is absent - ` +
         `no mode dropdown will appear and defaultMode is ignored. Remove defaultMode or define modelModes.`
@@ -825,8 +856,12 @@ export function findModelConfig(
  * legitimate `0` (e.g. `streamInactivityTimeout: 0` = wait indefinitely)
  * survives. `systemMessageReplacementsFile` is a string, so `''` is its only
  * empty form and it is covered by the same rule.
+ *
+ * `copilotHarnessMapping` is the one entry that is NOT a `ModelConfig` key: the
+ * harness mapping travels beside the modes (declared on the preset/extension
+ * shape), so the field name is spelled out here instead.
  */
-const CLEARABLE_ON_EMPTY: readonly (keyof ModelConfig)[] = [
+const CLEARABLE_ON_EMPTY: readonly (keyof ModelConfig | 'copilotHarnessMapping')[] = [
   'displayName',
   'maxOutputTokens',
   'maxInputTokens',
@@ -845,6 +880,10 @@ const CLEARABLE_ON_EMPTY: readonly (keyof ModelConfig)[] = [
   // `max_tokens` (stripModeMaxTokens) — without this entry the string would
   // persist where the schema and every consumer demand an object or absence.
   'modelModes',
+  // Same signal for the harness mapping: a migration that renames or empties
+  // every mode clears the now-orphaned `copilotHarnessMapping` with `''`, which
+  // must delete the key rather than persist an empty string no consumer reads.
+  'copilotHarnessMapping',
 ] as const;
 
 /**

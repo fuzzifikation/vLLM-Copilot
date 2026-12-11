@@ -180,12 +180,18 @@ export function registerAutoConfigureModelCommand(
     //    write. No BYOK write here — the model already exists.
     output.appendLine(`[INFO] Auto-configure ${vllmId}:`);
     output.appendLine(discoveryResult.summary.join('\n'));
-    const action = await vscode.window.showInformationMessage(
-      `Update configuration for "${vllmId}"?`,
-      { modal: true },
-      'Save',
-      'Copy JSON'
-    );
+    // A preset came out of the informed-consent dialog ("Using it saves the model
+    // to Settings right away"), so a second confirm would be a rubber stamp — the
+    // same fast-path the Add flows take in `confirmAndSaveAddedModel`. HF /
+    // OpenRouter discovery is guesswork and keeps the review-before-save modal.
+    const action = discoveryResult.presetFile !== undefined
+      ? 'Save'
+      : await vscode.window.showInformationMessage(
+          `Update configuration for "${vllmId}"?`,
+          { modal: true },
+          'Save',
+          'Copy JSON'
+        );
     if (action === 'Save') {
       // Existence re-check at write time against a fresh read (CR-13 doctrine,
       // the pattern personality.ts comments): the modal may have sat open while

@@ -104,12 +104,14 @@ export function registerTestAndRefreshModelsCommand(
   outputChannel: vscode.OutputChannel
 ): vscode.Disposable {
   return vscode.commands.registerCommand('vllm-copilot.testAndRefreshModels', async () => {
-    // "Refresh" means live truth: drop both memo layers BEFORE probing, so a
-    // list fetched by another surface seconds ago (model info, discovery)
-    // cannot be served to this pass. Within the pass the layers refill and
-    // the group probe shares its ONE fetch per server with the context
-    // resolvers (they read the same list memo).
+    // "Refresh" means live truth: drop both memo layers BEFORE probing, so a list
+    // fetched by another surface seconds ago cannot be served to this pass; within
+    // the pass they refill, so the group probe shares its ONE fetch per server with
+    // the context resolvers. The session-scoped OpenRouter catalog drops here too:
+    // afterwards the memo holds the live snapshot this pass just fetched, which
+    // downstream discovery reuses instead of re-downloading.
     clearRuntimeLimitsCache();
+    resetOpenRouterCaches();
     const cfg = await getConfig();
     const models = cfg.models;
     const servers = cfg.servers;
@@ -434,8 +436,15 @@ export function registerTestAndRefreshModelsCommand(
         (sum, r) => sum + (r.serverModelList?.length ?? 0),
         0
       );
+      // A typo'd or renamed `vllmModelId` parks the model, and "models nobody
+      // configured" sends that user hunting for an entry they already wrote.
+      // Name the configured-but-unserved ids so the mismatch is visible.
+      const parkedNames = [...new Set(noMatchWithModels.flatMap(r => r.parked.map(p => p.vllmModelId)))];
+      const parkedHint = parkedNames.length > 0
+        ? ` Configured here but not served: ${parkedNames.join(', ')}.`
+        : '';
       const configurePick = await vscode.window.showWarningMessage(
-        `${noMatchWithModels.length} reachable server(s) host ${unconfiguredCount} model(s) not configured in settings.json. Configure them in Model Settings to use them in Copilot.`,
+        `${noMatchWithModels.length} reachable server(s) host ${unconfiguredCount} model(s) not configured in settings.json.${parkedHint} Configure them in Model Settings to use them in Copilot.`,
         'Open Model Settings'
       );
       if (configurePick) {
@@ -512,11 +521,8 @@ export function registerTestAndRefreshModelsCommand(
       // Clear cached models so the provider re-fetches on next use. Guaranteed
       // to run even if a popup/diagnostic path throws unexpectedly.
       provider.clearCache();
-      // "Refresh" promises live truth on every backend. The OpenRouter catalog
-      // is now session-scoped (fetched once, reused every poll), so only this
-      // hook refetches it — without the reset a manual refresh would re-read
-      // the session's cached catalog and report a model added upstream as gone.
-      resetOpenRouterCaches();
+      // The OpenRouter catalog memo is deliberately NOT reset here: it dropped
+      // before the probe, so this pass's snapshot is already the live one.
     }
   });
 }

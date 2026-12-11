@@ -575,9 +575,14 @@ async function useModelNow(wireId: string, providerTag: string, providerName: st
   // The config actually being overwritten: the same-entry target found above,
   // or (duplicate-gate path) the sibling entry's config picked by the gate's
   // identity. Choices the dialog never asks again must survive EITHER replace
-  // route (the Auto-Configure preserve doctrine): routing order and the
+  // route (the Auto-Configure preserve doctrine): the routing mode and the
   // prompt-cache billing policy. Provider is NOT here — routing (Auto/Exact)
-  // was just asked, so the answer above is deliberately authoritative.
+  // was just asked, so the answer above is deliberately authoritative. And
+  // routing mode is NOT preserved under an Exact pin: a pinned provider
+  // supersedes any sorting mode (the request path drops both — see
+  // serverSettings.js save(), which clears routingMode whenever a provider is
+  // pinned), so carrying it over would store a mode the banner then has to
+  // hide and the picker would silently ignore.
   const preserveVictim: ModelConfig | undefined =
     replaceTarget ??
     (gate.replaceExistingId !== undefined
@@ -591,7 +596,7 @@ async function useModelNow(wireId: string, providerTag: string, providerName: st
     displayName: info.displayName ?? wireId,
     server: replaceId ? replaceServer ?? entry.id : entry.id,
     ...(pinProvider !== undefined ? { provider: pinProvider } : {}),
-    ...(preserveVictim?.routingMode ? { routingMode: preserveVictim.routingMode } : {}),
+    ...(pinProvider === undefined && preserveVictim?.routingMode ? { routingMode: preserveVictim.routingMode } : {}),
     ...(preserveVictim?.promptCache ? { promptCache: preserveVictim.promptCache } : {}),
     ...openRouterCatalogConfigFields(info),
   };
@@ -601,7 +606,9 @@ async function useModelNow(wireId: string, providerTag: string, providerName: st
     `Context window: ${info.runtimeLimits.contextWindow.toLocaleString('en-US')} tokens`,
     `Routing: ${pinProvider !== undefined ? `pinned to ${providerName} (${pinProvider})` : 'Auto (OpenRouter picks per request)'}`,
     ...(replaceTarget
-      ? [`Replaces: overwrites this server's existing config "${resolveConfigId(replaceTarget) ?? wireId}" - its fields are replaced (a custom system-prompt file, the routing mode, and the prompt-cache policy carry over).`]
+      ? [`Replaces: overwrites this server's existing config "${resolveConfigId(replaceTarget) ?? wireId}" - its fields are replaced (${pinProvider === undefined
+          ? 'a custom system-prompt file, the routing mode, and the prompt-cache policy carry over'
+          : 'a custom system-prompt file and the prompt-cache policy carry over - the pin replaces any routing mode'}).`]
       : []),
     ...openRouterInfoDetailLines(info),
   ].join('\n');

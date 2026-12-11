@@ -128,8 +128,8 @@ export type { PersonalityDirs, PersonalityEntry, ResolvedReplacements, ResolveRe
 export { discoverPersonalities, resolveModelReplacements, syncBundledPersonalities } from './personality/store.js';
 export type { CaptureEntry, CaptureWriteOptions, CaptureConsent } from './personality/capture.js';
 export {
-  CaptureQueue, isCaptureEntry, readCaptureConsent, writeCaptureConsent, captureRecordingFile,
-  CAPTURE_FLAG_FILENAME, CAPTURE_FILE_PREFIX,
+  CaptureQueue, isCaptureEntry, readCaptureConsent, writeCaptureConsent,
+  CAPTURE_FLAG_FILENAME,
 } from './personality/capture.js';
 
 // ─── Accounting: ledger, records, money ──────────────────────────────────

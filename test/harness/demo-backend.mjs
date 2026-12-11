@@ -4,7 +4,11 @@ import http from 'node:http'
  * OpenAI-compatible loopback mock: the deterministic wiretap. Records every
  * request (headers + parsed body), answers from a scripted queue with a
  * sensible default, and can hold a response open for cancellation tests.
- * Also answers /v1/models so the core's runtime-limits probe succeeds.
+ * Also answers `/v1/models` so the core's runtime-limits probe succeeds - on
+ * the EXACT path only, and every other path that asks for the model list is
+ * recorded and refused: a base URL carrying its own `/v1` must not turn the
+ * probe into `/v1/v1/models`, and an `includes('/v1/models')` match would
+ * answer that wrong path and hide the bug.
  */
 export async function startDemoBackend({ models } = {}) {
   const served = models ?? [
@@ -12,16 +16,25 @@ export async function startDemoBackend({ models } = {}) {
     { id: 'cheap-model', max_model_len: 8192 },
   ]
   const requests = []
+  /** Every model-list probe path, exact, in arrival order (`modelProbes`). */
+  const modelProbes = []
   const queue = []
   const held = []
 
   const server = http.createServer((req, res) => {
-    if (req.method === 'GET' && (req.url || '').includes('/v1/models')) {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    if (req.method === 'GET' && /\/models\/?$/.test(pathname)) {
+      modelProbes.push(pathname)
+      if (pathname !== '/v1/models') {
+        res.writeHead(404, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `demo backend serves GET /v1/models only, saw GET ${pathname}` } }))
+        return
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ object: 'list', data: served.map((m) => ({ object: 'model', id: m.id, root: m.id, max_model_len: m.max_model_len })) }))
       return
     }
-    if (req.method === 'POST' && (req.url || '').endsWith('/v1/chat/completions')) {
+    if (req.method === 'POST' && pathname.endsWith('/v1/chat/completions')) {
       let raw = ''
       req.on('data', (c) => (raw += c))
       req.on('end', () => {
@@ -59,12 +72,14 @@ export async function startDemoBackend({ models } = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     requests,
+    modelProbes,
     script(...specs) {
       queue.push(...specs)
     },
     reset() {
       queue.length = 0
       requests.length = 0
+      modelProbes.length = 0
     },
     close() {
       for (const res of held) res.destroy()

@@ -19,12 +19,13 @@ import { EmbedProxy } from './embed-proxy.js'
 import { createEditorTools } from './editor-tools.js'
 import { readBridgeSettings } from './settings.js'
 import { harnessBundledPersonalitiesDir, resolveHarnessPersonality } from './harnessPersonalities.js'
-import { drainActiveRequests } from './ingest.js'
+import { drainActiveRequests, isProcessAlive } from './ingest.js'
 import { originAnswers, readServedHostPorts, servedUrlsFile } from './served-urls.js'
 import { runPreflight, type PrereqCheck } from './preflight.js'
 import { registryAdmission } from './snapshot.js'
 import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
+import { registerCopilotCommands } from './copilotCommands.js'
 import { recordExternalRequests } from '../state/externalUsage.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
 
@@ -80,7 +81,7 @@ function announceOldBridge(): void {
  * Everything else (`drainTimeoutSeconds` is read per stop, `ingestIntervalSeconds`
  * just re-arms a timer) must never cut a live turn.
  */
-const BRIDGE_RESTART_KEYS = ['defaultModelId', 'titleModel', 'titleMaxTokens', 'compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile'] as const
+const BRIDGE_RESTART_KEYS = ['defaultModelId', 'titleModel', 'titleMaxTokens', 'compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile', 'subagentAllowAllByDefault'] as const
 
 let output: vscode.LogOutputChannel | undefined
 
@@ -121,6 +122,9 @@ let panelProxyUrl: string | undefined
 let panelHarnessUrl: string | undefined
 /** The live harness URL as last seen, so a revived tab reconnects even when the serializer races the first render. */
 let knownHarnessUrl: string | undefined
+/** The extension's `resources` folder, armed by activation: the one folder a
+ *  panel may load from, and the only home its relay script has. */
+let panelResources: vscode.Uri
 
 /** The embed proxy is lazy: only a panel or app-window open needs its door. */
 function ensureEmbed(): Promise<string> {
@@ -241,29 +245,32 @@ async function runBridgeKey(chord: string): Promise<void> {
   }
 }
 
-function harnessPanelHtml(root: string, view = ''): string {
+function harnessPanelHtml(root: string, view: string, webview: vscode.Webview): string {
   const src = view ? `${root}/?dshView=${view}` : `${root}/`
+  const script = webview.asWebviewUri(vscode.Uri.joinPath(panelResources, 'harnessPanel.js')).toString()
   return [
     '<!doctype html><html><head><meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${root}; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">`,
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${root}; img-src data: blob:; style-src 'unsafe-inline'; script-src ${webview.cspSource}">`,
     '<style>html,body{margin:0;padding:0;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style>',
     '</head><body><iframe src="' + src + '" allow="clipboard-read; clipboard-write"></iframe>',
     // The proxy stamps a title beacon into the harness page carrying this
     // view's id; the beacon reports two ways (parent.postMessage here AND a
     // same-origin POST to the proxy), because a webview is exactly where you
     // stop trusting any single messaging route. Either one renames the tab.
-    '<script>',
-    'const api = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : null',
-    'window.addEventListener("message", (e) => { const d = e.data; if (api && d && (typeof d.dshEmbedTitle === "string" || typeof d.dshKey === "string")) api.postMessage(d) })',
-    '</script></body></html>',
+    `<script src="${script}"></script></body></html>`,
   ].join('')
 }
 
 /** Which beacon belongs to which panel: a per-load id the shell carries in the iframe src. */
 const panelViewIds = new WeakMap<vscode.WebviewPanel, string>()
 
+/** Every panel shares one webview shape: scripts from `resources` and nowhere else. */
+function panelOptions(): vscode.WebviewOptions {
+  return { enableScripts: true, localResourceRoots: [panelResources] }
+}
+
 function repaintHarnessPanels(root: string): void {
-  for (const panel of harnessPanels) panel.webview.html = harnessPanelHtml(root, panelViewIds.get(panel) ?? '')
+  for (const panel of harnessPanels) panel.webview.html = harnessPanelHtml(root, panelViewIds.get(panel) ?? '', panel.webview)
   panelProxyUrl = root
 }
 
@@ -298,7 +305,7 @@ function showHarnessPanel(root: string, fresh: boolean): void {
     'vllm-copilot.harnessPanel',
     'DSH Harness',
     vscode.ViewColumn.Active,
-    { enableScripts: true, retainContextWhenHidden: true },
+    { ...panelOptions(), retainContextWhenHidden: true },
   )
   adoptHarnessPanel(panel, root)
   panelProxyUrl = root
@@ -314,9 +321,12 @@ function adoptHarnessPanel(panel: vscode.WebviewPanel, root?: string): void {
   const view = randomUUID().slice(0, 8)
   panelViewIds.set(panel, view)
   panel.iconPath = new vscode.ThemeIcon('rocket')
+  // A revived tab arrives with whatever options its old window chose; the shell
+  // loads its relay script from `resources`, so the roots travel with the html.
+  panel.webview.options = panelOptions()
   panel.webview.html =
     root
-      ? harnessPanelHtml(root, view)
+      ? harnessPanelHtml(root, view, panel.webview)
       : '<!doctype html><html><head><meta charset="utf-8"></head><body style="font-family:var(--vscode-font-family, sans-serif);color:var(--vscode-descriptionForeground, #888);padding:2.5rem">Waiting for the harness. Open it via the DSH status item or run \u201cDeepSeek Harness: Start Harness\u201d \u2014 this view reconnects by itself.</body></html>'
   panel.onDidDispose(() => {
     harnessPanels.delete(panel)
@@ -335,7 +345,7 @@ function adoptHarnessPanel(panel: vscode.WebviewPanel, root?: string): void {
   harnessPanels.add(panel)
   if (!root && knownHarnessUrl) {
     void embedRootFor(knownHarnessUrl).then((r) => {
-      if (r && harnessPanels.has(panel)) panel.webview.html = harnessPanelHtml(r, view)
+      if (r && harnessPanels.has(panel)) panel.webview.html = harnessPanelHtml(r, view, panel.webview)
     })
   }
 }
@@ -449,6 +459,7 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
   const logger = log()
   const version = String(context.extension.packageJSON.version ?? '0.0.0')
   const paths = bridgePaths(context.globalStorageUri.fsPath)
+  panelResources = vscode.Uri.joinPath(context.extensionUri, 'resources')
 
   // Dormant until installed: activation creates no folders, shows no pill and
   // arms no timer. The runtime stamp is the whole of the installed state, so it
@@ -498,9 +509,9 @@ export async function activateHarness(context: vscode.ExtensionContext): Promise
   }
 
   // One plugin-toggle notice at a time; back-to-back toggles all land in
-// the same restart, and a stack of identical cards is noise.
-let profileEditNoticeOpen = false
-const bridge = new Bridge({
+  // the same restart, and a stack of identical cards is noise.
+  let profileEditNoticeOpen = false
+  const bridge = new Bridge({
     extensionRoot: context.extensionPath,
     extensionVersion: version,
     paths,
@@ -562,6 +573,7 @@ const bridge = new Bridge({
         title: s.title,
         compaction: s.compaction,
         drainTimeoutMs: s.drainTimeoutSeconds * 1000,
+        subagentAllowAllByDefault: s.subagentAllowAllByDefault,
       }
     },
     captureEnabled: () => readBridgeSettings().captureSystemMessages,
@@ -997,15 +1009,54 @@ const bridge = new Bridge({
   }
 
   /**
+   * The one serialized restart, shared by the settings timer and the palette.
+   * `starting` is the lifecycle lock every start and restart takes, so a click
+   * landing mid-restart waits behind it instead of interleaving, and the pill
+   * says "starting" while it runs. `cutWarning` names what cut a turn when the
+   * drain did not finish; `afterRestart` runs on success only.
+   */
+  function restartUnderLock(cutWarning: string, afterRestart?: () => void): Promise<string | undefined> {
+    // The failure is reported here, never escaped: the settings timer has no
+    // caller to receive a rejection, and a palette click that quietly reverts
+    // the pill teaches users that buttons lie.
+    starting = (async () => {
+      try {
+        const result = await bridge.restart()
+        if (!result.drained) {
+          void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut ${cutWarning}.`)
+        }
+        afterRestart?.()
+        return bridge.supervisor.url
+      } catch (err) {
+        logger.error(`harness failed to restart: ${(err as Error).message}`)
+        void vscode.window
+          .showErrorMessage(`DeepSeek Harness failed to restart: ${(err as Error).message}`, 'Show Log')
+          .then((choice) => {
+            if (choice === 'Show Log') void output?.show()
+          })
+        return undefined
+      } finally {
+        // The pill, the ingest timer and the sidebar rows follow reality either
+        // way: a restart that died mid-stop leaves a stopped harness, and one
+        // can install on the way.
+        starting = undefined
+        syncInstalledState()
+      }
+    })()
+    return starting
+  }
+
+  /**
    * Registry edits must reach the harness, and the harness reads its config at
    * boot, so an edit means a restart. The restart drains first: a user who
    * tweaks a model while a turn is in flight must not watch that turn die.
    *
-   * Auto-restart is the spawning window's job alone. Every window hears the
-   * same configuration event, and a borrowing window that restarted would
-   * tree-kill the harness it does not own, while the concurrent stop and
-   * DSH_HOME sweep of two windows can cut down a freshly respawned harness
-   * mid-boot. The owner window hears the same event and performs the swap.
+   * Auto-restart is the spawning window's job alone (the ownership law in
+   * `Supervisor.stop()`): a borrowing window would tree-kill a harness it does
+   * not own, and two windows sweeping one DSH_HOME can cut one down mid-boot.
+   *
+   * Every verdict is taken when the timer FIRES, not when the edit landed: the
+   * user can press Stop inside the debounce.
    */
   let pendingRestart: NodeJS.Timeout | undefined
   function scheduleRestart(reason: string): void {
@@ -1019,29 +1070,56 @@ const bridge = new Bridge({
     }
     if (pendingRestart) clearTimeout(pendingRestart)
     pendingRestart = setTimeout(() => {
+      // The debounce is spent: this handle is no longer pending, so a Stop or
+      // the next edit owns whatever comes next.
+      pendingRestart = undefined
       void (async () => {
+        // Re-taken after every await: Stop, Start, Restart, another window's
+        // adoption and the retired bridge's arrival are all possible inside one
+        // debounce, and each changes what this window may touch.
+        if (oldBridgeInstalled()) return
         if (bridge.supervisor.adopted) {
           logger.info(`not restarting (${reason}): this window borrows the harness; the window that spawned it applies the change`)
           return
         }
-        logger.info(`restarting the harness: ${reason}`)
-        const settings = readBridgeSettings()
-        const preview = await drainActiveRequests(paths.active, 0)
-        if (preview.remaining > 0 && settings.drainTimeoutSeconds > 0) {
-          void vscode.window.showInformationMessage(
-            `Waiting for ${preview.remaining} harness request(s) to finish before applying this change.`,
-          )
+        // A harness the user stopped stays stopped. A boot this window started is
+        // asked again once it settles, so the edit is not dropped.
+        if (!bridge.supervisor.running) return
+        if (starting) {
+          setTimeout(() => scheduleRestart(reason), RESTART_DEBOUNCE_MS).unref?.()
+          return
         }
-        await bridge.restart().then((result) => {
-          if (!result.drained) {
-            void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut while applying this change.`)
+        logger.info(`restarting the harness: ${reason}`)
+        try {
+          const settings = readBridgeSettings()
+          const preview = await drainActiveRequests(paths.active, 0)
+          if (preview.remaining > 0 && settings.drainTimeoutSeconds > 0) {
+            void vscode.window.showInformationMessage(
+              `Waiting for ${preview.remaining} harness request(s) to finish before applying this change.`,
+            )
           }
-        })
-        render()
-        // A restart reissues port and token, so the open tab just became a
-        // corpse with a live-looking page. Sweep before the window can quit
-        // with it and restore a dead URL into the next session.
-        sweepNow()
+          // Best effort, as on the palette path: without the control channel the
+          // restarted harness simply never sees the editor tools, and a channel
+          // that will not listen is no reason to skip this restart.
+          await ensureControl().catch((err: Error) => logger.warn(`editor control channel did not start: ${err.message}`))
+          // Re-check after the awaits: a Start or Restart that began while this
+          // was draining owns the lifecycle now.
+          if (!bridge.supervisor.running) return
+          if (starting) {
+            setTimeout(() => scheduleRestart(reason), RESTART_DEBOUNCE_MS).unref?.()
+            return
+          }
+          // A restart reissues port and token, so the open tab just became a
+          // corpse with a live-looking page: sweep before the window can quit
+          // with it and restore a dead URL into the next session.
+          await restartUnderLock('while applying this change', () => sweepNow())
+        } catch (err) {
+          // This timer has no caller, so even a settings read or a drain that
+          // throws is said out loud — otherwise "changed the setting, nothing
+          // happened" becomes the report. A failure inside the serialized
+          // restart reports and repaints itself in its own `finally`.
+          logger.error(`the harness was not restarted (${reason}): ${(err as Error).message}`)
+        }
       })()
     }, RESTART_DEBOUNCE_MS)
   }
@@ -1132,6 +1210,15 @@ const bridge = new Bridge({
     // The same setup step ahead of the version picker: choosing a dsh version is
     // a download decision, and there is nothing to download for yet.
     if (!(await ensureConfiguredModel('be installed'))) return
+    // A harness another window owns answers through the pid record long before
+    // this window would adopt it, and prepare() rewrites the patch layer and
+    // reinstalls the runtime tree under it. A booting harness has no URL to
+    // probe yet, so the record's own pid is the whole of the evidence.
+    const otherWindow = readPidRecord(paths.pid)
+    if (!bridge.supervisor.running && !starting && otherWindow !== undefined && isProcessAlive(otherWindow.pid)) {
+      void vscode.window.showWarningMessage('The DeepSeek Harness is running (started from another window); stop it there before updating.')
+      return
+    }
     const missing = await missingPrereqs()
     if (missing.length) {
       announceMissingPrereqs(missing, 'be installed')
@@ -1298,10 +1385,11 @@ const bridge = new Bridge({
     // A harness another window spawned answers through the pid record long
     // before this window would adopt it, and Windows denies deleting files a
     // live process has open: force-deleting under it yields a half-deleted
-    // tree nobody can finish removing.
+    // tree nobody can finish removing. A booting harness has no URL to probe,
+    // so a live pid counts even while the record still says `url: ''`.
     if (!bridge.supervisor.running) {
       const record = readPidRecord(paths.pid)
-      if (record && (await probeHarness(record.url))) {
+      if (record && (isProcessAlive(record.pid) || (await probeHarness(record.url)))) {
         void vscode.window.showWarningMessage('The DeepSeek Harness is running (started from another window); stop it there first.')
         return
       }
@@ -1437,6 +1525,12 @@ const bridge = new Bridge({
       render()
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.stop', async () => {
+      // Stop is the user's word on the matter: a restart the settings debounce
+      // still had queued would resurrect the harness just brought down.
+      if (pendingRestart) {
+        clearTimeout(pendingRestart)
+        pendingRestart = undefined
+      }
       const result = await bridge.stop()
       if (!result.drained) {
         void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by this stop.`)
@@ -1446,21 +1540,46 @@ const bridge = new Bridge({
       sweepNow()
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.restart', async () => {
-      // Restarting a harness that is not running spawns one, which is the start
-      // path by another name: the old bridge rule applies to it too.
-      if (!bridge.supervisor.running && oldBridgeInstalled()) {
+      // Restarting a harness that is not running spawns one, which is the
+      // start path by another name: hand it to guardedStart(), which owns
+      // every gate in order (old bridge, the in-flight start, the model
+      // offer, the prerequisites, the control channel, the error UI and the
+      // installed-state sync). Re-listing them here is how the two drift.
+      if (!bridge.supervisor.running) {
+        await guardedStart()
+        render()
+        return
+      }
+      // A harness this window runs must pass the old-bridge rule too: it
+      // predates the bridge's arrival, and this window may not touch it
+      // while the retirement notice is owed.
+      if (oldBridgeInstalled()) {
         announceOldBridge()
         return
       }
-      // The same setup step: an explicit Restart that turns into a start needs a
-      // model too, and the user hears that here instead of meeting a raw snapshot
-      // complaint from inside the bridge.
+      // A start (or restart) already in flight owns the lifecycle right now;
+      // guardedStart's own law, obeyed here: join it, never race it.
+      if (starting) return
+      // The same setup step: a restart re-prepares from the registry, and a
+      // raw snapshot complaint from inside the bridge is not an explanation.
       if (!(await ensureConfiguredModel('restart'))) return
-      const result = await bridge.restart()
-      if (!result.drained) {
-        void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by this restart.`)
+      // The same prerequisite gate: a machine that lost its Node between
+      // start and restart gets the named fix, not a failed restart toast.
+      const missing = await missingPrereqs()
+      if (missing.length) {
+        announceMissingPrereqs(missing, 'restart')
+        return
       }
+      // Best effort, exactly as on the start path: without the control
+      // channel the restarted harness simply never sees the editor tools.
+      await ensureControl().catch((err: Error) => logger.warn(`editor control channel did not start: ${err.message}`))
+      // Re-check after the awaits above: a Start or Restart that began while
+      // we were checking prerequisites owns the lifecycle now.
+      if (starting) return
+      await restartUnderLock('by this restart')
       render()
+      // A restart reissues port and token: the tab that was open on the old URL
+      // is a corpse with a live-looking page.
       sweepNow()
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.open', async () => {
@@ -1507,6 +1626,32 @@ const bridge = new Bridge({
     // the harness, not on the per-model form. They answer even while the
     // harness is uninstalled (files and settings only; nothing starts itself).
     ...registerHarnessPromptCommands({ context, paths, log: logger, isInstalled }),
+    // "Extra doors" (docs/harness.md law 8): the GitHub Copilot sign-in that
+    // turns the always-enabled zero-route pi-ai adapter into a model source.
+    ...registerCopilotCommands({
+      paths,
+      log: logger,
+      isInstalled,
+      // Claim the write (so the generic profile watcher does not stack a
+      // second notice on ours) and offer the restart that actually applies
+      // the provider row: a patch file is not hot-applied, a restart is what
+      // converges - the same law the plugin-toggle notice follows.
+      onRowWritten: (file, content) => {
+        bridge.supervisor.recordOwnProfileWrite(file, content)
+        const adopted = bridge.supervisor.adopted
+        void vscode.window
+          .showInformationMessage(
+            'DeepSeek Harness: the GitHub Copilot provider row is saved, but patch-layer changes ' +
+              (adopted
+                ? 'cannot hot-apply; the window that started this harness can restart it.'
+                : 'apply when the harness restarts.'),
+            ...(adopted ? [] : ['Restart harness now']),
+          )
+          .then((choice) => {
+            if (choice === 'Restart harness now') scheduleRestart('the GitHub Copilot provider row was added')
+          })
+      },
+    }),
   )
 
   // Consent reconciliation, folder-existing only (dormant stays dormant -
@@ -1552,11 +1697,17 @@ const bridge = new Bridge({
       // extension can react (docs/harness-upstream-issues.md section 3), and menu
       // damage latches until a reload, so prevention is the only cure.
       void closeOwnEmbeddedTabs().catch(() => {})
-      // A borrowed harness belongs to a window that is still open: closing
-      // this one must leave it, its pid record, and its detached servers
-      // running. Only the window that spawned the harness may end it.
+      // A queued restart would resurrect a harness on a dead window's behalf.
+      if (pendingRestart) {
+        clearTimeout(pendingRestart)
+        pendingRestart = undefined
+      }
+      // Only the window that SPAWNED the harness may end it: a borrowed one
+      // belongs to a window still open, and one never touched needs nothing from
+      // here — `Supervisor.stop()` reaps the process, its pid record and every
+      // detached server under this home.
       if (bridge.supervisor.adopted) bridge.supervisor.release()
-      else void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
+      else if (bridge.supervisor.running) void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
     },
   })
 }

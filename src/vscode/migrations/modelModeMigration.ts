@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  resolveConfigId,
   resolveRequestParams,
   resolveServerType,
   resolveVllmModelId,
@@ -35,32 +36,46 @@ export async function maybeRunModelModeMigration(
   try {
     const version = extensionVersion(context);
     const marker = version ?? 'done';
+    // Per-scope completion marker plus its acknowledged-findings sibling
+    // (`reviewed.<scope>`): the signatures the user has already been shown.
+    // The list is replaced with the current findings every completed run, so
+    // the toast fires only for genuinely new ones and a fixed finding's
+    // signature drops out — a later regression is new again.
     const completionStates = {
-      [vscode.ConfigurationTarget.Global]: { state: context.globalState, key: `${MIGRATION_FLAG}.user` },
-      [vscode.ConfigurationTarget.Workspace]: { state: context.workspaceState, key: `${MIGRATION_FLAG}.workspace` },
-      [vscode.ConfigurationTarget.WorkspaceFolder]: { state: context.workspaceState, key: `${MIGRATION_FLAG}.folder` },
+      [vscode.ConfigurationTarget.Global]: { state: context.globalState, scope: 'user' },
+      [vscode.ConfigurationTarget.Workspace]: { state: context.workspaceState, scope: 'workspace' },
+      [vscode.ConfigurationTarget.WorkspaceFolder]: { state: context.workspaceState, scope: 'folder' },
     };
     let completionState = completionStates[effectiveWriteTarget('models')];
-    if (completionState.state.get<string>(completionState.key) === marker) return;
+    if (completionState.state.get<string>(`${MIGRATION_FLAG}.${completionState.scope}`) === marker) return;
     if (readModels().length === 0) return;
     const presets = await loadModelPresets(context.extensionUri, { requireComplete: true });
     // Read again after the asynchronous file load; do not write an older settings snapshot.
     completionState = completionStates[effectiveWriteTarget('models')];
-    if (completionState.state.get<string>(completionState.key) === marker) return;
+    if (completionState.state.get<string>(`${MIGRATION_FLAG}.${completionState.scope}`) === marker) return;
     const models = readModels();
     if (models.length === 0) return;
     const servers = readServers();
     const next = models.slice();
-    const review = new Set<number>();
+    // Manual-review findings as (model index, stable signature) pairs. The
+    // index travels WITH the signature — ids are free-form text, so splitting
+    // a signature back apart could merge two models into one toast. The
+    // persisted list dedupes by signature; the toast counts by index.
+    const reviewEntries: Array<{ index: number; sig: string }> = [];
     const repaired = new Set<number>();
     let changed = 0;
 
     for (const [index, model] of models.entries()) {
+      // One manual-review finding, tagged with the stable signature the
+      // acknowledged list persists (see completionStates above).
+      const reviewItem = (reason: string): void => {
+        reviewEntries.push({ index, sig: `${resolveConfigId(model) ?? ''}|${model.server ?? ''}|${reason}` });
+      };
       const modes = model.modelModes;
       if (!modes) continue;
       if (typeof modes !== 'object' || Array.isArray(modes)) {
         output.appendLine(`[WARN] Mode migration: model "${model.id}" has malformed modes; kept unchanged.`);
-        review.add(index);
+        reviewItem('modelModes is malformed');
         continue;
       }
       const names = Object.keys(modes);
@@ -68,7 +83,7 @@ export async function maybeRunModelModeMigration(
       const { effortByMode, warning } = readCopilotHarnessMapping(model);
       if (warning) {
         output.appendLine(`[WARN] Mode migration: ${warning} Model kept unchanged.`);
-        review.add(index);
+        reviewItem('copilotHarnessMapping is invalid');
         continue;
       }
       const targets = names.map(name => {
@@ -104,7 +119,7 @@ export async function maybeRunModelModeMigration(
       });
       if (new Set(targets).size !== targets.length) {
         output.appendLine(`[WARN] Mode migration: model "${model.id}" has a slug collision; kept unchanged.`);
-        review.add(index);
+        reviewItem('mode slug collision');
         continue;
       }
       const renames = new Map(names.flatMap((name, position) =>
@@ -139,7 +154,7 @@ export async function maybeRunModelModeMigration(
             const effective = resolveRequestParams(updated, name);
             if (REASONING_CONTROL_KEYS.some(key => !isDeepStrictEqual(effective[key], previous[key]))) {
               output.appendLine(`[WARN] Mode migration: model "${model.id}" mode "${name}" inherits custom reasoning controls; preset repair was skipped.`);
-              review.add(index);
+              reviewItem(`custom reasoning controls block the preset repair of mode "${name}"`);
               continue;
             }
             updated.modelModes = { ...updated.modelModes, [name]: params };
@@ -175,7 +190,7 @@ export async function maybeRunModelModeMigration(
             if (REASONING_CONTROL_KEYS.some(key =>
               !isDeepStrictEqual(saved[key], recommended[key]))) {
               output.appendLine(`[WARN] Mode migration: model "${model.id}" mode "${name}" has custom reasoning controls; no harness alias added for it.`);
-              review.add(index);
+              reviewItem(`custom reasoning controls block a harness alias for mode "${name}"`);
               continue;
             }
             mapping[effort] = name;
@@ -184,16 +199,20 @@ export async function maybeRunModelModeMigration(
           const checked = readCopilotHarnessMapping(candidate);
           if (checked.warning || checked.effortByMode.size === 0) {
             output.appendLine(`[WARN] Mode migration: model "${model.id}" needs a manual harness mapping${checked.warning ? `: ${checked.warning}` : '.'}`);
-            review.add(index);
+            reviewItem('needs a manual harness mapping');
           } else {
             updated.copilotHarnessMapping = mapping;
             modelChanged = true;
           }
         } else if (!Object.keys(updated.modelModes ?? {}).some(isCopilotHarnessEffort)) {
-          // Modes already named with the harness's own effort tokens publish
-          // those values themselves - no alias to invent, nothing to report.
-          output.appendLine(`[WARN] Mode migration: model "${model.id}" has no matching bundled harness mapping; no mapping was invented.`);
-          review.add(index);
+          // A Local-only modes map with no matching preset is a LEGITIMATE
+          // configuration (model-configs/README.md): Local always shows every
+          // mode by name, and the preset contract deliberately refuses to
+          // invent aliases for custom modes. The Output line is the honest
+          // trace of why nothing was added — deliberately NOT a review item,
+          // so a version-bump re-run cannot toast about this unchanged,
+          // working setup on every extension update.
+          output.appendLine(`[INFO] Mode migration: model "${model.id}" has no matching bundled harness mapping; no mapping was invented.`);
         }
       }
       if (modelChanged) {
@@ -203,18 +222,29 @@ export async function maybeRunModelModeMigration(
     }
 
     if (changed > 0) await writeModels(next);
-    await completionState.state.update(completionState.key, marker);
+    // Toast only for findings this scope has not acknowledged yet. The
+    // reviewed list is written BEFORE the marker so the marker stays the
+    // commit signal of a fully completed run.
+    const reviewedKey = `${MIGRATION_FLAG}.reviewed.${completionState.scope}`;
+    const acknowledged = completionState.state.get<string[]>(reviewedKey);
+    const fresh = reviewEntries.filter(entry =>
+      !Array.isArray(acknowledged) || !acknowledged.includes(entry.sig));
+    await completionState.state.update(reviewedKey, [...new Set(reviewEntries.map(entry => entry.sig))].sort());
+    await completionState.state.update(`${MIGRATION_FLAG}.${completionState.scope}`, marker);
+    // Models with at least one not-yet-shown finding — counted by index, never
+    // by re-splitting a signature (ids may contain `|`); shared by BOTH toasts.
+    const freshModels = new Set(fresh.map(entry => entry.index)).size;
     if (changed > 0) {
       const parameters = repaired.size > 0
         ? `Customized parameters were kept; ${repaired.size} model(s) received known preset-control repairs.`
         : 'Your parameters were kept.';
       output.appendLine(`[INFO] Mode migration: updated ${changed} model(s). ${parameters} Identity and other settings were preserved.`);
       void vscode.window.showInformationMessage(
-        `vLLM-Copilot${version ? ` ${version}` : ''} updated mode identifiers and compatible harness mappings for ${changed} model(s). ${parameters} Reselect the mode once in existing chats.${review.size ? ` ${review.size} model(s) need manual review; see vLLM-Copilot Output.` : ''}`,
+        `vLLM-Copilot${version ? ` ${version}` : ''} updated mode identifiers and compatible harness mappings for ${changed} model(s). ${parameters} Reselect the mode once in existing chats.${freshModels ? ` ${freshModels} model(s) need manual review; see vLLM-Copilot Output.` : ''}`,
       );
-    } else if (review.size > 0) {
+    } else if (fresh.length > 0) {
       void vscode.window.showWarningMessage(
-        `vLLM-Copilot: ${review.size} model(s) need manual mode migration. Settings were kept unchanged; see vLLM-Copilot Output.`,
+        `vLLM-Copilot: ${freshModels} model(s) need manual mode migration. Settings were kept unchanged; see vLLM-Copilot Output.`,
       );
     }
   } catch (error) {

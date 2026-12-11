@@ -42,6 +42,13 @@ export interface BridgeSettings {
    *  marker; this setting is its persistent truth, seeded into the marker at
    *  prepare and written to the marker immediately on change. */
   captureSystemMessages: boolean
+  /**
+   * Default any-to-any subagent model authorization across every registered
+   * provider in the harness (`vllmc`, `github-copilot`, and any BYOK provider).
+   * True by default; any explicit Save in DeepSeek Harness's
+   * `Plugins -> Official -> Subagent` page overrides this default.
+   */
+  subagentAllowAllByDefault: boolean
 }
 
 function seconds(value: unknown, fallback: number, min: number): number {
@@ -77,5 +84,6 @@ export function readBridgeSettings(cfg = vscode.workspace.getConfiguration('vllm
     personalityFile: cfg.get<string>('personalityFile')?.trim() ?? '',
     personality: cfg.get<string>('personality')?.trim() ?? '',
     captureSystemMessages: cfg.get<boolean>('captureSystemMessages') === true,
+    subagentAllowAllByDefault: cfg.get<boolean>('subagentAllowAllByDefault') !== false,
   }
 }

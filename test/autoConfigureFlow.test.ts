@@ -100,6 +100,37 @@ describe('registerAutoConfigureModelCommand', () => {
     expect(infoSpy).toHaveBeenCalledWith(expect.any(String)); // toast fired; wording is chrome (CR-109)
   });
 
+  it('saves a preset-backed re-configure directly — no second save confirmation', async () => {
+    const existing = [{ id: 'existing-id', vllmModelId: 'wire', server: 'host-8000' }];
+    const servers = [{ id: 'host-8000', serverUrl: 'http://host:8000' }];
+    vscode.workspace._mockConfig = {
+      get: (key: string) => (key === 'models' ? existing : key === 'servers' ? servers : undefined),
+      update: chatUpdate,
+      inspect: () => ({ defaultValue: 'none' }),
+    };
+    // The preset dialog ("Using it saves the model to Settings right away") was
+    // the consent — discovery just returns the merged config with `presetFile`.
+    resolveSpy = vi.spyOn(hfDiscovery, 'resolveModelConfigForAddSafely').mockResolvedValue({
+      modelConfig: { id: 'existing-id', vllmModelId: 'wire', server: 'host-8000', capabilities: { toolCalling: true, imageInput: false } },
+      summary: ['Using preset glm-5.2-config.json.'],
+      presetFile: 'glm-5.2-config.json',
+    });
+    // infoSpy default resolves undefined: any confirm modal here would abort the
+    // save, so the write below proves no rubber stamp was asked for.
+
+    registerAutoConfigureModelCommand({} as any, provider, output);
+    await (vscode as any).commands._run('vllm-copilot.autoConfigureModel', {
+      server: 'host-8000',
+      id: 'existing-id',
+    });
+
+    expect(replaceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'existing-id', vllmModelId: 'wire', server: 'host-8000' }),
+    );
+    expect(infoSpy).not.toHaveBeenCalledWith(expect.any(String), { modal: true }, 'Save', 'Copy JSON');
+    expect(provider.clearCache).toHaveBeenCalled();
+  });
+
   it('auto-configures an unconfigured server-reported model, borrowing sibling auth', async () => {
     const sibling = { id: 'sibling', vllmModelId: 'sib', server: 'host-8000' };
     const servers = [

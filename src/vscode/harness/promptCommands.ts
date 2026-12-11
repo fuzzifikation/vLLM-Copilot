@@ -44,6 +44,7 @@ import type { BridgePaths } from './paths.js';
 import { readBridgeSettings } from './settings.js';
 import { HARNESS_VOICE_PRESETS } from './harnessPersonalities.js';
 import { readPidRecord } from './supervisor.js';
+import { isProcessAlive } from './ingest.js';
 
 /** Subdirectory of global storage holding the user's harness personality files. */
 export const HARNESS_PERSONALITIES_DIR = 'harness-personalities';
@@ -218,6 +219,14 @@ export function snapshotRecordingFile(snapshotFile: string): string | undefined 
 export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): vscode.Disposable[] {
   const { context, paths, log } = deps;
 
+  /** A pid record only means "running" while its process still lives: the file
+   *  outlives a crash, and every "the running harness..." answer would then
+   *  promise a restart nothing needs. */
+  const harnessRunning = (): boolean => {
+    const record = readPidRecord(paths.pid);
+    return record !== undefined && isProcessAlive(record.pid) && deps.isInstalled();
+  };
+
   /** One outer net per command: log the real cause, tell the user what
    *  failed and where the log is. Handlers keep their small, specific
    *  catches (a bad file pick gets a named rejection, not this net). */
@@ -355,7 +364,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
   /** Shared honest closer: the choice persists; a running harness swaps it at
    *  the drained restart the settings listener already schedules. */
   async function answerPersonality(headline: string): Promise<void> {
-    const running = readPidRecord(paths.pid) !== undefined && deps.isInstalled();
+    const running = harnessRunning();
     void vscode.window.showInformationMessage(
       running
         ? `${headline}. A running harness applies it at the next drained restart; a stopped one on its next start.`
@@ -399,7 +408,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
       // names, and only a prepare rewrites the snapshot - which Start skips
       // when it adopts a survivor. So the message must reflect what the
       // running harness will ACTUALLY do, not what this window wishes.
-      const running = readPidRecord(paths.pid) !== undefined && deps.isInstalled();
+      const running = harnessRunning();
       const owner = snapshotRecordingFile(paths.snapshot);
       if (running && !owner) {
         // Prepared by a folder-less window: the snapshot names no
@@ -438,7 +447,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
     // The snapshot names where the RUNNING harness actually records. It
     // never gets auto-opened from here - this command opens THIS window's
     // file and says out loud when the pen is elsewhere.
-    const running = readPidRecord(paths.pid) !== undefined && deps.isInstalled();
+    const running = harnessRunning();
     const owner = snapshotRecordingFile(paths.snapshot);
     const foreign = running && owner && !equivalentHarnessPath(owner, own);
     if (existsSync(own)) {

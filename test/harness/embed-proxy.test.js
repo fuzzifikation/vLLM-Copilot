@@ -107,6 +107,40 @@ it('the embed proxy gate refuses foreign browser traffic and keeps every panel r
   }
 })
 
+it('the beacons never ride the cross-site iframe navigation exemption', async () => {
+  // The gate's one GET exemption exists for the webview shell loading the
+  // iframe. A beacon is not a navigation: it executes a workbench chord and
+  // renames a tab, so a foreign page that points an iframe-shaped GET at
+  // `/__dsh-key` must eat a 403 instead of pressing the shortcut for the user.
+  const harness = await fakeHarness()
+  const keys = []
+  const titles = []
+  const proxy = new EmbedProxy({ port: 0, log, onKey: (c) => keys.push(c), onTitle: (v, t) => titles.push([v, t]) })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  try {
+    for (const dest of ['iframe', 'document']) {
+      for (const route of ['/__dsh-key?c=Ctrl%2BW', '/__dsh-title?v=v1&t=Chat']) {
+        const r = await fetch(`${addr}${route}`, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': dest } })
+        expect(r.status, `${route} as ${dest}`).toBe(403)
+      }
+    }
+    expect(keys).toEqual([])
+    expect(titles).toEqual([])
+    // The panel's own frame still rings both, and the iframe jump it really
+    // needs still lands on the harness.
+    expect((await fetch(`${addr}/__dsh-key?c=Ctrl%2BW`, { headers: { 'sec-fetch-site': 'same-origin' } })).status).toBe(204)
+    expect((await fetch(`${addr}/__dsh-title?v=v1&t=Chat`, { headers: { origin: addr, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' } })).status).toBe(204)
+    expect((await fetch(`${addr}/home`, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' } })).status).toBe(200)
+    expect(keys).toEqual(['Ctrl+W'])
+    expect(titles).toEqual([['v1', 'Chat']])
+    expect(harness.seen.some((s) => s.url.startsWith('/__dsh'))).toBe(false)
+  } finally {
+    proxy.close()
+    harness.server.close()
+  }
+})
+
 it('a forwarded remote window is the panel, an unregistered origin is still a drive-by', async () => {
   const harness = await fakeHarness()
   const proxy = new EmbedProxy({ port: 0, log })

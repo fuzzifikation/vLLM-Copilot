@@ -296,6 +296,37 @@ describe('normalizeOpenRouterModel', () => {
     });
     // Default mode honors the model's default_effort.
     expect(info.defaultMode).toBe('medium');
+    // Key order is the effort ladder (highest first), not the catalog order
+    // this payload arrived in ('ultra' was last, 'max' first).
+    expect(Object.keys(info.modelModes ?? {})).toEqual([
+      'ultra', 'max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'none',
+    ]);
+  });
+
+  it('sorts an ascending ladder highest-first so the default fallback is the top rung', () => {
+    // No default_effort: `defaultMode` falls back to the FIRST mode key, so an
+    // unordered ladder must be re-sorted or a model would default to 'low'.
+    const info = normalizeModelViaCatalog(
+      {
+        ...base,
+        supported_parameters: ['reasoning_effort'],
+        reasoning: { mandatory: false, supported_efforts: ['low', 'medium', 'high'] },
+      },
+      'x',
+    );
+    expect(Object.keys(info.modelModes ?? {})).toEqual(['high', 'medium', 'low', 'none']);
+    expect(info.defaultMode).toBe('high');
+
+    // Unknown rungs keep their relative order but sort after every known one.
+    const odd = normalizeModelViaCatalog(
+      {
+        ...base,
+        supported_parameters: ['reasoning_effort'],
+        reasoning: { mandatory: false, supported_efforts: ['turbo', 'low', 'hyper', 'high'] },
+      },
+      'x',
+    );
+    expect(Object.keys(odd.modelModes ?? {})).toEqual(['high', 'low', 'turbo', 'hyper', 'none']);
   });
 
   it('defaults to none when reasoning is disabled by default', () => {
