@@ -207,9 +207,11 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
         )
       }
       const execution = shell.executeCommand(command)
-      // show(true): preserveFocus = true so the command and its live output
-      // become visible without stealing focus from whatever the user is typing.
-      terminal.show(true)
+      // Do NOT call terminal.show(): even with preserveFocus=true, VS Code
+      // switches the active terminal tab to "DSH Harness" (yanking keyboard
+      // input when the user is working in another terminal) and pops the panel
+      // open on every call. The "DSH Harness" terminal stays in the terminal
+      // list for the user to inspect or interrupt whenever they want.
       const timeoutMs = requestedTimeout ?? 120_000
       const deadline = Date.now() + timeoutMs
       // The exit code only exists on the end event (documented contract); the
