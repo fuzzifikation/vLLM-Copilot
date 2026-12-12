@@ -282,7 +282,7 @@ their historical `(CLI)` suffix - that labels the rule, not the surface.
 
 ### Workspace custom instructions
 
-The extension merges `.github/copilot-instructions.md`, `AGENTS.md`, and `CLAUDE.md` into the system message, the same way VS Code handles workspace-level custom instructions.
+The extension merges `.github/copilot-instructions.md`, `AGENTS.md`, and `CLAUDE.md` into the system message, the same way VS Code handles workspace-level custom instructions. In the built-in DeepSeek Harness, `AGENTS.md` and `CLAUDE.md` load natively, and vLLM-Copilot's adapter also loads `.github/copilot-instructions.md` (deduplicated against `AGENTS.md` / `CLAUDE.md`) and `.github/instructions/**/*.instructions.md` (`applyTo: "**"` at session start, glob-scoped `applyTo` files on first matching `read`/`write`/`edit`).
 
 ---
 

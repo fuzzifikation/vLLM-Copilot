@@ -2,6 +2,10 @@
 
 ## v1.40.5
 
+### Added
+
+- **DeepSeek Harness reads Copilot repository instructions.** New harness sessions automatically load `.github/copilot-instructions.md` (deduplicated against root `AGENTS.md` / `CLAUDE.md`) and `.github/instructions/**/*.instructions.md` — always-on `applyTo: "**"` files at session start, and glob-scoped `applyTo` files the first time the agent reads or edits a matching file.
+
 ### Changed
 
 - **The DeepSeek Harness install shows its work.** Installing or updating the harness, and the first start after an install, now streams npm's and pnpm's own output live into the **DeepSeek Harness** output panel, which opens by itself the moment an installer starts talking (and stays closed on a warm start, where nothing is downloaded at all). The progress card carries an elapsed clock, so a first run reads as `installing the harness runtime · 1:12` with new lines arriving behind it instead of one frozen sentence about 1-2 minutes. Registry credentials in a custom `.npmrc` are redacted before anything reaches the panel.
