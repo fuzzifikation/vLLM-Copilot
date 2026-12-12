@@ -311,7 +311,7 @@ describe('snapshot + settings + cordis.patch.yml subagent defaults', () => {
 
   it('evaluates cordis.patch.yml !!js expressions cleanly across VLLMC_SNAPSHOT, DSH_HOME, enabled, disabled, and missing snapshots', () => {
     const patch = readFileSync(path.resolve('dsh/plugin/cordis.patch.yml'), 'utf8')
-    expect(patch).toContain("name: '@fuzzifikation/dsh-adapter-vllmc/subagent-models'")
+    expect(patch).toContain("name: 'dsh-adapter-vllmc/subagent-models'")
 
     const enabledMatch = patch.match(/enabled:\s*!!js >-\r?\n\s+(.+)/)
     const modelsMatch = patch.match(/allowedModels:\s*!!js >-\r?\n\s+(.+)/)

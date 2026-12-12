@@ -1443,6 +1443,34 @@ describe('a delete that stopped short', () => {
     expect(failure.message).toContain('.credentials.yaml')
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
   })
+
+  it('finishes on retry even after a prior pass already deleted vllmc (no ENOENT on start.lock)', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    // First pass: removeChildren deletes vllmc (where start.lock lives) while
+    // another child (runtime) refuses with EPERM.
+    edges.removeTree = async (root) => {
+      rmSync(path.join(root, 'vllmc'), { recursive: true, force: true })
+      throw EPERM()
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(existsSync(path.join(storage, 'dsh-home', 'vllmc'))).toBe(false)
+    expect(existsSync(path.join(storage, 'dsh-home', 'runtime'))).toBe(true)
+
+    // Second pass ("Try Again"): holder is gone, real removeTree runs, and
+    // acquiring the start lock must not fail with ENOENT because vllmc is gone.
+    clearNotices()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    edges.removeTree = null
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.errors).toEqual([])
+    expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(true)
+    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
+  })
 })
 
 describe('an uninstall that finds nothing to delete', () => {

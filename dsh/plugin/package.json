@@ -1,6 +1,6 @@
 {
-  "name": "@fuzzifikation/dsh-adapter-vllmc",
-  "version": "0.0.3",
+  "name": "dsh-adapter-vllmc",
+  "version": "0.0.4",
   "description": "dsh adapter plugin routing every generation through the vLLM-Copilot core.",
   "private": true,
   "type": "module",
@@ -10,6 +10,7 @@
     "./search": "./search.js",
     "./subagent-models": "./subagent-models.js",
     "./editor-open": "./editor-open.js",
+    "./copilot-instructions": "./copilot-instructions.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"

@@ -13,7 +13,7 @@ code .             # Launch VS Code, F5 to debug
 
 ## Project Structure
 
-See the architecture section in [`.github/copilot-instructions.md`](.github/copilot-instructions.md) — it's there for a reason.
+See the architecture section in [`AGENTS.md`](AGENTS.md) — it's there for a reason.
 
 ## Key Rules
 

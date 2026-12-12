@@ -1177,13 +1177,13 @@ describe('ensureAdapterInstalled', () => {
     const vendor = join(dir, 'vendor', 'dsh-adapter-vllmc')
     const vendorCore = join(dir, 'vendor', 'vllm-copilot-core')
     const modules = join(dir, 'profiles', 'vllmc', 'node_modules')
-    const copy = join(modules, '@fuzzifikation', 'dsh-adapter-vllmc')
+    const copy = join(modules, 'dsh-adapter-vllmc')
     const copyCore = join(modules, 'vllm-copilot-core')
     mkdirSync(vendor, { recursive: true })
     mkdirSync(vendorCore, { recursive: true })
     mkdirSync(copy, { recursive: true })
     mkdirSync(copyCore, { recursive: true })
-    const manifest = JSON.stringify({ name: '@fuzzifikation/dsh-adapter-vllmc', version: '0.0.1' })
+    const manifest = JSON.stringify({ name: 'dsh-adapter-vllmc', version: '0.0.1' })
     writeFileSync(join(vendor, 'package.json'), manifest)
     writeFileSync(join(vendor, 'index.js'), 'export const apply = 1')
     writeFileSync(join(vendor, 'extra.js'), 'export const apply = 2')
@@ -1249,6 +1249,31 @@ describe('ensureAdapterInstalled', () => {
     const s = scaffold({ copyHasExtra: true })
     writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
     await expect(ensureAdapterInstalled(opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })))).resolves.toBeUndefined()
+  })
+
+  it('removes a legacy scoped @fuzzifikation/dsh-adapter-vllmc install before adding dsh-adapter-vllmc', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    const legacy = join(s.modules, '@fuzzifikation', 'dsh-adapter-vllmc')
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, 'package.json'), JSON.stringify({ name: '@fuzzifikation/dsh-adapter-vllmc', version: '0.0.3' }))
+    const calls = []
+    await ensureAdapterInstalled(
+      opts(s, (o) => {
+        calls.push(o.args)
+        if (o.args.includes('add')) {
+          mkdirSync(s.copy, { recursive: true })
+          writeFileSync(join(s.copy, 'package.json'), readFileSync(join(s.vendor, 'package.json')))
+          writeFileSync(join(s.copy, 'index.js'), readFileSync(join(s.vendor, 'index.js')))
+          writeFileSync(join(s.copy, 'extra.js'), readFileSync(join(s.vendor, 'extra.js')))
+          mkdirSync(s.copyCore, { recursive: true })
+          writeFileSync(join(s.copyCore, 'package.json'), readFileSync(join(s.vendorCore, 'package.json')))
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }),
+    )
+    expect(calls.some((args) => args.includes('remove') && args.includes('@fuzzifikation/dsh-adapter-vllmc'))).toBe(true)
+    expect(calls.some((args) => args.includes('add'))).toBe(true)
+    expect(existsSync(legacy)).toBe(false)
   })
 })
 

@@ -5,7 +5,7 @@
  */
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
@@ -1637,7 +1637,11 @@ export async function activateHarness(
     // The same lock a start or an install takes, held across the delete. Holding
     // it here means no window can be mid-install or mid-boot while we delete,
     // which the pid record cannot promise: it names one launcher and says nothing
-    // about the processes that detached from it.
+    // about the processes that detached from it. A prior partial uninstall (e.g.
+    // "Try Again" after `removeChildren` deleted `vllmc` while `runtime` refused)
+    // or an empty shell leaves `paths.root` without `paths.vllmc`, so ensure the
+    // lock's parent exists before opening it; `removeTree` deletes it right after.
+    mkdirSync(path.dirname(paths.startLock), { recursive: true })
     const held = await acquireStartLock({ lockFile: paths.startLock, pidFile: paths.pid, log: logger, waitMs: 15_000, isAdoptable: async () => true })
     if (held.kind === 'adopt') {
       void vscode.window.showWarningMessage('The DeepSeek Harness is running; stop it before uninstalling. Nothing was deleted.')

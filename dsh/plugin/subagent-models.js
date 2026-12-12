@@ -27,7 +27,7 @@
  *      session's `subagent/model-selection-policy` event. Child sessions inherit
  *      the policy through dsh's own `SubagentModelSelectionConfig`.
  *
- * Sibling bundle entry (`@fuzzifikation/dsh-adapter-vllmc/subagent-models`),
+ * Sibling bundle entry (`dsh-adapter-vllmc/subagent-models`),
  * zero `@deepseek-ai/*` runtime imports: a failure here can never take chat
  * routing down with it.
  */

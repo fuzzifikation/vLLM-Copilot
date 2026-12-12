@@ -284,8 +284,8 @@ ok('adoption', 'second window reused the running harness')
     ? await fetch(baseUrl + '/', { headers: cookie ? { cookie } : {} })
     : pageRes
   const html = await htmlRes.text()
-  if (!html.includes('@fuzzifikation/dsh-adapter-vllmc/client.js')) {
-    fail('web boot HTML missing @fuzzifikation/dsh-adapter-vllmc/client.js', html.slice(0, 400))
+  if (!html.includes('dsh-adapter-vllmc/client.js')) {
+    fail('web boot HTML missing dsh-adapter-vllmc/client.js', html.slice(0, 400))
   }
   const statusRes = await fetch(`${baseUrl}/api/vllmc.editor-status`, {
     headers: cookie ? { cookie } : {},

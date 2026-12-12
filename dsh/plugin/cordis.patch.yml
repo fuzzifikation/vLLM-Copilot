@@ -13,14 +13,14 @@
 # is what makes a root-level inject of it legal.
 - insert:
     - id: vllmc-adapter
-      name: '@fuzzifikation/dsh-adapter-vllmc'
+      name: 'dsh-adapter-vllmc'
       config: {}
     - id: web-search-vllmc
-      name: '@fuzzifikation/dsh-adapter-vllmc/search'
+      name: 'dsh-adapter-vllmc/search'
     - id: subagent-models-vllmc
-      name: '@fuzzifikation/dsh-adapter-vllmc/subagent-models'
+      name: 'dsh-adapter-vllmc/subagent-models'
     - id: editor-open-vllmc
-      name: '@fuzzifikation/dsh-adapter-vllmc/editor-open'
+      name: 'dsh-adapter-vllmc/editor-open'
 
 # Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
 # "Model selection" card: starts ON when any-to-any default is active so users

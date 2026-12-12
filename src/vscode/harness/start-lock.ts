@@ -79,16 +79,21 @@ export async function acquireStartLock(opts: StartLockOptions): Promise<StartLoc
         writeFileSync(fd, `${holderPid}\n`)
       } catch {
         /* content is only the fast steal path */
+      } finally {
+        // Close immediately: the lock is the file's existence and content, not
+        // an OS flock, and keeping an open handle inside `dsh-home/vllmc` while
+        // uninstall deletes `dsh-home` blocks rmdir on filesystems without
+        // POSIX delete semantics.
+        try {
+          closeSync(fd)
+        } catch {
+          /* already closed */
+        }
       }
       return {
         kind: 'acquired',
         lock: {
           release(): void {
-            try {
-              closeSync(fd)
-            } catch {
-              /* already closed */
-            }
             // Ownership guard: a holder slower than staleMs has its lock stolen,
             // and a blind unlink here would then release the STEALER's live lock
             // for a third window, re-enabling the concurrent prepare this whole

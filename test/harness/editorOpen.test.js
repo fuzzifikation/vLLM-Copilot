@@ -376,7 +376,7 @@ describe('dsh/plugin/client.js browser integration', () => {
     })
 
     const { registered, exports } = loadClientPlugin(fetchMock)
-    expect(registered.id).toBe('@fuzzifikation/dsh-adapter-vllmc')
+    expect(registered.id).toBe('dsh-adapter-vllmc')
     // Must be required services so Cordis waits until all three are mounted before calling apply().
     expect(exports.inject).toEqual(['slots', 'sidebarRight', 'contextMenus'])
 

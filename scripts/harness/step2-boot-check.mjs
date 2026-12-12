@@ -126,7 +126,7 @@ try {
 
   // Certify the claim instead of trusting the command's exit code: the bytes
   // the profile resolves must be the bytes we just staged.
-  const linkedAdapter = path.join(dshHome, 'profiles', PROFILE, 'node_modules', '@fuzzifikation', 'dsh-adapter-vllmc', 'adapter.js')
+  const linkedAdapter = path.join(dshHome, 'profiles', PROFILE, 'node_modules', 'dsh-adapter-vllmc', 'adapter.js')
   if (
     !existsSync(linkedAdapter) ||
     readFileSync(linkedAdapter, 'utf8') !== readFileSync(path.join(pluginStage, 'adapter.js'), 'utf8')

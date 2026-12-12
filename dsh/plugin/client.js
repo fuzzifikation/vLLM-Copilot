@@ -1,5 +1,5 @@
 /**
- * Browser half of `@fuzzifikation/dsh-adapter-vllmc`.
+ * Browser half of `dsh-adapter-vllmc`.
  *
  * Makes the hosting VS Code window the default editor for code/text files
  * clicked inside DeepSeek Harness (preserving `#L24` line jumps) and adds
@@ -13,7 +13,7 @@
  * Plain JS, zero build step, zero third-party dependencies.
  */
 window.__ModuleLoader__.load({
-  id: '@fuzzifikation/dsh-adapter-vllmc',
+  id: 'dsh-adapter-vllmc',
   factory(require) {
     const React = require('react')
     const h = React.createElement

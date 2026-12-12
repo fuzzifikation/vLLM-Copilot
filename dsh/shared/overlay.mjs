@@ -182,8 +182,19 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
  */
 export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis']
 
-/** The preset child id spliced into each row above. Doubles as the dedupe needle. */
+/** The preset child ids spliced into each row above. Double as dedupe needles. */
 export const MCP_PRESET_CHILD_ID = 'vllmc-editor-mcp'
+export const COPILOT_INSTRUCTIONS_CHILD_ID = 'vllmc-copilot-instructions'
+
+const MANAGED_PRESET_CHILD_IDS = new Set([MCP_PRESET_CHILD_ID, COPILOT_INSTRUCTIONS_CHILD_ID])
+
+/** Preset child row mounting the repository Copilot instruction loader. */
+export function copilotInstructionsChildLines() {
+  return [
+    `      - id: ${COPILOT_INSTRUCTIONS_CHILD_ID}`,
+    "        name: 'dsh-adapter-vllmc/copilot-instructions'",
+  ]
+}
 
 /**
  * The preset child row wiring dsh's upstream MCP client to our endpoint.
@@ -213,17 +224,17 @@ export function mcpPresetChildLines(endpoint) {
 }
 
 /**
- * Remove every \`vllmc-editor-mcp\` child (and only it) from a preset's config
- * lines, so the mount can be restated fresh. Necessary because the generated
- * rows feed the dump through the profile patch layer: the previous mount
- * travels back verbatim, carrying the token and port of the editor that
- * generated it.
+ * Remove every bridge-managed preset child (`vllmc-editor-mcp`,
+ * `vllmc-copilot-instructions`) from a preset's config lines, so the mounts
+ * can be restated fresh. Necessary because the generated rows feed the dump
+ * through the profile patch layer: the previous mount travels back verbatim,
+ * carrying the token and port of the editor that generated it.
  */
 export function stripMcpChildLines(cfgLines) {
   const out = []
   for (let i = 0; i < cfgLines.length; i++) {
     const m = cfgLines[i].match(/^(\s*)- id: '?([\w.@-]+)'?\s*$/)
-    if (!m || m[2] !== MCP_PRESET_CHILD_ID) {
+    if (!m || !MANAGED_PRESET_CHILD_IDS.has(m[2])) {
       out.push(cfgLines[i])
       continue
     }
@@ -371,31 +382,33 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mcp
     skipped.push(`${WELCOME_NOTICE_ROW} (preview notice will nag: row absent from the dump)`)
   }
 
-  // Mount the MCP client (and through it every editor tool) into each
-  // tool-bearing preset. The rows now live in the profile's own patch layer,
-  // so every dump since the first prepare already carries the previous mount:
-  // it is stripped and restated fresh (the port and token rotate with the
-  // editor), never skipped. Skipping it would delete the mount from the
-  // regenerated layer and take the editor tools with it on prepare number two.
+  // Mount the Copilot instruction loader and (when an editor endpoint is given)
+  // the MCP client into each tool-bearing preset. The rows live in the
+  // profile's own patch layer, so every dump since the first prepare already
+  // carries the previous mounts: they are stripped and restated fresh (the MCP
+  // port and token rotate with the editor), never skipped.
   const presetMounts = []
   if (!mcpEndpoint) {
     skipped.push('editor tools not mounted: no control endpoint given')
   }
   for (const row of TOOL_PRESET_ROWS) {
-    if (!mcpEndpoint) break
     if (!present.has(row)) {
-      skipped.push(`${row} (editor tools not mounted: preset absent)`)
+      if (mcpEndpoint) skipped.push(`${row} (editor tools not mounted: preset absent)`)
       continue
     }
     const cfg = stripMcpChildLines(rowConfigLines(dumpText, row))
     const at = cfg.findIndex((l) => /^\s{4}plugins:\s*$/.test(l))
     if (at === -1) {
-      skipped.push(`${row} (editor tools not mounted: no plugins list)`)
+      if (mcpEndpoint) skipped.push(`${row} (editor tools not mounted: no plugins list)`)
       continue
     }
-    cfg.splice(at + 1, 0, ...mcpPresetChildLines(mcpEndpoint))
+    const injected = [
+      ...(mcpEndpoint ? mcpPresetChildLines(mcpEndpoint) : []),
+      ...copilotInstructionsChildLines(),
+    ]
+    cfg.splice(at + 1, 0, ...injected)
     lines.push(`- id: ${row}`, '  config:', ...cfg)
-    presetMounts.push(row)
+    if (mcpEndpoint) presetMounts.push(row)
   }
 
   return {

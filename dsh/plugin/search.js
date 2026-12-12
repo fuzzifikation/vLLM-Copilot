@@ -15,7 +15,7 @@
  *
  * Why its own row. A search provider that fails to register must never take the
  * LLM adapter down with it, so it is a sibling bundle entry
- * (`@fuzzifikation/dsh-adapter-vllmc/search`) rather than extra code in
+ * (`dsh-adapter-vllmc/search`) rather than extra code in
  * `index.js`, which injects only `llm`. Cordis activates a plugin only when its
  * injected services exist, so a composition without the web seam simply never
  * activates this row, and chat routing is untouched either way.
