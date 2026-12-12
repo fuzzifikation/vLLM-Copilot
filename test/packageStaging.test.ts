@@ -59,6 +59,8 @@ describe('dual-license invariants', () => {
       'dsh/plugin/capture.js',
       'dsh/plugin/subagent-models.js',
       'dsh/plugin/editor-open.js',
+      'dsh/plugin/workspace-handoff.js',
+      'dsh/plugin/persona.js',
       'dsh/plugin/client.js',
       'out/vscode/harness/promptCommands.js',
       'dsh/plugin/package.json',

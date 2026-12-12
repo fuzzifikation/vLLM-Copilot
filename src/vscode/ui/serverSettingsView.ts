@@ -24,7 +24,7 @@ import {
   getBundledPersonalitiesDir,
 } from '../state/personalityStore.js';
 import { loadPersonalityMeta, loadPromptReplacements, COMMON_REPLACEMENTS_FILENAME } from '../../core/personality/promptReplacer.js';
-import { harnessBundledPersonalitiesDir, resolveHarnessPersonality } from '../harness/harnessPersonalities.js';
+import { harnessBundledPersonalitiesDir, readHarnessPersonaMeta, resolveHarnessPersonality } from '../harness/harnessPersonalities.js';
 
 // Dropdown order = key order. Ordered by frequency of use in this product's
 // own configs and typical Copilot-over-vLLM requests: sampling → thinking
@@ -640,7 +640,11 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
       { resolveRelativePath: resolveWorkspaceRelativePath },
     );
     let harnessPersonalityLabel = 'Default (upstream DeepSeek Harness prompt)';
+    // A persona template carries no `rules` array, so the core meta reader
+    // answers null for it — its own meta.name is the label, and the path stays
+    // the honest fallback. Only a find/replace rules file goes through the core.
     if (harnessPersonality?.preset) harnessPersonalityLabel = harnessPersonality.preset;
+    else if (harnessPersonality?.kind === 'persona') harnessPersonalityLabel = readHarnessPersonaMeta(harnessPersonality.sourcePath)?.name ?? harnessPersonality.sourcePath;
     else if (harnessPersonality) harnessPersonalityLabel = (await loadPersonalityMeta(harnessPersonality.sourcePath))?.name ?? harnessPersonality.sourcePath;
     // The LIVE marker verdict beside the setting: after a failed marker write
     // the setting alone would let the UI claim "nothing is recorded" while a

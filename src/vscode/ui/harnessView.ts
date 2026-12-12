@@ -255,7 +255,7 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       // to write it into. They surface here so the session-prompt story is
       // findable before the runtime is, without starting or installing work.
       const promptRows: vscode.TreeItem[] = [
-        ['vllm-copilot.harness.setPersonality', 'Set Harness Personality\u2026', 'person', 'Choose the session-wide harness personality: Default (upstream prompt untouched), one of the four bundled voices, or one of your own find/replace files. Works before install.'],
+        ['vllm-copilot.harness.setPersonality', 'Set Harness Personality\u2026', 'person', 'Choose the session-wide harness personality: Default (upstream prompt untouched), one of the four bundled voices, or one of your own persona template files (a find/replace rules file stays supported as a dormant vllmc-only escape hatch). Voices and persona templates apply natively across every provider in the harness. Works before install.'],
         ['vllm-copilot.harness.toggleRecording', 'Toggle Harness Prompt Recording', 'record', 'Turn harness system-prompt recording on or off. Recordings stay on this machine; a running harness starts or stops recording with its next request, and OFF drops queued, not-yet-committed writes on the spot.'],
         ['vllm-copilot.harness.openRecording', 'Open Harness Recording', 'output', 'Open the newest prompt recording the harness wrote (nothing exists before a recording session).'],
       ].map(([command, label, icon, tooltip]) => {

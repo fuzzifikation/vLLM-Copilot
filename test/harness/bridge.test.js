@@ -16,13 +16,12 @@ import { createServer } from 'node:http'
 import { bridgePaths, ensureBridgeDirs } from '../../src/vscode/harness/paths.js'
 import { compositionIsCurrent, Bridge } from '../../src/vscode/harness/bridge.js'
 import { acquireStartLock } from '../../src/vscode/harness/start-lock.js'
-import { buildSnapshot } from '../../src/vscode/harness/snapshot.js'
+import { buildSnapshot, snapshotFingerprint } from '../../src/vscode/harness/snapshot.js'
 import { writeSnapshot } from '../../src/vscode/harness/snapshot-writer.js'
 import { ingestOutbox, drainActiveRequests, emptyOutcome, isProcessAlive } from '../../src/vscode/harness/ingest.js'
 import { classifyPidRecord, findNodeOnPath, probeHarness, readPidRecord, redactUrl, resolveHarnessNode, Supervisor, writePidRecord } from '../../src/vscode/harness/supervisor.js'
 import { ensureDshRuntime, isSafeVersionSpec } from '../../src/vscode/harness/runtime.js'
 import { ensureAdapterInstalled } from '../../src/vscode/harness/dsh-cli.js'
-import { registerDefaultWorkspace } from '../../src/vscode/harness/workspace.js'
 import { ControlServer } from '../../src/vscode/harness/control-server.js'
 import { EmbedProxy } from '../../src/vscode/harness/embed-proxy.js'
 import { connect as netConnect } from 'node:net'
@@ -213,6 +212,28 @@ describe('snapshot: bridge writes what the plugin reads', () => {
     // The Copilot fields still ride along INSIDE the model entries (the core
     // request path owns them); they simply never become snapshot.personalityFile.
     expect(chosen.config.models.some((m) => m.personality === 'Sarcastic Robot')).toBe(true)
+  })
+
+  it('carries the NATIVE persona so every provider gets the voice; an empty persona is Default', () => {
+    // The persona is the layer that reaches Copilot-protocol models too (the
+    // plugin writes it into dsh's own system prompt), so dropping it silently
+    // means a user picks a voice and gets the upstream agent. A whitespace-only
+    // template says nothing, so it is Default - no blank section on every prompt.
+    const voice = { prefix: 'Be terse and concrete; omit filler.' }
+    expect(buildSnapshot({ ...registry }).persona).toBeUndefined()
+    expect(buildSnapshot({ ...registry, persona: {} }).persona).toBeUndefined()
+    expect(buildSnapshot({ ...registry, persona: { prefix: '   ', suffix: '\n' } }).persona).toBeUndefined()
+    expect(buildSnapshot({ ...registry, persona: voice }).persona).toEqual(voice)
+    const roast = { prefix: 'Roast the code, never the person.', suffix: 'Sign off in one line.', replaceIdentity: true }
+    expect(buildSnapshot({ ...registry, persona: roast }).persona).toEqual(roast)
+    // The two prompt layers stay independent: a persona neither implies nor
+    // overwrites the dormant wire-side rules file.
+    const both = buildSnapshot({ ...registry, persona: voice, personalityFile: 'C:\\harness.txt' })
+    expect(both.persona).toEqual(voice)
+    expect(both.personalityFile).toBe('C:\\harness.txt')
+    // A persona change MUST change the fingerprint, or the writer's
+    // unchanged-content shortcut leaves a running harness on the old voice.
+    expect(snapshotFingerprint(buildSnapshot({ ...registry, persona: voice }))).not.toBe(snapshotFingerprint(buildSnapshot({ ...registry })))
   })
 
   it('carries the workspace recording target verbatim; guesses fail closed (chat unaffected)', () => {
@@ -645,144 +666,191 @@ describe('harness node resolution', () => {
   })
 })
 
-describe('workspace handoff to dsh', () => {
-  // Named breakage: this file is live user data (workspace paths plus session
-  // ids). A duplicate-per-restart pileup or a clobbered registry loses the
-  // user's sessions from the picker, and writing into a future schema version
-  // we never verified could corrupt the whole store.
-  const quiet = { info() {}, warn: (m) => warnings.push(m) }
-  let warnings = []
-  beforeEach(() => {
+describe('the editor folder reaches the harness that is running', () => {
+  // Named breakage: a second window ADOPTS the first window's harness, and the
+  // folder it was standing in never crossed the wire. dsh chooses a new
+  // session's workspace from its own registry, so the adopting window kept
+  // opening the other window's project and no log said why. The registry belongs
+  // to dsh, so the handoff is a call into dsh, not a file we write beside it.
+  const folder = process.platform === 'win32' ? 'C:\\proj\\alpha' : '/tmp/proj-alpha'
+  const otherFolder = process.platform === 'win32' ? 'C:\\proj\\beta' : '/tmp/proj-beta'
+  let server
+  let base
+  let requests
+  let rejectCookie
+  let rejectNext
+  let breakRoute
+  let warnings
+  let infos
+
+  /** Stands in for dsh's owner channel: the launch token mints a cookie, then POST. */
+  beforeEach(async () => {
+    requests = []
     warnings = []
+    infos = []
+    rejectCookie = false
+    rejectNext = 0
+    breakRoute = 0
+    server = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        const path = String(req.url).split('?', 1)[0]
+        if (req.method === 'GET' && path === '/') {
+          requests.push('login')
+          // dsh's own shape: a valid root token answers 303 with the signed cookie.
+          res.writeHead(303, { location: './', 'set-cookie': 'dsh_owner=secret; Path=/' })
+          res.end()
+          return
+        }
+        if (req.method === 'POST' && path === '/api/vllmc.workspace') {
+          requests.push('post')
+          if (breakRoute) {
+            res.writeHead(breakRoute, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ ok: false, error: 'path is not a directory' }))
+            return
+          }
+          const owned = String(req.headers.cookie ?? '').includes('dsh_owner=secret')
+          if (!owned || rejectCookie || rejectNext-- > 0) {
+            res.writeHead(401).end()
+            return
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, workspaceId: 'w1', path: folder, title: 'alpha' }))
+          return
+        }
+        res.writeHead(404).end()
+      })
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    base = `http://127.0.0.1:${server.address().port}`
+  })
+  afterEach(() => server?.close())
+
+  /** A window in the state the bug needed: it adopted a harness it did not start. */
+  function adoptingBridge() {
+    const bridge = new Bridge({
+      paths: bridgePaths(dir),
+      dshVersion: '0.0.0',
+      registry: async () => {
+        throw new Error('a handoff never prepares')
+      },
+      choices: () => ({}),
+      recordUsage: async () => emptyOutcome,
+      log: { info: (m) => infos.push(m), warn: (m) => warnings.push(m), error: () => {} },
+      editorWorkspaceFolder: () => folder,
+    })
+    bridge.supervisor.adopt({ pid: 4242, startedAt: new Date().toISOString(), profile: 'vllmc', dshVersion: '0.0.0', url: `${base}/?token=sekret` })
+    return bridge
+  }
+
+  it('signs in with the launch token and hands over the folder', async () => {
+    await adoptingBridge().useEditorWorkspace()
+    expect(requests).toEqual(['login', 'post'])
+    expect(infos.join(' ')).toContain('alpha')
+    expect([...warnings, ...infos].join(' ')).not.toContain('sekret')
   })
 
-  function storeFile() {
-    return join(dir, 'storages', 'workspace.json')
-  }
-  function readStore() {
-    return JSON.parse(readFileSync(storeFile(), 'utf8'))
-  }
-
-  it('creates a v2 registry and makes the folder the default', () => {
-    mkdirSync(dir, { recursive: true })
-    expect(registerDefaultWorkspace(dir, 'C:\\proj\\alpha', quiet)).toBe(true)
-    const db = readStore()
-    expect(db.unit).toEqual({ name: 'workspace', version: 2 })
-    expect(db.global.initialized).toBe(true)
-    const ids = Object.keys(db.tables.workspaces)
-    expect(ids).toHaveLength(1)
-    expect(db.global.defaultWorkspaceId).toBe(ids[0])
-    expect(db.tables.workspaces[ids[0]].path).toBe('C:\\proj\\alpha')
-    expect(db.global.workspaceIds).toEqual([ids[0]])
-  })
-
-  it('reuses the row on restart instead of duplicating, and keeps sessions', () => {
-    mkdirSync(join(dir, 'storages'), { recursive: true })
-    writeFileSync(
-      storeFile(),
-      JSON.stringify({
-        unit: { name: 'workspace', version: 2 },
-        global: { initialized: true, workspaceIds: ['old'], defaultWorkspaceId: 'old' },
-        tables: { workspaces: { old: { path: 'C:\\proj\\alpha', title: 'alpha', sessionIds: ['s1'] } } },
-      }),
-    )
-    expect(registerDefaultWorkspace(dir, 'C:\\proj\\alpha', quiet)).toBe(true)
-    const db = readStore()
-    expect(Object.keys(db.tables.workspaces)).toEqual(['old'])
-    expect(db.global.defaultWorkspaceId).toBe('old')
-    expect(db.tables.workspaces.old.sessionIds).toEqual(['s1'])
+  it('keeps the cookie it minted instead of logging in per focus event', async () => {
+    const bridge = adoptingBridge()
+    await bridge.useEditorWorkspace()
+    await bridge.useEditorWorkspace()
+    expect(requests).toEqual(['login', 'post', 'post'])
     expect(warnings).toHaveLength(0)
   })
 
-  const itWindows = process.platform === 'win32' ? it : it.skip
-  itWindows('heals a lowercase-drive row instead of orphaning every session', () => {
-    // Real breakage 2026-10-05: VS Code reported the folder as `g:\...` with
-    // the drive letter exactly as the window was opened, while dsh resolves
-    // session cwds to `G:\...`. The old exact-string upsert wrote a second
-    // row, made it the default, and EVERY session then died at create with
-    // `could not attach to workspace ...: its cwd resolves to 'G:\...'`.
-    mkdirSync(join(dir, 'storages'), { recursive: true })
-    writeFileSync(
-      storeFile(),
-      JSON.stringify({
-        unit: { name: 'workspace', version: 2 },
-        global: { initialized: true, workspaceIds: ['low'], defaultWorkspaceId: 'low' },
-        tables: { workspaces: { low: { path: 'c:\\proj\\alpha', title: 'alpha', sessionIds: ['s1'] } } },
-      }),
-    )
-    expect(registerDefaultWorkspace(dir, 'c:\\proj\\alpha', quiet)).toBe(true)
-    const db = readStore()
-    // One row, same id (sessions survive), path canonicalized to what dsh resolves to.
-    expect(Object.keys(db.tables.workspaces)).toEqual(['low'])
-    expect(db.tables.workspaces.low.path).toBe('C:\\proj\\alpha')
-    expect(db.global.defaultWorkspaceId).toBe('low')
+  it('mints a fresh cookie once when the harness refuses the one it holds', async () => {
+    const bridge = adoptingBridge()
+    await bridge.useEditorWorkspace()
+    rejectNext = 1
+    await bridge.useEditorWorkspace()
+    expect(requests).toEqual(['login', 'post', 'post', 'login', 'post'])
+    expect(warnings).toHaveLength(0)
   })
 
-  itWindows('prunes the sessionless case-duplicate twin out of the picker', () => {
-    // The stale 0.0.7 window wrote its lowercase twin next to the healed row
-    // and dsh listed BOTH as "dsh-vllm-bridge", one of them a dead end that
-    // kills every session attached to it. Registration must sweep the trap.
-    mkdirSync(join(dir, 'storages'), { recursive: true })
-    writeFileSync(
-      storeFile(),
-      JSON.stringify({
-        unit: { name: 'workspace', version: 2 },
-        global: { initialized: true, workspaceIds: ['canon', 'ghost'], defaultWorkspaceId: 'ghost' },
-        tables: {
-          workspaces: {
-            canon: { path: 'C:\\proj\\alpha', title: 'alpha', sessionIds: ['s1'] },
-            ghost: { path: 'c:\\proj\\alpha', title: 'alpha', sessionIds: [] },
-          },
-        },
-      }),
-    )
-    expect(registerDefaultWorkspace(dir, 'c:\\proj\\alpha', quiet)).toBe(true)
-    const db = readStore()
-    expect(Object.keys(db.tables.workspaces)).toEqual(['canon'])
-    expect(db.tables.workspaces.canon.path).toBe('C:\\proj\\alpha')
-    expect(db.global.workspaceIds).toEqual(['canon'])
-    expect(db.global.defaultWorkspaceId).toBe('canon')
+  it('reports dsh own reason and never throws at the caller', async () => {
+    breakRoute = 500
+    await adoptingBridge().useEditorWorkspace()
+    // A refusal must be retried exactly once, not looped: the answer is about
+    // the folder, and a second attempt would only delay the honest log line.
+    expect(requests).toEqual(['login', 'post'])
+    expect(warnings.join(' ')).toContain('path is not a directory')
   })
 
-  itWindows('never prunes a twin that owns sessions, that is live user data', () => {
-    mkdirSync(join(dir, 'storages'), { recursive: true })
-    writeFileSync(
-      storeFile(),
-      JSON.stringify({
-        unit: { name: 'workspace', version: 2 },
-        global: { initialized: true, workspaceIds: ['canon', 'twin'], defaultWorkspaceId: 'canon' },
-        tables: {
-          workspaces: {
-            canon: { path: 'C:\\proj\\alpha', title: 'alpha', sessionIds: ['s1'] },
-            twin: { path: 'c:\\proj\\alpha', title: 'alpha', sessionIds: ['s2'] },
-          },
-        },
-      }),
-    )
-    expect(registerDefaultWorkspace(dir, 'C:\\proj\\alpha', quiet)).toBe(true)
-    const db = readStore()
-    expect(Object.keys(db.tables.workspaces).sort()).toEqual(['canon', 'twin'])
-    expect(db.tables.workspaces.twin.sessionIds).toEqual(['s2'])
+  it('does not re-ask a folder dsh already declined', async () => {
+    // The push also runs on every window focus. Re-litigating a refusal would
+    // spend a round trip and a warning line on every click back into the window.
+    breakRoute = 500
+    const bridge = adoptingBridge()
+    await bridge.useEditorWorkspace()
+    await bridge.useEditorWorkspace()
+    expect(requests).toEqual(['login', 'post'])
+    expect(warnings).toHaveLength(1)
   })
 
-  it('keeps foreign rows and refuses to touch a corrupt or future-version registry', () => {
-    mkdirSync(join(dir, 'storages'), { recursive: true })
-    writeFileSync(
-      storeFile(),
-      JSON.stringify({
-        unit: { name: 'workspace', version: 3 },
-        global: { initialized: true, workspaceIds: ['x'], defaultWorkspaceId: 'x' },
-        tables: { workspaces: { x: { path: 'C:\\other', title: 'other', sessionIds: [] } } },
-      }),
-    )
-    const before = readFileSync(storeFile(), 'utf8')
-    expect(registerDefaultWorkspace(dir, 'C:\\proj\\beta', quiet)).toBe(false)
-    expect(readFileSync(storeFile(), 'utf8')).toBe(before)
-    expect(warnings.join(' ')).toMatch(/version 3/)
+  it('names a socket failure without a stack and stops asking', async () => {
+    // The address came from a pid record, so it can be a harness that died
+    // between the probe and the handoff. A rejected fetch inside start() would
+    // fail a harness the user can see is running, and a stack in the log helps
+    // nobody diagnose a closed port.
+    const bridge = new Bridge({
+      paths: bridgePaths(dir),
+      dshVersion: '0.0.0',
+      registry: async () => ({}),
+      choices: () => ({}),
+      recordUsage: async () => emptyOutcome,
+      log: { info: () => {}, warn: (m) => warnings.push(m), error: () => {} },
+      editorWorkspaceFolder: () => folder,
+    })
+    bridge.supervisor.adopt({ pid: 1, startedAt: new Date().toISOString(), profile: 'vllmc', dshVersion: '0.0.0', url: 'http://127.0.0.1:1/?token=sekret' })
+    await bridge.useEditorWorkspace()
+    await bridge.useEditorWorkspace()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/would not take this window's folder/)
+    // Where the user can act, and nothing that reads as a crash or leaks the token.
+    expect(warnings[0]).toContain('127.0.0.1:1')
+    expect(warnings[0]).not.toMatch(/sekret/)
+    expect(warnings[0].split('\n')).toHaveLength(1)
+  })
 
-    writeFileSync(storeFile(), '{not json')
-    expect(registerDefaultWorkspace(dir, 'C:\\proj\\beta', quiet)).toBe(false)
-    expect(readFileSync(storeFile(), 'utf8')).toBe('{not json')
+  it('latches a refusal per folder, so a different folder is still asked', async () => {
+    let current = folder
+    const bridge = new Bridge({
+      paths: bridgePaths(dir),
+      dshVersion: '0.0.0',
+      registry: async () => ({}),
+      choices: () => ({}),
+      recordUsage: async () => emptyOutcome,
+      log: { info: (m) => infos.push(m), warn: (m) => warnings.push(m), error: () => {} },
+      editorWorkspaceFolder: () => current,
+    })
+    bridge.supervisor.adopt({ pid: 4242, startedAt: new Date().toISOString(), profile: 'vllmc', dshVersion: '0.0.0', url: `${base}/?token=sekret` })
+    breakRoute = 500
+    await bridge.useEditorWorkspace()
+    expect(requests).toEqual(['login', 'post'])
+    breakRoute = 0
+    current = otherFolder
+    await bridge.useEditorWorkspace()
+    // The cookie survives the refused folder; only the new one is asked about.
+    expect(requests).toEqual(['login', 'post', 'post'])
+    expect(warnings).toHaveLength(1)
+  })
+
+  it('says nothing when there is no folder or no harness to tell', async () => {
+    await adoptingBridge().useEditorWorkspace()
+    requests = []
+    const folderless = new Bridge({
+      paths: bridgePaths(dir),
+      dshVersion: '0.0.0',
+      registry: async () => ({}),
+      choices: () => ({}),
+      recordUsage: async () => emptyOutcome,
+      log: { info: () => {}, warn: (m) => warnings.push(m), error: () => {} },
+      editorWorkspaceFolder: () => undefined,
+    })
+    folderless.supervisor.adopt({ pid: 4242, startedAt: new Date().toISOString(), profile: 'vllmc', dshVersion: '0.0.0', url: `${base}/?token=sekret` })
+    await folderless.useEditorWorkspace()
+    expect(requests).toEqual([])
+    expect(warnings).toHaveLength(0)
   })
 })
 

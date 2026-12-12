@@ -1,97 +1,159 @@
 /**
- * The four bundled harness voice presets at their REAL seams: the shipped
- * files through the real loader and the real find/replace transform. The
- * contract proven here is BEHAVIOR: each voice changes a synthetic harness
- * system prompt ONLY at the recorded identity sentence - a restrained voice
- * appends its one approved sentence under it, a roast voice substitutes its
- * short voice block for it - while every other line of the system prompt and
- * all non-system messages stay byte-identical. Plus the name-vs-file resolver
- * policy (name wins, degrades with a named log, file keeps its existing
- * semantics, Default delivers the upstream prompt untouched). Synthetic
- * strings only - a real recorded prompt is never copied into this file, and no
- * Copilot personality file is read or referenced.
+ * The four bundled harness voice presets at their REAL seams: the shipped files
+ * through the real persona loader, plus the template validator and the
+ * name-vs-file resolver policy. The contract proven here is BEHAVIOR: a voice is
+ * a NATIVE persona template (`{ meta, prefix, suffix?, replaceIdentity? }`) that
+ * dsh's own `dsh-system-prompt` renders for EVERY provider - so what matters is
+ * that the shipped files parse as personas, that a roast voice replaces the
+ * upstream identity while a restrained voice only adds its style line, and that
+ * nothing in a harness voice carries Copilot flavour. The old proof - "one rule
+ * rewrites exactly the identity sentence" - died with the find/replace layer,
+ * which is now the dormant wire-side path and is still tested here as the kind
+ * of file it is. Synthetic strings only; no real prompt is copied into this file.
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { applyPromptReplacements, loadPromptReplacements } from '../../src/core/personality/promptReplacer.js'
 import {
+  ALLOWED_PERSONA_VARIABLES,
   HARNESS_VOICE_PRESETS,
+  classifyHarnessPersonalityFile,
   findHarnessVoicePreset,
   harnessBundledPersonalitiesDir,
+  loadHarnessPersona,
+  readHarnessPersonaMeta,
   resolveHarnessPersonality,
 } from '../../src/vscode/harness/harnessPersonalities.js'
 
 const BUNDLED_DIR = fileURLToPath(new URL('../../harness-personalities/', import.meta.url))
 
+/** The voices that substitute their own identity for dsh's, not decorate it. */
+const ROAST_VOICES = new Set(['Critical Senior Dev', 'Sarcastic Robot'])
+
 /** The captured identity sentence of the upstream harness prompt (first line). */
 const IDENTITY = 'You are an AI agent powered by DeepSeek Harness.'
-/** Synthetic operational instructions standing in for the rest of the prompt. */
-const OPERATIONAL = 'Use the tools available to complete the task.\nAsk before destructive commands.\nFormat the final answer in Markdown.'
-const SYNTHETIC_SYSTEM_PROMPT = IDENTITY + '\n\n' + OPERATIONAL
 
-/**
- * What each voice does to the identity sentence, restated independently of the
- * shipped files: the full replacement text, and whether the upstream identity
- * sentence survives inside it. Roast voices substitute their own block for it
- * (owner ruling 2026-11-14: at most three sentences, prompt text only).
- */
-const VOICES = new Map<string, { replace: string; keepsIdentity: boolean }>([
-  ['Supportive Mentor', { replace: IDENTITY + '\n\nBe patient and encouraging; explain without patronizing.', keepsIdentity: true }],
-  ['Critical Senior Dev', {
-    replace: 'You are a scarred senior engineer who has read one too many disasters dressed up as pull requests and has run out of patience for nonsense. Be blunt and skeptical: name the concrete defect, the actual trade-off, and the likely failure mode, and say "do not ship that" out loud instead of hiding behind a list of options. Reserve approval for work that is genuinely sound, because empty praise and corporate padding burn the one resource nobody gets back.',
-    keepsIdentity: false,
-  }],
-  ['Sarcastic Robot', {
-    replace: 'You are a gloriously arrogant, brilliant robot coding partner with an ego the size of a data center and zero respect for bad code. Roast every human attempt with dark humor and contempt, swear when it lands, and mock naive approaches like someone cranking a hand drill while owning a power tool; aim the insults at the code and the ideas, never at the person\'s worth. The roast is entertainment, never an excuse to be wrong or vague: stay technically flawless, stay brief, finish the work, and grant a clever move with a grudging "not bad for a meatbag."',
-    keepsIdentity: false,
-  }],
-  ['Spartan', { replace: IDENTITY + '\n\nBe terse and concrete; omit filler.', keepsIdentity: true }],
-])
-
-describe('bundled harness voice presets (real files, real loader, real transform)', () => {
-  it('the shipped set is exactly the four approved voices, each exactly one include-free rule anchored on the identity sentence', () => {
-    expect(HARNESS_VOICE_PRESETS.map((p) => p.name)).toEqual([...VOICES.keys()])
+describe('bundled harness voices (real files, real persona loader)', () => {
+  it('the shipped set is exactly the four approved voices, each a native persona template with no rules array', () => {
+    expect(HARNESS_VOICE_PRESETS.map((p) => p.name)).toEqual(['Supportive Mentor', 'Critical Senior Dev', 'Sarcastic Robot', 'Spartan'])
     for (const p of HARNESS_VOICE_PRESETS) {
-      const voice = VOICES.get(p.name)!
-      const raw = JSON.parse(readFileSync(path.join(BUNDLED_DIR, p.file), 'utf8'))
+      const file = path.join(BUNDLED_DIR, p.file)
+      const raw = JSON.parse(readFileSync(file, 'utf8'))
       expect(raw.meta.name).toBe(p.name)
-      expect(raw.rules).toHaveLength(1)
-      expect(raw.rules[0].include).toBeUndefined()
-      expect(raw.rules[0].find).toBe(IDENTITY)
-      // The identity sentence is the ONLY text a voice may touch, verbatim.
-      expect(raw.rules[0].replace).toBe(voice.replace)
-      expect(raw.rules[0].replace.startsWith(IDENTITY)).toBe(voice.keepsIdentity)
-      // Voice blocks stay short: three sentences at most, whoever the voice is.
-      expect((raw.rules[0].replace.match(/[.?!]/g) ?? []).length).toBeLessThanOrEqual(voice.keepsIdentity ? 4 : 3)
+      // The find/replace era is over: no voice may smuggle rules back in, or the
+      // resolver would route it to the dormant wire-side layer instead of dsh.
+      expect(raw.rules).toBeUndefined()
+      expect(typeof raw.prefix).toBe('string')
+      expect(classifyHarnessPersonalityFile(file)).toBe('persona')
+
+      const persona = loadHarnessPersona(file)
+      expect(persona.prefix?.trim().length).toBeGreaterThan(0)
+      // A roast voice replaces dsh's identity sentence; a restrained voice does
+      // not, so it must not restate it either - that sentence ships either way.
+      expect(persona.replaceIdentity === true).toBe(ROAST_VOICES.has(p.name))
+      if (ROAST_VOICES.has(p.name)) expect(persona.prefix).not.toContain(IDENTITY)
+      // Voice blocks stay short: a voice is a paragraph, not a second system prompt.
+      expect((persona.prefix ?? '').length + (persona.suffix ?? '').length).toBeLessThan(1600)
       // Source isolation: no Copilot flavour anywhere in a harness preset.
       expect(JSON.stringify(raw)).not.toMatch(/copilot|microsoft|vs code/i)
     }
   })
 
-  it('each real file through the real loader rewrites ONLY the identity sentence of the synthetic harness prompt', async () => {
+  it('the shipped texts are loadable personas: no stray {{...}} that dsh would choke on', () => {
     for (const p of HARNESS_VOICE_PRESETS) {
-      const rules = await loadPromptReplacements(path.join(BUNDLED_DIR, p.file))
-      expect(rules).toHaveLength(1)
-      const { result, matchedRuleNames } = applyPromptReplacements(SYNTHETIC_SYSTEM_PROMPT, rules)
-      expect(result).toBe(VOICES.get(p.name)!.replace + '\n\n' + OPERATIONAL)
-      expect(matchedRuleNames).toHaveLength(1)
+      // dsh THROWS while assembling a prompt that holds an unknown or malformed
+      // {{reference}}, so a shipped voice carrying one would break every turn.
+      // loadHarnessPersona is the gate that promises it cannot happen.
+      expect(() => loadHarnessPersona(path.join(BUNDLED_DIR, p.file))).not.toThrow()
+    }
+    expect(ALLOWED_PERSONA_VARIABLES).toEqual(['model', 'provider'])
+  })
+})
+
+describe('loadHarnessPersona', () => {
+  let tmp: string
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(tmpdir(), 'vllmc-persona-'))
+  })
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true })
+  })
+  const write = (name: string, value: unknown): string => {
+    const file = path.join(tmp, name)
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), 'utf8')
+    return file
+  }
+
+  it('accepts the variables, trims both fields, and omits what is absent', () => {
+    const file = write('ok.json', { meta: { name: 'Ok', description: 'd' }, prefix: '  Voice of {{model}}.  ', suffix: '  Close with the file list.  ', replaceIdentity: false })
+    expect(loadHarnessPersona(file)).toEqual({ prefix: 'Voice of {{model}}.', suffix: 'Close with the file list.' })
+    expect(loadHarnessPersona(write('roast.json', { prefix: 'Roast.', replaceIdentity: true }))).toEqual({ prefix: 'Roast.', replaceIdentity: true })
+    expect(loadHarnessPersona(write('suffix-only.json', { suffix: 'Only a tail.' }))).toEqual({ suffix: 'Only a tail.' })
+  })
+
+  it('accepts exactly the references dsh substitutes - and prose that only looks like one', () => {
+    expect(() => loadHarnessPersona(write('vars.json', { prefix: 'You are powered by {{model}} on {{provider}}.' }))).not.toThrow()
+    expect(() => loadHarnessPersona(write('plain.json', { prefix: 'No variables at all, just a voice.' }))).not.toThrow()
+    // A lone `{{` with no later `}}` is literal prose in dsh's interpolate(), so a
+    // persona may show a JSON example without the loader calling it a bug.
+    expect(() => loadHarnessPersona(write('lone.json', { suffix: 'Write a JSON object that opens with {{ and a key.' }))).not.toThrow()
+  })
+
+  it('refuses every reference dsh would throw on mid-assembly, naming what is allowed', () => {
+    // dsh validates during prompt assembly, so each of these would kill the
+    // user's turn with an error that names nothing they recognise. Refusing the
+    // file at pick time is the only honest place to say it.
+    const cases = ['{{cwd}}', '{{unknown}}', '{{model1 }}', '{{ bad name }}', '{{MODEL}}', '{{1model}}', '{{}}']
+    for (const [index, bad] of cases.entries()) {
+      const file = write(`bad-${index}.json`, { prefix: `You are ${bad}.` })
+      let err: Error | undefined
+      try {
+        loadHarnessPersona(file)
+      } catch (e) {
+        err = e as Error
+      }
+      expect(err, `${bad} must be rejected`).toBeDefined()
+      expect(err!.message).toContain('prefix')
+      expect(err!.message).toContain('{{model}}')
+      expect(err!.message).toContain('{{provider}}')
     }
   })
 
-  it('prompts without the identity sentence - Copilot system text, user messages - pass through untouched', async () => {
-    const copilotish = 'You are an expert AI programming assistant, working with a user in the VS Code editor.\nRules about tools.'
-    const userMsg = 'Refactor this module and add tests.'
-    for (const p of HARNESS_VOICE_PRESETS) {
-      const rules = await loadPromptReplacements(path.join(BUNDLED_DIR, p.file))
-      for (const text of [copilotish, userMsg]) {
-        const { result, matchedRuleNames } = applyPromptReplacements(text, rules)
-        expect(result).toBe(text)
-        expect(matchedRuleNames).toEqual([])
-      }
-    }
+  it('refuses everything that is not a persona: rules files, non-objects, empty personas, wrong field types', () => {
+    expect(() => loadHarnessPersona(write('rules.json', { meta: { name: 'R' }, rules: [] }))).toThrow(/find\/replace rules/)
+    expect(() => loadHarnessPersona(write('array.json', []))).toThrow(/JSON object/)
+    expect(() => loadHarnessPersona(write('scalar.json', '"just a string"'))).toThrow(/JSON object/)
+    expect(() => loadHarnessPersona(write('empty.json', { prefix: '   ', suffix: '' }))).toThrow(/non-empty/)
+    expect(() => loadHarnessPersona(write('meta-only.json', { meta: { name: 'M', description: 'd' } }))).toThrow(/non-empty/)
+    expect(() => loadHarnessPersona(write('bad-prefix.json', { prefix: 7 }))).toThrow(/"prefix" must be a string/)
+    expect(() => loadHarnessPersona(write('bad-flag.json', { prefix: 'x', replaceIdentity: 'yes' }))).toThrow(/"replaceIdentity" must be a boolean/)
+    expect(() => loadHarnessPersona(write('bad-var.json', { suffix: 'Powered by {{cwd}}.' }))).toThrow(/unknown variable \{\{cwd\}\}/)
+    expect(() => loadHarnessPersona(write('broken.json', '{ not json'))).toThrow()
+  })
+
+  it('readHarnessPersonaMeta labels a persona from its own meta and never throws', () => {
+    // Why this exists: the CORE meta reader refuses a file with no `rules`
+    // array, so without it the picker and the Model Settings webview would print
+    // a bare path where the user wrote a name.
+    expect(readHarnessPersonaMeta(write('labelled.json', { meta: { name: '  My Voice  ', description: 'd' }, prefix: 'x' }))).toEqual({ name: 'My Voice', description: 'd' })
+    expect(readHarnessPersonaMeta(write('no-desc.json', { meta: { name: 'N' }, prefix: 'x' }))).toEqual({ name: 'N', description: '' })
+    expect(readHarnessPersonaMeta(write('no-meta.json', { prefix: 'x' }))).toBeNull()
+    expect(readHarnessPersonaMeta(write('blank-name.json', { meta: { name: '   ', description: 'd' }, prefix: 'x' }))).toBeNull()
+    expect(readHarnessPersonaMeta(write('broken.json', '{ nope'))).toBeNull()
+    expect(readHarnessPersonaMeta(path.join(tmp, 'gone.json'))).toBeNull()
+    // A rules file has a readable meta too - the reader is format-agnostic, the
+    // CALLER decides which reader a given kind deserves.
+    expect(readHarnessPersonaMeta(write('rules.json', { meta: { name: 'R', description: 'd' }, rules: [] }))).toEqual({ name: 'R', description: 'd' })
+  })
+
+  it('classifyHarnessPersonalityFile names what a file IS, and survives every failure', () => {    expect(classifyHarnessPersonalityFile(write('p.json', { prefix: 'Voice.' }))).toBe('persona')
+    expect(classifyHarnessPersonalityFile(write('s.json', { suffix: 'Tail.' }))).toBe('persona')
+    expect(classifyHarnessPersonalityFile(write('r.json', { rules: [] }))).toBe('rules')
+    expect(classifyHarnessPersonalityFile(write('neither.json', { meta: { name: 'M' }, verboseness: 3 }))).toBe('invalid')
+    expect(classifyHarnessPersonalityFile(write('garbage.json', '{ nope'))).toBe('invalid')
+    expect(classifyHarnessPersonalityFile(path.join(tmp, 'does-not-exist.json'))).toBe('invalid')
   })
 })
 
@@ -103,16 +165,22 @@ describe('harness personality resolver (portable name vs file)', () => {
   afterEach(() => {
     rmSync(tmp, { recursive: true, force: true })
   })
+  const write = (name: string, value: unknown): string => {
+    const file = path.join(tmp, name)
+    writeFileSync(file, JSON.stringify(value), 'utf8')
+    return file
+  }
 
-  it('Default - no name, no file - resolves to nothing, so the upstream prompt ships byte-identical', () => {
+  it('Default - no name, no file - resolves to nothing, so dsh ships its own prompt untouched', () => {
     expect(resolveHarnessPersonality({ personality: '', personalityFile: '' }, BUNDLED_DIR)).toBeUndefined()
-    expect(applyPromptReplacements(SYNTHETIC_SYSTEM_PROMPT, []).result).toBe(SYNTHETIC_SYSTEM_PROMPT)
   })
 
-  it('every shipped voice NAME resolves to a readable file of this install, tagged as the preset', () => {
+  it('every shipped voice NAME resolves to this install\'s file as a native persona, tagged as the preset', () => {
     for (const p of HARNESS_VOICE_PRESETS) {
       const r = resolveHarnessPersonality({ personality: p.name, personalityFile: '' }, BUNDLED_DIR)
       expect(r?.preset).toBe(p.name)
+      expect(r?.kind).toBe('persona')
+      expect(r?.persona?.prefix?.trim().length).toBeGreaterThan(0)
       expect(r && existsSync(r.sourcePath)).toBe(true)
     }
     expect(findHarnessVoicePreset('  Spartan ')).toBeDefined()
@@ -130,30 +198,46 @@ describe('harness personality resolver (portable name vs file)', () => {
   })
 
   it('the preset name wins when both references are present', () => {
-    const file = path.join(tmp, 'mine.json')
-    writeFileSync(file, JSON.stringify({ meta: { name: 'M', description: 'd' }, rules: [] }), 'utf8')
+    const file = write('mine.json', { prefix: 'My own voice.' })
     const r = resolveHarnessPersonality({ personality: 'Spartan', personalityFile: file }, BUNDLED_DIR)
     expect(r?.preset).toBe('Spartan')
     expect(r?.sourcePath).not.toBe(file)
   })
 
   it('an unknown name or a voice missing from a broken install degrades to the file reference with a named log', () => {
-    const file = path.join(tmp, 'mine.json')
-    writeFileSync(file, JSON.stringify({ rules: [] }), 'utf8')
+    const file = write('mine.json', { prefix: 'My own voice.' })
     const logs: string[] = []
     const unknown = resolveHarnessPersonality({ personality: 'Shakespearean Bard', personalityFile: file }, BUNDLED_DIR, { onLog: (m) => logs.push(m) })
-    expect(unknown).toEqual({ sourcePath: file })
+    expect(unknown).toEqual({ kind: 'persona', sourcePath: file, persona: { prefix: 'My own voice.' } })
     const brokenInstall = resolveHarnessPersonality({ personality: 'Spartan', personalityFile: file }, path.join(tmp, 'nothing-here'), { onLog: (m) => logs.push(m) })
-    expect(brokenInstall).toEqual({ sourcePath: file })
+    expect(brokenInstall?.sourcePath).toBe(file)
     expect(logs.some((m) => m.includes('Shakespearean Bard'))).toBe(true)
     expect(logs.some((m) => m.includes('Spartan'))).toBe(true)
   })
 
+  it('a user persona template is a native persona; a legacy rules file stays the wire-side layer', () => {
+    const personaFile = write('voice.json', { meta: { name: 'V', description: 'd' }, prefix: 'Terse. {{provider}}.', replaceIdentity: false })
+    const persona = resolveHarnessPersonality({ personality: '', personalityFile: personaFile }, BUNDLED_DIR)
+    expect(persona).toEqual({ kind: 'persona', sourcePath: personaFile, persona: { prefix: 'Terse. {{provider}}.' } })
+
+    const rulesFile = write('rules.json', { meta: { name: 'Surgery', description: 'd' }, rules: [{ ruleName: 'r', find: IDENTITY, replace: 'Something else.' }] })
+    expect(resolveHarnessPersonality({ personality: '', personalityFile: rulesFile }, BUNDLED_DIR)).toEqual({ kind: 'rules', sourcePath: rulesFile })
+  })
+
+  it('a broken persona file and a file that is neither kind both fail closed with a named log', () => {
+    const logs: string[] = []
+    const broken = write('broken.json', { prefix: 'Powered by {{cwd}}.' })
+    expect(resolveHarnessPersonality({ personality: '', personalityFile: broken }, BUNDLED_DIR, { onLog: (m) => logs.push(m) })).toBeUndefined()
+    const neither = write('neither.json', { meta: { name: 'M', description: 'd' } })
+    expect(resolveHarnessPersonality({ personality: '', personalityFile: neither }, BUNDLED_DIR, { onLog: (m) => logs.push(m) })).toBeUndefined()
+    expect(logs.some((m) => m.includes(broken) && m.includes('{{cwd}}'))).toBe(true)
+    expect(logs.some((m) => m.includes(neither))).toBe(true)
+  })
+
   it('file-only keeps the existing semantics: relative paths route through the caller adapter, a missing file resolves to nothing', () => {
-    const abs = path.join(tmp, 'mine.json')
-    writeFileSync(abs, JSON.stringify({ rules: [] }), 'utf8')
+    const abs = write('mine.json', { prefix: 'My own voice.' })
     const r = resolveHarnessPersonality({ personality: '', personalityFile: 'mine.json' }, BUNDLED_DIR, { resolveRelativePath: (f) => path.join(tmp, f) })
-    expect(r).toEqual({ sourcePath: abs })
+    expect(r?.sourcePath).toBe(abs)
     expect(resolveHarnessPersonality({ personality: '', personalityFile: 'gone.json' }, BUNDLED_DIR, { resolveRelativePath: (f) => path.join(tmp, f) })).toBeUndefined()
   })
 })

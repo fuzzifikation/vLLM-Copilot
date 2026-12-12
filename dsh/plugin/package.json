@@ -10,6 +10,8 @@
     "./search": "./search.js",
     "./subagent-models": "./subagent-models.js",
     "./editor-open": "./editor-open.js",
+    "./workspace-handoff": "./workspace-handoff.js",
+    "./persona": "./persona.js",
     "./copilot-instructions": "./copilot-instructions.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",

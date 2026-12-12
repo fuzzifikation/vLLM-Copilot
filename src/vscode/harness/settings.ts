@@ -23,17 +23,23 @@ export interface BridgeSettings {
   /** Seconds between outbox ingestion passes. */
   ingestIntervalSeconds: number
   /**
-   * Harness personality: a find/replace rules file applied to every system
-   * message the harness sends, SESSION-wide (dsh applies one personality per
-   * session). Empty = Default = the upstream dsh prompt untouched. This is
-   * the harness's OWN choice - Copilot's per-model personality /
+   * Harness personality FILE: either a NATIVE persona template (`prefix` /
+   * `suffix` / `replaceIdentity`, applied by the persona plugin inside dsh's own
+   * prompt assembly, so it reaches EVERY provider including `github-copilot`
+   * models) or a dormant find/replace rules file (`{ meta, rules }`, applied on
+   * the wire and therefore only to requests crossing our `vllmc` transport).
+   * The resolver classifies the file and routes it accordingly. Empty =
+   * Default = the upstream dsh prompt untouched. This is the harness's OWN
+   * choice - Copilot's per-model personality /
    * systemMessageReplacementsFile never flow here, and vice versa.
    */
   personalityFile: string
   /**
    * Harness voice preset NAME (bundled, portable): one of the shipped voices
-   * in the extension's own `harness-personalities/` dir, resolved to this
-   * install's file at every load. Empty = no preset. When both this and
+   * in the extension's own `harness-personalities/` dir, each one a NATIVE
+   * persona template resolved to this install's file at every load - so the
+   * voice lands in dsh's system prompt for every provider, not only for the
+   * models that route through us. Empty = no preset. When both this and
    * personalityFile are set, the preset name wins; Default clears both.
    * Copilot's per-model `personality` is a DIFFERENT setting and never read here.
    */

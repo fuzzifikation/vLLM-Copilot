@@ -16,6 +16,7 @@
 import path from 'node:path'
 import { buildDisplayKeys } from '../../core/index.js'
 import type { ModelConfig, ServerEntry } from '../../core/index.js'
+import type { HarnessPersonaConfig } from './harnessPersonalities.js'
 
 export interface AuxChoice {
   modelId?: string
@@ -57,11 +58,22 @@ export interface SnapshotInput {
    */
   served?: Readonly<Record<string, ServedVerdict | undefined>>
   /**
-   * The harness personality: an absolute, readable find/replace file resolved
-   * from the HARNESS's own session choice (vllm-copilot.harness.personalityFile),
-   * or undefined/empty for Default (upstream prompt untouched). Copilot's
-   * per-model personality references are NOT input here and must never be -
-   * the two interfaces own independent prompt choices.
+   * The harness personality: a NATIVE persona template (`prefix`/`suffix` for
+   * dsh's own `deployment:persona-*` slots) resolved from the HARNESS's own
+   * session choice, or undefined for Default (upstream prompt untouched). The
+   * persona plugin hooks dsh's `system-prompt/assemble` waterfall, so the voice
+   * lands on EVERY provider in dsh - including `github-copilot` models, whose
+   * requests never cross our transport and were therefore out of reach for
+   * wire-side substitution. Copilot's per-model personality references are NOT
+   * input here and must never be - the two interfaces own independent prompt
+   * choices.
+   */
+  persona?: HarnessPersonaConfig
+  /**
+   * The dormant second layer: an absolute, readable find/replace rules file
+   * (`vllm-copilot.harness.personalityFile`). Applied on the wire, so it only
+   * shapes requests that actually cross our transport; kept for users who do
+   * deep prompt surgery with rule JSON, off unless such a file is set.
    */
   personalityFile?: string
   /**
@@ -90,7 +102,9 @@ export interface SnapshotPayload {
   defaultModelId: string
   aux: Record<string, AuxChoice>
   fixEmptyToolParameters?: boolean
-  /** The harness personality file, verbatim from SnapshotInput (absent = Default). */
+  /** The native persona template, verbatim from SnapshotInput (absent = Default). */
+  persona?: HarnessPersonaConfig
+  /** The harness find/replace rules file, verbatim from SnapshotInput (absent = the wire-side layer stays off). */
   personalityFile?: string
   /** The workspace recording target, verbatim from SnapshotInput when it was
    *  an absolute path (absent = recording has no destination and stays off). */
@@ -257,6 +271,12 @@ export function buildSnapshot(input: SnapshotInput): SnapshotPayload {
   // It comes from the harness's own session choice; model entries are not
   // consulted (their personality/systemMessageReplacementsFile fields belong
   // to the Copilot interface and never flow to dsh through this file).
+  // A persona with nothing to say is Default: an empty or whitespace-only
+  // prefix would otherwise ship a blank section in front of every prompt.
+  const saysSomething =
+    (typeof input.persona?.prefix === 'string' && input.persona.prefix.trim() !== '') ||
+    (typeof input.persona?.suffix === 'string' && input.persona.suffix.trim() !== '')
+  const persona = saysSomething ? input.persona : undefined
   const personalityFile = input.personalityFile?.trim() ? input.personalityFile.trim() : undefined
   // The recording target rides the snapshot as a bare, validated path. A
   // non-absolute string is an upstream bug, and guessing a location for raw
@@ -282,6 +302,7 @@ export function buildSnapshot(input: SnapshotInput): SnapshotPayload {
   if (title) snapshot.aux['session-title'] = title
   if (compaction) snapshot.aux['compaction'] = compaction
   if (typeof input.fixEmptyToolParameters === 'boolean') snapshot.fixEmptyToolParameters = input.fixEmptyToolParameters
+  if (persona) snapshot.persona = persona
   if (personalityFile) snapshot.personalityFile = personalityFile
   if (captureFile) snapshot.captureFile = captureFile
   if (typeof input.subagentAllowAllByDefault === 'boolean') {

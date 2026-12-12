@@ -21,6 +21,14 @@
       name: 'dsh-adapter-vllmc/subagent-models'
     - id: editor-open-vllmc
       name: 'dsh-adapter-vllmc/editor-open'
+    # Its own row for the same reason as the search row: a registry seam that a
+    # future dsh renames takes the workspace handoff with it, and nothing else.
+    - id: workspace-handoff-vllmc
+      name: 'dsh-adapter-vllmc/workspace-handoff'
+    # Same reason for its own row: a prompt seam a future dsh renames takes the
+    # harness voice with it, and nothing else.
+    - id: persona-vllmc
+      name: 'dsh-adapter-vllmc/persona'
 
 # Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
 # "Model selection" card: starts ON when any-to-any default is active so users

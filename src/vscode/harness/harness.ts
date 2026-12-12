@@ -126,6 +126,15 @@ let knownHarnessUrl: string | undefined
 /** The extension's `resources` folder, armed by activation: the one folder a
  *  panel may load from, and the only home its relay script has. */
 let panelResources: vscode.Uri
+/**
+ * Arm by activation: hand THIS window's folder to the harness it is talking to.
+ * The bridge is the authority on whether this window has a harness at all (it
+ * answers only once it spawned or adopted one), so a window that never opened
+ * the harness stays silent, while a window whose harness lives in a browser tab
+ * rather than a panel still gets its folder back after another window spoke.
+ * Re-handing a folder dsh already registered writes nothing at all.
+ */
+let publishWorkspace: (() => void) | undefined
 
 /** The embed proxy is lazy: only a panel or app-window open needs its door. */
 function ensureEmbed(): Promise<string> {
@@ -332,6 +341,11 @@ function adoptHarnessPanel(panel: vscode.WebviewPanel, root?: string): void {
   panel.onDidDispose(() => {
     harnessPanels.delete(panel)
     if (harnessPanels.size === 0) panelProxyUrl = undefined
+  })
+  // Becoming visible is the moment the user chose this window's harness, so it
+  // is the moment this window's folder is worth naming to a shared harness.
+  panel.onDidChangeViewState(() => {
+    if (panel.visible) publishWorkspace?.()
   })
   panel.webview.onDidReceiveMessage((message: { dshEmbedTitle?: unknown; dshKey?: unknown }) => {
     const chord = typeof message?.dshKey === 'string' ? message.dshKey : ''
@@ -560,6 +574,8 @@ export async function activateHarness(
   // One plugin-toggle notice at a time; back-to-back toggles all land in
   // the same restart, and a stack of identical cards is noise.
   let profileEditNoticeOpen = false
+  // Said once per window, not once per focus: see `editorWorkspaceFolder` below.
+  let multiRootNoticed = false
   const bridge = new Bridge({
     extensionRoot: context.extensionPath,
     extensionVersion: version,
@@ -593,7 +609,11 @@ export async function activateHarness(
       const config = await getConfig()
       // The harness personality is the HARNESS's own session choice: a bundled
       // voice NAME (`vllm-copilot.harness.personality`, wins when both are set)
-      // or a find/replace file (`vllm-copilot.harness.personalityFile`).
+      // or a file (`vllm-copilot.harness.personalityFile`). A voice preset and a
+      // persona template resolve to a NATIVE persona - dsh's own system prompt,
+      // so every provider gets it, Copilot-protocol models included. A
+      // find/replace rules file resolves to the dormant wire-side layer, which
+      // only shapes traffic crossing our transport.
       // Copilot's per-model `personality` / `systemMessageReplacementsFile`
       // references do not reach dsh through here anymore - the two interfaces
       // carry independent prompt choices, and the old per-model leak made the
@@ -611,7 +631,8 @@ export async function activateHarness(
       return {
         servers: config.servers,
         models: config.models,
-        personalityFile: harnessPersonality?.sourcePath,
+        persona: harnessPersonality?.kind === 'persona' ? harnessPersonality.persona : undefined,
+        personalityFile: harnessPersonality?.kind === 'rules' ? harnessPersonality.sourcePath : undefined,
         fixEmptyToolParameters: vscode.workspace.getConfiguration('vllm-copilot').get<boolean>('fixEmptyToolParameters'),
       }
     },
@@ -630,7 +651,10 @@ export async function activateHarness(
     editorWorkspaceFolder: () => {
       const [first, second] = vscode.workspace.workspaceFolders ?? []
       if (!first) return undefined
-      if (second) {
+      if (second && !multiRootNoticed) {
+        // Said once per window: this reader now runs on every window focus, and
+        // a harness workspace choice that repeats itself is noise, not news.
+        multiRootNoticed = true
         logger.warn(`the window has multiple root folders; the harness workspace is the first one ("${first.name}")`)
       }
       return first.uri.fsPath
@@ -672,6 +696,10 @@ export async function activateHarness(
         })
     },
   })
+
+  // The panel and window listeners above are module-level and cannot see the
+  // bridge; this is the one handoff they need.
+  publishWorkspace = () => void bridge.useEditorWorkspace()
 
   function readBundledPin(): string {
     // The certified version lives in exactly one file, the same one the node
@@ -796,10 +824,14 @@ export async function activateHarness(
 
   // Another window of this extension installs and uninstalls into the same
   // storage, and none of its commands run here. Regaining focus is when a stale
-  // row gets looked at, so focus re-reads the stamp; nothing watches disk.
+  // row gets looked at, so focus re-reads the stamp; nothing watches disk. Focus
+  // is also when this window becomes the one the user works in, so its folder is
+  // the one worth handing to a harness more than one window shares.
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((state) => {
-      if (state.focused) syncInstalledState()
+      if (!state.focused) return
+      syncInstalledState()
+      publishWorkspace?.()
     }),
   )
 

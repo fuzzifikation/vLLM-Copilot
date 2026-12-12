@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.40.6
+
+Several editor windows share one running harness, and a harness session can run on any provider you configured. This release makes the shared harness honest about both: every window knows the folder you are working in, and the personality you picked reaches every provider.
+
+### Changed
+
+- **Harness personalities reach every provider.** The four bundled voices and your own persona template files now assemble natively inside dsh (via its `system-prompt/assemble` step), so a voice or template applies to sessions led by GitHub Copilot models or BYOK endpoints as well as your own servers, and shows up in dsh's Trajectory view. Wire-side find/replace rule files stay supported as a dormant `vllmc`-only option.
+
+### Fixed
+
+- **A second editor window opens the harness in its own folder.** Starting the harness from another window reused the one already running, and only the window that started it ever said which folder it was working in - so the harness kept opening the first window's project and the folder you were typing in was not even in the workspace picker. Every window now hands its folder to the harness itself, and again whenever you come back to that window. A folder the harness refuses (deleted, or not a directory) is reported with its own reason instead of being ignored.
+
 ## v1.40.5
 
 ### Added

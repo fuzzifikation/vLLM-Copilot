@@ -44,7 +44,7 @@ import { resolveWorkspaceRelativePath } from '../state/config.js';
 import { HARNESS_RECORDING_FILENAME, harnessRecordingFileFor } from './snapshot.js';
 import type { BridgePaths } from './paths.js';
 import { readBridgeSettings } from './settings.js';
-import { HARNESS_VOICE_PRESETS } from './harnessPersonalities.js';
+import { HARNESS_VOICE_PRESETS, classifyHarnessPersonalityFile, loadHarnessPersona, readHarnessPersonaMeta } from './harnessPersonalities.js';
 import { readPidRecord } from './supervisor.js';
 import { isProcessAlive } from './ingest.js';
 import { addVllmToGitignore, checkVllmGitignore } from './gitignore.js';
@@ -110,9 +110,17 @@ export function equivalentHarnessPath(a: string, b: string): boolean {
  * personalities". A single unreadable file is already surfaced by the picker
  * row (loadPersonalityMeta answers null, the row says so) - one rotten file
  * must not blank the whole shelf.
+ *
+ * Each row also carries what the file IS (`classifyHarnessPersonalityFile`),
+ * because the two kinds do different jobs: a persona template is the native
+ * session voice for every provider, a rules file is the dormant wire-side layer
+ * for vLLM-transport traffic only. Showing them in one list would promise a
+ * Copilot-model voice to somebody holding a rules file.
  */
-export async function scanHarnessPersonalities(dir: string): Promise<{ name: string; description: string; filePath: string }[]> {
-  const out: { name: string; description: string; filePath: string }[] = [];
+export async function scanHarnessPersonalities(
+  dir: string,
+): Promise<{ name: string; description: string; filePath: string; kind: 'persona' | 'rules' | 'invalid' }[]> {
+  const out: { name: string; description: string; filePath: string; kind: 'persona' | 'rules' | 'invalid' }[] = [];
   let names: string[];
   try {
     names = await fs.readdir(dir);
@@ -123,15 +131,20 @@ export async function scanHarnessPersonalities(dir: string): Promise<{ name: str
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const filePath = path.join(dir, name);
-    const meta = await loadPersonalityMeta(filePath);
-    if (meta) out.push({ name: meta.name, description: meta.description, filePath });
-    else out.push({ name: `${name} (no meta.name - rules may still load)`, description: `Stored at ${filePath}`, filePath });
+    const kind = classifyHarnessPersonalityFile(filePath);
+    // A persona file labels itself from its own `meta`; the core meta reader
+    // belongs to the rules format and answers null for a file with no `rules`
+    // array (see readHarnessPersonaMeta). Either way a broken file still gets a
+    // row - the picker must not hide a file from the user.
+    const meta = kind === 'persona' ? readHarnessPersonaMeta(filePath) : await loadPersonalityMeta(filePath);
+    if (meta) out.push({ name: meta.name, description: meta.description, filePath, kind });
+    else out.push({ name: `${name} (no meta.name - not a readable persona or rules file)`, description: `Stored at ${filePath}`, filePath, kind });
   }
   return out;
 }
 
 /**
- * Template for "+ Create": empty rules, harness-honest wording, no Copilot
+ * Template for "+ Create": a NATIVE persona, harness-honest wording, no Copilot
  * include. `dir` goes into the meta.howTo line (the loader ignores extra meta
  * fields) because "the suggested folder" is only a suggestion the user can
  * actually reach - name it or don't say it.
@@ -142,15 +155,15 @@ export function harnessPersonalityTemplate(dir: string): string {
       meta: {
         name: 'My Harness Personality',
         description:
-          'Find/replace rules for the DeepSeek Harness system prompt (session-wide, applied to every harness request). ' +
-          'Rules here must anchor the HARNESS prompt, not Copilot\'s - run "DeepSeek Harness: Toggle Harness Prompt Recording", ' +
-          'send one message, then "DeepSeek Harness: Open Harness Recording" and copy the exact text from receivedContent. ' +
-          'Each rule: { "ruleName": "...", "find": "exact substring", "replace": "replacement text" }. Empty replace removes the match.',
+          'Native persona for DeepSeek Harness (session-wide, applies to every provider including Copilot models in dsh). ' +
+          'Use {{model}} or {{provider}} if you want the active model name.',
         howTo:
           `Save this file under your own file name into ${dir} and it appears in "Set Harness Personality..." automatically - ` +
           'or save it anywhere and attach it with "Load a file...". Nothing is attached or written until you do.',
       },
-      rules: [],
+      prefix: 'You are a coding agent powered by the {{model}} model.',
+      suffix: '',
+      replaceIdentity: false,
     },
     null,
     2,
@@ -264,10 +277,10 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
     const items: Pick[] = [
       {
         label: currentStored || currentName ? 'Default (upstream DeepSeek Harness prompt)' : '$(check) Default (upstream DeepSeek Harness prompt)',
-        description: 'No replacements - dsh sends its own prompt untouched',
+        description: 'Nothing added - dsh sends its own prompt untouched',
         action: 'default',
       },
-      { label: 'Bundled harness voices (one rule on the prompt identity line)', kind: vscode.QuickPickItemKind.Separator },
+      { label: 'Bundled harness voices (native persona \u2014 applies to all providers)', kind: vscode.QuickPickItemKind.Separator },
     ];
     for (const voice of HARNESS_VOICE_PRESETS) {
       const isCurrent = !!currentName && voice.name === currentName;
@@ -277,25 +290,36 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
         presetName: voice.name,
       });
     }
-    if (found.length > 0) {
-      items.push({ label: 'Harness personality files', kind: vscode.QuickPickItemKind.Separator });
-      for (const f of found) {
-        const isCurrent = !!currentAbs && equivalentHarnessPath(f.filePath, currentAbs);
-        items.push({
-          label: isCurrent ? `$(check) ${f.name}` : f.name,
-          description: [f.description, isCurrent ? 'current' : undefined].filter(Boolean).join(' \u00b7 '),
-          filePath: f.filePath,
-        });
-      }
+    // Grouped by what a file DOES, because the two kinds do not do the same
+    // job: a persona template is the native session voice for every provider,
+    // a rules file rewrites only the bodies crossing our transport (a Copilot
+    // model never sees it). One list would promise the wrong reach.
+    const personaFiles = found.filter((f) => f.kind === 'persona');
+    const rulesFiles = found.filter((f) => f.kind !== 'persona');
+    const fileRow = (f: (typeof found)[number]): Pick => {
+      const isCurrent = !!currentAbs && equivalentHarnessPath(f.filePath, currentAbs);
+      return {
+        label: isCurrent ? `$(check) ${f.name}` : f.name,
+        description: [f.description, isCurrent ? 'current' : undefined].filter(Boolean).join(' \u00b7 '),
+        filePath: f.filePath,
+      };
+    };
+    if (personaFiles.length > 0) {
+      items.push({ label: 'Harness persona files (native \u2014 all providers)', kind: vscode.QuickPickItemKind.Separator });
+      for (const f of personaFiles) items.push(fileRow(f));
+    }
+    if (rulesFiles.length > 0) {
+      items.push({ label: 'Find/replace rule files (wire-side \u2014 vLLM-Copilot route only)', kind: vscode.QuickPickItemKind.Separator });
+      for (const f of rulesFiles) items.push(fileRow(f));
     }
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     if (currentAbs) {
       items.push({ label: '$(edit) Edit current file\u2026', description: currentStored, action: 'edit' });
     }
-    items.push({ label: '$(folder-opened) Load a file\u2026', description: 'Attach any replacements JSON', action: 'load' });
+    items.push({ label: '$(folder-opened) Load a file\u2026', description: 'Attach a persona template or find/replace rules JSON', action: 'load' });
     items.push({
       label: '$(plus) Create a new harness personality\u2026',
-      description: `Opens an empty template - save it into ${dir} (or anywhere) and attach it with "Load a file\u2026"`,
+      description: `Opens a starter persona template - save it into ${dir} (or anywhere) and attach it with "Load a file\u2026"`,
       action: 'create',
     });
 
@@ -340,7 +364,7 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
         canSelectFolders: false,
         canSelectMany: false,
         filters: { 'Harness personality JSON': ['json'] },
-        title: 'Attach a harness personality replacements file',
+        title: 'Attach a harness persona template or find/replace rules file',
       });
       filePath = picked?.[0]?.fsPath;
       if (!filePath) return;
@@ -348,21 +372,35 @@ export function registerHarnessPromptCommands(deps: HarnessPromptCommandDeps): v
       filePath = pick.filePath;
     }
     if (!filePath) return;
-    // Same doctrine as Copilot's Load: a file the loader had to degrade over
-    // (missing/broken include) is NOT attached - fixable at pick time, a
-    // half-applying lie at request time. Parse/rule garbage throws outright.
-    const degradations: string[] = [];
-    try {
-      await loadPromptReplacements(filePath, (warning, kind) => {
-        if (kind === 'include-failed') degradations.push(warning);
-      });
-    } catch (err) {
-      void vscode.window.showErrorMessage(`Not a usable harness personality file: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    if (degradations.length > 0) {
-      void vscode.window.showErrorMessage(`Not a usable harness personality file: ${degradations[0]}`);
-      return;
+    // Validate with the loader that will actually consume the file, because the
+    // two kinds fail in different ways. A persona template is checked by
+    // loadHarnessPersona, so a template dsh would mis-render (an unknown
+    // {{variable}}, an empty persona, a stray rules array) is refused HERE
+    // instead of silently mis-voicing every request. A rules file - or anything
+    // that is neither - keeps Copilot's doctrine: a loader that had to degrade
+    // over a missing/broken include is NOT attached, because what is fixable at
+    // pick time becomes a half-applying lie at request time.
+    if (classifyHarnessPersonalityFile(filePath) === 'persona') {
+      try {
+        loadHarnessPersona(filePath);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Not a usable harness persona file: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    } else {
+      const degradations: string[] = [];
+      try {
+        await loadPromptReplacements(filePath, (warning, kind) => {
+          if (kind === 'include-failed') degradations.push(warning);
+        });
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Not a usable harness personality file: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      if (degradations.length > 0) {
+        void vscode.window.showErrorMessage(`Not a usable harness personality file: ${degradations[0]}`);
+        return;
+      }
     }
     const stored = harnessFileStoragePath(filePath);
     // A custom file and a bundled voice are mutually exclusive: attaching one clears the other.

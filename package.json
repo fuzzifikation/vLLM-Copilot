@@ -2,7 +2,7 @@
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
   "description": "Use self-hosted vLLM (and OpenAI-compatible) & OpenRouter models in GitHub Copilot & Agents window, or in the optional local DeepSeek Harness (no Copilot or DeepSeek cloud). Privacy-first, zero telemetry, no subscriptions, live server metrics.",
-  "version": "1.40.5",
+  "version": "1.40.6",
   "type": "module",
   "license": "MIT",
   "author": "Dieter Schwarzmann <info@systemwissenschaften.de>",
@@ -1016,12 +1016,12 @@
               "Be terse and concrete; omit filler."
             ],
             "default": "",
-            "markdownDescription": "**DeepSeek Harness only, session-wide** - one of the four bundled HARNESS voices. Every voice is exactly one rule on the prompt identity line and touches nothing else: **Supportive Mentor** and **Spartan** append one style sentence under it, **Critical Senior Dev** and **Sarcastic Robot** replace that line with a few sentences of voice. Empty (default) = no voice. This is the harness's OWN choice - Copilot's per-model `personality` never flows here. The preset name wins over `#vllm-copilot.harness.personalityFile#` when both are set (Default and attaching a custom file clear it). The value is a portable NAME, never an install path, so it survives updates and other machines. Pick it with **DeepSeek Harness: Set Harness Personality…**; changing it applies at the next drained restart."
+            "markdownDescription": "**DeepSeek Harness only, session-wide** - one of the four bundled HARNESS voices, applied natively inside the harness (dsh's `system-prompt/assemble` waterfall, hooked by our persona plugin), so the voice reaches EVERY provider configured in the harness (`vllmc`, GitHub Copilot models, BYOK rows) and shows in dsh's Trajectory diff. **Supportive Mentor** and **Spartan** keep dsh's identity sentence and append one style sentence under it; **Critical Senior Dev** and **Sarcastic Robot** drop the identity sentence and replace the persona prefix with their voice block. Empty (default) = no voice. This is the harness's OWN choice - Copilot's per-model `personality` never flows here. The preset name wins over `#vllm-copilot.harness.personalityFile#` when both are set (Default and attaching a custom file clear it). The value is a portable NAME, never an install path, so it survives updates and other machines. Pick it with **DeepSeek Harness: Set Harness Personality…**; changing it applies at the next drained restart."
           },
           "vllm-copilot.harness.personalityFile": {
             "type": "string",
             "default": "",
-            "markdownDescription": "**DeepSeek Harness only, session-wide** - a find/replace rules file applied to every system message the harness sends. Empty (default) = the upstream DeepSeek Harness prompt, untouched. This choice is INDEPENDENT of Copilot's per-model `personality` / `systemMessageReplacementsFile`: neither interface borrows the other's persona. Set it with **DeepSeek Harness: Set Harness Personality…** (which also creates a template file for you); relative paths resolve against the workspace root. A bundled voice in `#vllm-copilot.harness.personality#` wins when both are set. File edits apply on the next request; changing the FILE applies at the next drained restart. Recording (`vllm-copilot.harness.captureSystemMessages`) shows you the exact harness prompt text to anchor rules on."
+            "markdownDescription": "**DeepSeek Harness only, session-wide** - your own persona TEMPLATE file (`{ meta, prefix?, suffix?, replaceIdentity? }`), applied natively inside the harness exactly like the bundled voices: it reaches EVERY provider configured in the harness (`vllmc`, GitHub Copilot models, BYOK rows), shows in dsh's Trajectory diff, and interpolates `{{model}}` and `{{provider}}`. Empty (default) = the upstream DeepSeek Harness prompt, untouched. This choice is INDEPENDENT of Copilot's per-model `personality` / `systemMessageReplacementsFile`: neither interface borrows the other's persona. The old wire-side find/replace rules file (`{ meta, rules }`) stays kept but DORMANT: an advanced escape hatch that fires only for a file you attach deliberately, and then on `vllmc`-route prompt surgery only, never on the prompt the other providers see. Set it with **DeepSeek Harness: Set Harness Personality…** (which also creates a template file for you); relative paths resolve against the workspace root. A bundled voice in `#vllm-copilot.harness.personality#` wins when both are set. Changing the FILE applies at the next drained restart."
           },
           "vllm-copilot.harness.captureSystemMessages": {
             "type": "boolean",

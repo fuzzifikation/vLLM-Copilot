@@ -26,6 +26,7 @@ import {
   workspaceRecordingFile,
   syncCaptureMarker,
 } from '../../src/vscode/harness/promptCommands.js'
+import { classifyHarnessPersonalityFile, loadHarnessPersona } from '../../src/vscode/harness/harnessPersonalities.js'
 import { bridgePaths, type BridgePaths } from '../../src/vscode/harness/paths.js'
 
 const quietLog = { info: () => {}, warn: () => {}, error: () => {} }
@@ -214,6 +215,17 @@ describe('scanHarnessPersonalities', () => {
     writeFileSync(paths.vllmc, 'not a folder', 'utf8')
     await expect(scanHarnessPersonalities(paths.vllmc)).rejects.toThrow()
   })
+
+  it('every row says what the file IS, because the two kinds do different jobs', async () => {
+    const dir = harnessPersonalitiesDir(context as any)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'voice.json'), JSON.stringify({ meta: { name: 'V', description: 'd' }, prefix: 'Terse.' }), 'utf8')
+    writeFileSync(path.join(dir, 'surgery.json'), JSON.stringify({ meta: { name: 'S', description: 'd' }, rules: [{ ruleName: 'r', find: 'A', replace: 'B' }] }), 'utf8')
+    writeFileSync(path.join(dir, 'what.json'), JSON.stringify({ meta: { name: 'W', description: 'd' }, verboseness: 3 }), 'utf8')
+    const found = await scanHarnessPersonalities(dir)
+    const kinds = Object.fromEntries(found.map((f) => [path.basename(f.filePath), f.kind]))
+    expect(kinds).toEqual({ 'voice.json': 'persona', 'surgery.json': 'rules', 'what.json': 'invalid' })
+  })
 })
 
 describe('equivalentHarnessPath', () => {
@@ -229,16 +241,29 @@ describe('equivalentHarnessPath', () => {
 })
 
 describe('harnessPersonalityTemplate', () => {
-  it('is valid JSON with EMPTY rules, harness-only instructions and the real folder', () => {
+  it('is a NATIVE persona template: prefix + replaceIdentity, honest reach, the real folder', () => {
     const dir = harnessPersonalitiesDir(context as any)
     const parsed = JSON.parse(harnessPersonalityTemplate(dir))
-    expect(parsed.rules).toEqual([])
+    // The template teaches the shape that actually reaches every provider, not
+    // the dormant wire-side one - a new file must not start as find/replace.
+    expect(parsed.rules).toBeUndefined()
+    expect(typeof parsed.prefix).toBe('string')
+    expect(parsed.prefix.length).toBeGreaterThan(0)
+    expect(parsed.replaceIdentity).toBe(false)
+    expect(parsed.suffix).toBe('')
     expect(parsed.meta.name).toBeTruthy()
-    expect(parsed.meta.description).toContain('HARNESS prompt')
-    expect(parsed.meta.description).not.toContain('Copilot preset')
+    expect(parsed.meta.description).toContain('every provider')
+    expect(parsed.meta.description).toContain('{{model}}')
+    expect(parsed.meta.description).not.toContain('prompt recording')
     // The Create flow is a lie without a REAL path the user can paste.
     expect(parsed.meta.howTo).toContain(dir)
+    expect(parsed.meta.howTo).toContain('Set Harness Personality')
     expect(JSON.stringify(parsed)).not.toContain('prompt-replacements-common.json')
+    // And the file it teaches must load as a persona, variables and all.
+    const file = path.join(root, 'from-template.json')
+    writeFileSync(file, JSON.stringify(parsed), 'utf8')
+    expect(classifyHarnessPersonalityFile(file)).toBe('persona')
+    expect(loadHarnessPersona(file).prefix).toContain('{{model}}')
   })
 })
 
@@ -319,7 +344,7 @@ describe('Set Harness Personality command', () => {
     expect(errors).toEqual([])
   })
 
-  it('Create opens a valid EMPTY template naming the real folder - writes and attaches nothing', async () => {
+  it('Create opens a valid persona template naming the real folder - writes and attaches nothing', async () => {
     register()
     let docArg: any
     ws.openTextDocument = async (arg: any) => { docArg = arg; return { untitled: true } }
@@ -328,11 +353,87 @@ describe('Set Harness Personality command', () => {
     const dir = harnessPersonalitiesDir(context as any)
     expect(docArg.language).toBe('json')
     const parsed = JSON.parse(docArg.content)
-    expect(parsed.rules).toEqual([])
+    expect(parsed.rules).toBeUndefined()
+    expect(parsed.prefix).toBeTruthy()
     expect(parsed.meta.howTo).toContain(dir)
     expect(updates).toEqual([])
     expect(infos.some((m) => m.includes(dir))).toBe(true)
     expect(existsSync(dir)).toBe(false) // nothing auto-saved, folder untouched
+  })
+
+  it('the picker separates native persona files from wire-side rule files, because they reach different providers', async () => {
+    const dir = harnessPersonalitiesDir(context as any)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'voice.json'), JSON.stringify({ meta: { name: 'My Voice', description: 'd' }, prefix: 'Terse.' }), 'utf8')
+    writeFileSync(path.join(dir, 'surgery.json'), JSON.stringify({ meta: { name: 'Surgery', description: 'd' }, rules: [{ ruleName: 'r', find: 'A', replace: 'B' }] }), 'utf8')
+    register()
+    let seen: any[] = []
+    w.showQuickPick = async (items: any[]) => { seen = items; return undefined }
+    await c._run('vllm-copilot.harness.setPersonality')
+    const personaSeparator = seen.findIndex((i) => String(i.label).startsWith('Harness persona files'))
+    const rulesSeparator = seen.findIndex((i) => String(i.label).startsWith('Find/replace rule files'))
+    const indexOf = (label: string) => seen.findIndex((i) => i.label === label)
+    expect(personaSeparator).toBeGreaterThanOrEqual(0)
+    expect(rulesSeparator).toBeGreaterThanOrEqual(0)
+    expect(indexOf('My Voice')).toBeGreaterThan(personaSeparator)
+    expect(indexOf('My Voice')).toBeLessThan(rulesSeparator)
+    expect(indexOf('Surgery')).toBeGreaterThan(rulesSeparator)
+    // The bundled group says what it is now: a native persona, all providers.
+    expect(seen.some((i) => String(i.label).startsWith('Bundled harness voices') && String(i.label).includes('all providers'))).toBe(true)
+    expect(String(seen.find((i) => i.action === 'load').description)).toContain('persona template')
+  })
+
+  it('a persona template attaches through the persona loader; a template dsh would mis-render does not', async () => {
+    register()
+    const good = path.join(root, 'persona.json')
+    writeFileSync(good, JSON.stringify({ meta: { name: 'P', description: 'd' }, prefix: 'You are powered by {{model}}.', replaceIdentity: true }), 'utf8')
+    w.showOpenDialog = async () => [{ fsPath: good }]
+    quickPickResult = (items: any[]) => items.find((i) => i.action === 'load')
+    await c._run('vllm-copilot.harness.setPersonality')
+    expect(errors).toEqual([])
+    expect(updates).toEqual([
+      { section: 'vllm-copilot.harness', key: 'personality', value: '', target: vscode.ConfigurationTarget.Global },
+      { section: 'vllm-copilot.harness', key: 'personalityFile', value: good, target: vscode.ConfigurationTarget.Global },
+    ])
+
+    // An unknown variable is dsh-mis-rendering, so it is refused at pick time.
+    updates = []
+    const bad = path.join(root, 'bad-persona.json')
+    writeFileSync(bad, JSON.stringify({ meta: { name: 'B', description: 'd' }, prefix: 'Powered by {{cwd}}.' }), 'utf8')
+    w.showOpenDialog = async () => [{ fsPath: bad }]
+    await c._run('vllm-copilot.harness.setPersonality')
+    expect(updates).toEqual([])
+    expect(errors.some((m) => m.includes('Not a usable harness persona file') && m.includes('{{cwd}}'))).toBe(true)
+
+    // And an empty persona - a file that would change nothing - is refused too.
+    updates = []
+    errors = []
+    const empty = path.join(root, 'empty-persona.json')
+    writeFileSync(empty, JSON.stringify({ meta: { name: 'E', description: 'd' }, prefix: '  ' }), 'utf8')
+    w.showOpenDialog = async () => [{ fsPath: empty }]
+    await c._run('vllm-copilot.harness.setPersonality')
+    expect(updates).toEqual([])
+    expect(errors.some((m) => m.includes('Not a usable harness persona file'))).toBe(true)
+  })
+
+  it('picking a persona file from the folder list attaches it (and clears the bundled voice name)', async () => {
+    const dir = harnessPersonalitiesDir(context as any)
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'voice.json')
+    writeFileSync(file, JSON.stringify({ meta: { name: 'My Voice', description: 'd' }, prefix: 'Terse.' }), 'utf8')
+    mockSettings({ personality: 'Spartan' })
+    register()
+    quickPickResult = (items: any[]) => items.find((i) => i.label === 'My Voice')
+    await c._run('vllm-copilot.harness.setPersonality')
+    expect(errors).toEqual([])
+    expect(updates).toEqual([
+      { section: 'vllm-copilot.harness', key: 'personality', value: '', target: vscode.ConfigurationTarget.Global },
+      // The global-storage personalities folder is OUTSIDE the workspace, so the
+      // file reference is stored absolute - the workspace-relative rule only
+      // applies to files picked from inside the project.
+      { section: 'vllm-copilot.harness', key: 'personalityFile', value: file, target: vscode.ConfigurationTarget.Global },
+    ])
+    expect(infos.some((m) => m.includes('voice.json'))).toBe(true)
   })
 })
 

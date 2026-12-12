@@ -1,13 +1,8 @@
 {
   "meta": {
     "name": "Spartan",
-    "description": "Bundled harness voice: keeps the upstream DeepSeek Harness prompt and adds exactly one style line under the identity sentence - Be terse and concrete; omit filler.. Touches nothing else."
+    "description": "Bundled harness voice: keeps the upstream DeepSeek Harness identity and adds one style sentence - Be terse and concrete; omit filler. Applies to every provider in the harness."
   },
-  "rules": [
-    {
-      "ruleName": "Harness voice: Spartan",
-      "find": "You are an AI agent powered by DeepSeek Harness.",
-      "replace": "You are an AI agent powered by DeepSeek Harness.\n\nBe terse and concrete; omit filler."
-    }
-  ]
+  "prefix": "Be terse and concrete; omit filler.",
+  "replaceIdentity": false
 }

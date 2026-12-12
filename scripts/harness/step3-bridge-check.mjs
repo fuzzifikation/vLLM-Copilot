@@ -14,7 +14,9 @@
  *      snapshot and overlay composed.
  *   2. start(): web boot, URL discovered from stdout, token never logged.
  *   3. adoption: a second Bridge reuses the live harness, and a pid whose port
- *      does not answer is never adopted.
+ *      does not answer is never adopted. The adopting window's own folder lands
+ *      in dsh's workspace registry anyway, which is where the harness UI looks
+ *      for it when it opens.
  *   4. a completed-request record written by the staged plugin module waits in
  *      the outbox when no ledger accepts it and is handed over exactly once when
  *      one does. (The turn itself through a live harness is Step 4: the web
@@ -80,6 +82,13 @@ mkdirSync(work, { recursive: true })
 const backend = await startDemoBackend({ models: [{ id: WIRE_MODEL, max_model_len: 200000 }] })
 const paths = bridgePaths(work)
 ensureBridgeDirs(paths)
+
+// Two real folders, because the workspace handoff has to name a directory dsh
+// can `realpath` and stat: it refuses anything that is not there.
+const workspaceA = path.join(work, 'ws-a')
+const workspaceB = path.join(work, 'ws-b')
+mkdirSync(workspaceA, { recursive: true })
+mkdirSync(workspaceB, { recursive: true })
 
 // Stub editor MCP endpoint: the rail has no VS Code, so this stands in for
 // the extension control channel. What it PROVES is the composition question:
@@ -166,19 +175,27 @@ const noLedger = async () => {
   throw new Error('no ledger attached in this rail process')
 }
 let recordSink = noLedger
+const logLines = []
 const log = {
-  info: (m) => console.log(`   [bridge] ${m}`),
-  warn: (m) => console.log(`   [bridge warn] ${m}`),
+  info: (m) => {
+    logLines.push(m)
+    console.log(`   [bridge] ${m}`)
+  },
+  warn: (m) => {
+    logLines.push(m)
+    console.log(`   [bridge warn] ${m}`)
+  },
   error: (m) => console.log(`   [bridge error] ${m}`),
 }
 
-function makeBridge() {
+function makeBridge(editorFolder) {
   return new Bridge({
     extensionRoot: root,
     extensionVersion: mainVersion,
     paths,
     log,
     dshVersion: DSH_VERSION,
+    editorWorkspaceFolder: () => editorFolder,
     registry: async () => ({
       servers: [{ id: 'rail-server', serverUrl: `${backend.url}/v1`, displayName: 'Loopback Wiretap', requestHeaders: { 'x-rail': '1' } }],
       models: [
@@ -198,7 +215,7 @@ function makeBridge() {
   })
 }
 
-const bridge = makeBridge()
+const bridge = makeBridge(workspaceA)
 let prepared
 try {
   prepared = await bridge.prepare()
@@ -238,11 +255,79 @@ if (!(await probeHarness(state.record.url))) fail('the recorded URL does not ans
 ok('pid record', `pid ${state.record.pid} answers its port`)
 
 // Second window: must reuse, not spawn a rival harness or kill the first.
-const second = makeBridge()
+const second = makeBridge(workspaceB)
 const url2 = await second.start().catch((err) => fail('second window start', err.message))
 if (!second.supervisor.adopted) fail('second window spawned a rival harness instead of adopting')
 if (url2 !== url) fail('second window reports a different URL', url2)
 ok('adoption', 'second window reused the running harness')
+
+// Workspace handoff, live. The harness UI has no server-side notion of "the
+// folder this client is working in": a new session lands in whichever
+// registered folder has the newest activity, so a folder that is not in
+// dsh's own registry simply does not exist for the user. Both windows must
+// therefore get their folder registered — the window that SPAWNED the harness
+// and the window that ADOPTED it — and it has to go in through dsh's own
+// registry, because a file written under a running harness is invisible to
+// its in-memory state and gets clobbered by its next save.
+{
+  const registryFile = path.join(paths.root, 'storages', 'workspace.json')
+  const spell = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const rows = () => {
+    try {
+      const store = JSON.parse(readFileSync(registryFile, 'utf8'))
+      return Object.values(store.tables?.workspaces ?? {})
+    } catch {
+      return []
+    }
+  }
+  const registered = (folder) => rows().some((row) => spell(String(row.path ?? '')) === spell(folder))
+  const awaitRow = async (folder, label) => {
+    const deadline = Date.now() + 20_000
+    while (!registered(folder) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500))
+    if (!registered(folder)) {
+      await backend.close()
+      stub.close()
+      fail(`${label}: "${path.basename(folder)}" never reached dsh's workspace registry`, {
+        folder,
+        registry: rows().map((row) => row.path),
+      })
+    }
+  }
+  await awaitRow(workspaceA, 'workspace handoff (spawning window)')
+  await awaitRow(workspaceB, 'workspace handoff (adopting window)')
+  // dsh canonicalizes with realpath, so the row is a spelling dsh itself can
+  // attach a session to - the lesson the hand-written registry writer learned
+  // the hard way from a lowercase drive letter. And dsh PREPENDS a new
+  // workspace to its order, which is what a UI "Add folder" click does: proof
+  // the row came from dsh's registry and not from somebody editing its file.
+  const store = JSON.parse(readFileSync(registryFile, 'utf8'))
+  const rowOf = (folder) => rows().find((row) => spell(String(row.path ?? '')) === spell(folder))
+  if (!rowOf(workspaceB).createdAt) fail('the adopting window row has no createdAt, so dsh did not create it', rowOf(workspaceB))
+  if (store.global?.workspaceIds?.[0] !== Object.keys(store.tables.workspaces).find((id) => spell(String(store.tables.workspaces[id].path ?? '')) === spell(workspaceB))) {
+    fail('dsh did not lead its own registry order with the folder the adopting window handed over', store.global?.workspaceIds)
+  }
+  // Both windows now re-hand the SAME folders, which is exactly what a click
+  // back into a window does: the panel-visible and window-focus triggers push
+  // again. dsh's createCanonical answers a path it already owns with the
+  // EXISTING entity - no write, no reorder, and above all no fresh `sessionIds`,
+  // which would orphan every session in the folder the user is standing in. An
+  // acknowledged success from each window plus byte-identical storage is the
+  // whole claim, and it is the claim the file-writing design could never make.
+  const before = readFileSync(registryFile, 'utf8')
+  const acks = () => logLines.filter((m) => m.includes('registered for this window')).length
+  const first = acks()
+  await second.useEditorWorkspace()
+  await bridge.useEditorWorkspace()
+  if (first !== 2 || acks() !== 4) {
+    fail('a window re-handing a folder the harness already knows did not come back as a success', { first, after: acks() })
+  }
+  await new Promise((r) => setTimeout(r, 1500))
+  if (readFileSync(registryFile, 'utf8') !== before) {
+    fail('re-handing a known folder rewrote dsh workspace registry, which resets its sessions', { folder: path.basename(workspaceB) })
+  }
+  if (rows().length !== 2) fail('a re-hand created a duplicate workspace row', rows().map((row) => row.path))
+  ok('workspace handoff', `both folders registered by dsh itself (${rows().length} row(s), latest folder first), and a re-hand changed nothing on disk`)
+}
 
 // The MCP mount must survive REAL composition, not just overlay text math:
 // dsh has to resolve the generated `vllmc-editor-mcp` preset child (upstream

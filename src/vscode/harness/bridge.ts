@@ -22,11 +22,11 @@ import { ensureAdapterInstalled, ensureProfile, requireDsh } from './dsh-cli.js'
 import { buildSnapshot, harnessRecordingFileFor, type AuxChoice, type ServedVerdict } from './snapshot.js'
 import { writeSnapshot } from './snapshot-writer.js'
 import { loadOverlay, loadPluginSnapshotModule, loadStaging, type OverlayModule } from './shared-modules.js'
-import { classifyPidRecord, probeHarness, Supervisor, type PidRecord } from './supervisor.js'
+import { classifyPidRecord, probeHarness, redactUrl, Supervisor, type PidRecord } from './supervisor.js'
 import { acquireStartLock } from './start-lock.js'
 import { ingestOutbox, type IngestOutcome } from './ingest.js'
-import { registerDefaultWorkspace } from './workspace.js'
 import type { BridgePaths } from './paths.js'
+import type { HarnessPersonaConfig } from './harnessPersonalities.js'
 import { ensureBridgeDirs } from './paths.js'
 import { appendServedUrl, servedUrlsFile } from './served-urls.js'
 
@@ -42,11 +42,22 @@ export interface RegistryView {
   /** Mirrored from `vllm-copilot.fixEmptyToolParameters`. */
   fixEmptyToolParameters?: boolean
   /**
-   * The harness's own personality file (absolute, readable), resolved from
-   * `vllm-copilot.harness.personalityFile` by the editor glue. Without it the
-   * snapshot carries no `personalityFile` and the harness runs the upstream
-   * prompt untouched - which is Default, not a failure. Copilot's per-model
+   * The harness's own NATIVE persona template (prefix/suffix for dsh's persona
+   * slots), resolved from `vllm-copilot.harness.personality` or a user persona
+   * file by the editor glue. The persona plugin writes it during dsh's
+   * `system-prompt/assemble` waterfall, which every provider's prompt goes
+   * through - so a `github-copilot` session gets the same voice as a vLLM one
+   * even though its bytes never reach us. Absent = the upstream prompt
+   * untouched, which is Default, not a failure. Copilot's per-model
    * personalities are NOT the source and never re-enter through here.
+   */
+  persona?: HarnessPersonaConfig
+  /**
+   * The dormant wire-side layer: an absolute find/replace rules file from
+   * `vllm-copilot.harness.personalityFile`, applied to request bodies on the
+   * way out. It therefore shapes only traffic crossing our transport, never a
+   * Copilot-protocol request. Kept for deep prompt surgery with rule JSON; off
+   * unless such a file is set.
    */
   personalityFile?: string
 }
@@ -88,9 +99,10 @@ export interface BridgeDeps {
   /** The ledger's own handoff: `recordExternalRequests` from `state/externalUsage.ts`. */
   recordUsage: (records: readonly ExternalRequestRecord[]) => Promise<ExternalRequestOutcome>
   /**
-   * The editor's primary folder, when there is one. Registered as the
-   * harness's default workspace immediately before our own spawn, so dsh
-   * sessions open where the user is working instead of dsh's own corner.
+   * The editor's primary folder, when there is one. Handed to the harness over
+   * its own HTTP surface (`dsh/plugin/workspace-handoff.js`) once a URL answers,
+   * so dsh registers it in its own registry and a new session starts where the
+   * user is working instead of in dsh's own corner.
    */
   editorWorkspaceFolder?: () => string | undefined
   /**
@@ -155,6 +167,12 @@ export function compositionIsCurrent(
 export class Bridge {
   readonly supervisor: Supervisor
   private prepared: PreparedBridge | undefined
+  /** The harness owner cookie, minted from the launch token and reused per URL. */
+  private ownerSession: { url: string; cookie: string } | undefined
+  /** URL plus folder dsh declined, as one key: a focus event must not re-ask the
+   *  same question, and a different folder is a different question. A restart
+   *  answers on a new URL, so the latch lets the conversation start over. */
+  private handoffRefused: string | undefined
 
   constructor(private readonly deps: BridgeDeps) {
     this.supervisor = new Supervisor({
@@ -523,6 +541,9 @@ export class Bridge {
     // window's menus. The history is how the next window's stale-tab sweep
     // recognises its own zombies (served-urls.ts).
     appendServedUrl(servedUrlsFile(this.deps.paths.vllmc), url, this.deps.log)
+    // Reachable now, so this is the first moment the folder can be handed over
+    // on BOTH paths: the window that spawned and the window that adopted.
+    await this.useEditorWorkspace()
     return url
   }
 
@@ -582,11 +603,6 @@ export class Bridge {
       // The supervisor is constructed once, so point it at the launcher we have.
       this.supervisor.setBinPath(runtime.binPath)
       if (prepared.warnings.length) prepared.warnings.forEach((w) => this.deps.log.warn(w))
-      // Only on the spawn path: a harness another window booted already knows
-      // its workspace, and rewriting the registry under a running process would
-      // race its in-memory copy.
-      const folder = this.deps.editorWorkspaceFolder?.()
-      if (folder) registerDefaultWorkspace(this.deps.paths.root, folder, this.deps.log)
       this.deps.progress?.('starting the harness and waiting for its address', 3)
       return await this.supervisor.start()
     } finally {
@@ -611,6 +627,105 @@ export class Bridge {
   private adopt(record: PidRecord): string {
     this.supervisor.adopt(record)
     return record.url
+  }
+
+  /**
+   * Hand this window's folder to the harness that is now answering, so the
+   * project the user is standing in is one the harness can open a session in.
+   *
+   * The UI keeps no per-client folder: a new session lands in whichever
+   * REGISTERED workspace has the newest session, falling back to the newest
+   * `createdAt`, so a folder dsh never heard of is a folder the user cannot work
+   * in. That is the whole of the second-window complaint: an adopting window had
+   * nothing to say to a harness it did not start.
+   *
+   * dsh does the registering, over the same owner-authenticated channel the
+   * panel's file clicks already use. A row written into its storage file by hand
+   * is invisible to its in-memory registry, replaced at its next atomic save,
+   * and never reaches the `workspace/follow` frames the open UIs subscribe to.
+   *
+   * The channel admits an owner by its signed cookie, and the launch token mints
+   * that cookie on `GET /`, so the login is one redirect deliberately not
+   * followed. A refusal is a warning that names dsh's own reason, never a failed
+   * start, and it stands: a panel-focus listener would otherwise re-ask a folder
+   * dsh already declined every time the user clicks back into the window.
+   */
+  async useEditorWorkspace(): Promise<void> {
+    const folder = this.deps.editorWorkspaceFolder?.()
+    const url = this.supervisor.url
+    const latch = url ? `${url}\n${folder ?? ''}` : ''
+    if (!folder || !url || this.handoffRefused === latch) return
+    const origin = url.replace(/\?.*$/, '').replace(/\/+$/, '')
+    const stop = (why: string): void => {
+      this.handoffRefused = latch
+      this.deps.log.warn(`the harness would not take this window's folder (${why} at ${redactUrl(origin)}); pick it in the harness sidebar instead`)
+    }
+    // A socket failure never reaches a log line as a stack: only its code, which
+    // is both the useful half and the half that cannot carry a token. `fetch`
+    // puts the real reason one level down, on the cause.
+    let network = ''
+    const why = (err: unknown): string => {
+      const bag = err as { code?: unknown; cause?: { code?: unknown } } | null
+      const code = typeof bag?.code === 'string' ? bag.code : typeof bag?.cause?.code === 'string' ? bag.cause.code : ''
+      if (code) return code
+      return err instanceof Error && err.name !== 'Error' ? err.name : 'no answer'
+    }
+    // `redirect: 'manual'` is the login: the token mints the signed cookie on the
+    // 303, and following it would only fetch a page nobody reads. The token is a
+    // stable per-process value, so it mints again whenever a cookie expires; the
+    // cookie is cached the moment it exists because it outlives this folder.
+    const mint = async (): Promise<string> => {
+      network = ''
+      try {
+        const login = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
+        const cookie = (login.headers.getSetCookie?.() ?? []).map((line) => line.split(';', 1)[0]).join('; ')
+        if (cookie) this.ownerSession = { url, cookie }
+        return cookie
+      } catch (err) {
+        network = why(err)
+        return ''
+      }
+    }
+    const send = async (cookie: string): Promise<Response | undefined> => {
+      network = ''
+      try {
+        return await fetch(`${origin}/api/vllmc.workspace`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ path: folder }),
+          signal: AbortSignal.timeout(8000),
+        })
+      } catch (err) {
+        network = why(err)
+        return undefined
+      }
+    }
+    let cookie = this.ownerSession?.url === url ? this.ownerSession.cookie : ''
+    let answer = cookie ? await send(cookie) : undefined
+    if (!answer && !cookie) {
+      cookie = await mint()
+      if (!cookie) return stop(network || 'the launch token handed back no owner cookie')
+      answer = await send(cookie)
+    } else if (answer && (answer.status === 401 || answer.status === 403)) {
+      // Only a cookie we were HOLDING is worth refreshing: the token can mint a
+      // new one, and a refusal of a fresh cookie means dsh declined the folder.
+      this.ownerSession = undefined
+      cookie = await mint()
+      if (!cookie) return stop(network || 'the launch token handed back no owner cookie')
+      answer = await send(cookie)
+    }
+    if (answer?.ok) {
+      const taken = (await answer.json().catch(() => ({}))) as { title?: string; path?: string }
+      this.deps.log.info(`harness workspace "${taken.title || taken.path || folder}" registered for this window`)
+      return
+    }
+    if (!answer) return stop(network || 'no answer')
+    // The common first contact after an update: the extension reloaded, the
+    // harness kept running on the bundle it booted with, and that bundle has no
+    // such route. Naming the cure beats naming the status.
+    if (answer.status === 404) return stop('the running harness has no workspace route: restart it to load this version of the plugin')
+    const detail = (await answer.json().catch(() => ({}))) as { error?: string }
+    stop(detail.error || `HTTP ${answer.status}`)
   }
 
   /**
