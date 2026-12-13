@@ -1,15 +1,19 @@
 /**
  * The editor control channel: a loopback-only HTTP server exposing the MCP
- * endpoint the harness's own upstream `dsh-mcp-client` plugin dials, through
- * which the agent asks the editor to do editor things (see `mcp.ts` for the
- * protocol and `harness.ts` for the tools). The harness process and the
- * extension host are separate processes with no shared memory; this is the seam.
+ * endpoint our own `dsh-adapter-vllmc/editor-tools` plugin dials
+ * (`dsh/plugin/editor-tools.js`), through which the agent asks the editor to do
+ * editor things (see `mcp.ts` for the protocol and `editor-tools.ts` for the
+ * tools). The harness process and the extension host are separate processes with
+ * no shared memory; this is the seam.
  *
  * Security shape, because "localhost HTTP server" is how malware trivia
- * starts: bound to 127.0.0.1 with a per-activation random bearer token, handed
- * to the harness through the generated overlay config of the MCP client row
- * and the child process's `VLLMC_EDITOR_URL`/`VLLMC_EDITOR_TOKEN` environment
- * variables (for the editor-open bridge). Every request must carry the token;
+ * starts: bound to 127.0.0.1 with a per-activation random bearer token. How the
+ * harness learns of it is the part that matters: this window writes `{url, token,
+ * folders, focusedAt, pid}` into the `vllmc/editors/` phonebook inside the harness
+ * home (`registerEditorWindow` in `supervisor.ts`), and the dsh side resolves that
+ * per request — no address and no token is ever written into the profile. The
+ * child process's `VLLMC_EDITOR_URL`/`VLLMC_EDITOR_TOKEN` environment is the last
+ * candidate, for a phonebook-less deployment. Every request must carry the token;
  * timing-safe compare; bodies are size-capped; only `/mcp`, `/v1/open-file`,
  * and `/v1/ping` exist.
  *

@@ -27,12 +27,16 @@ import type { RequestLog } from '../shared/trace.js';
 import type { LastRequestData } from './record.js';
 import type { CostRates } from './money.js';
 
-/** Per-model cumulative token counts. `cached` ⊆ `prompt`, `reasoning` ⊆ `completion`. */
+/** Per-model cumulative token counts plus the request count. `cached` ⊆ `prompt`,
+ *  `reasoning` ⊆ `completion`. */
 export interface UsageCounts {
   prompt: number;
   completion: number;
   cached: number;
   reasoning: number;
+  /** Completed requests folded into this leaf. Written by v3 files only since
+   *  this field existed, so every read treats the missing key as 0. */
+  requests: number;
 }
 
 /** serverUrl → modelId → counts. */
@@ -110,7 +114,7 @@ function dayKey(ts: number = Date.now()): string {
 }
 
 export function emptyCounts(): UsageCounts {
-  return { prompt: 0, completion: 0, cached: 0, reasoning: 0 };
+  return { prompt: 0, completion: 0, cached: 0, reasoning: 0, requests: 0 };
 }
 
 function accumulate(map: UsageServerMap, serverUrl: string, modelId: string, counts: UsageCounts): void {
@@ -121,6 +125,10 @@ function accumulate(map: UsageServerMap, serverUrl: string, modelId: string, cou
     completion: prev.completion + counts.completion,
     cached: prev.cached + counts.cached,
     reasoning: prev.reasoning + counts.reasoning,
+    // `?? 0` is not ceremony: memory adopts `usage.json` leaves verbatim, and
+    // every file written before this field existed has no `requests` key.
+    // `undefined + 1` is NaN, and NaN reaches the file as `null`.
+    requests: (prev.requests ?? 0) + counts.requests,
   };
 }
 
@@ -175,7 +183,7 @@ type LeafPlane<T> = Record<string, Record<string, T>>;
 
 /** Delta-merge one server→model plane: disk + (memory − ours), clamped at 0
  *  (cross-window reset races must not mint negative totals). Fully-zero
- *  count leaves drop out — absent ≡ zero for tokens. */
+ *  count leaves drop out — absent ≡ zero for tokens and for requests. */
 function mergeCountsPlane(disk: UsageServerMap, memory: UsageServerMap, ours: UsageServerMap): UsageServerMap {
   const out: UsageServerMap = {};
   for (const srv of new Set([...Object.keys(disk), ...Object.keys(memory)])) {
@@ -190,8 +198,9 @@ function mergeCountsPlane(disk: UsageServerMap, memory: UsageServerMap, ours: Us
         completion: Math.max(0, dv.completion + mv.completion - ov.completion),
         cached: Math.max(0, dv.cached + mv.cached - ov.cached),
         reasoning: Math.max(0, dv.reasoning + mv.reasoning - ov.reasoning),
+        requests: Math.max(0, dv.requests + mv.requests - ov.requests),
       };
-      if (v.prompt || v.completion || v.cached || v.reasoning) entry[id] = v;
+      if (v.prompt || v.completion || v.cached || v.reasoning || v.requests) entry[id] = v;
     }
     if (Object.keys(entry).length > 0) out[srv] = entry;
   }
@@ -392,6 +401,7 @@ export class UsageLedger {
       completion: data.completionTokens,
       cached: data.cachedTokens ?? 0,
       reasoning: data.reasoningTokens ?? 0,
+      requests: 1,
     };
     // The DAY BUCKET comes from the request's own timestamp, never the clock at
     // fold time: the external outbox replays older traffic, and yesterday's
@@ -458,6 +468,31 @@ export class UsageLedger {
       if (!latest || data.timestamp > latest.timestamp) latest = data;
     }
     return latest;
+  }
+
+  /**
+   * Requests the shared file counts that this instance's memory does not: the
+   * traffic other windows and the harness persisted and this window never
+   * served. Backs the status bar's explanation of a chip that stays dark in a
+   * window whose chats were routed elsewhere. Read fresh (the whole point of
+   * the file backend), summed per (server, model) so a delta on one model is
+   * never cancelled by a negative-looking gap on another, clamped at 0 for the
+   * same reason the persist merge clamps. No file, no path, nothing there → 0.
+   */
+  async readForeignRequestCount(): Promise<number> {
+    const filePath = this.host.filePath;
+    if (!filePath) return 0;
+    const disk = await readUsageFile(filePath);
+    if (!disk) return 0;
+    const memory = this.snapshotMemory();
+    let sum = 0;
+    for (const [serverUrl, models] of Object.entries(disk.allTime)) {
+      const mine = memory.allTime[serverUrl];
+      for (const [modelId, counts] of Object.entries(models)) {
+        sum += Math.max(0, (counts.requests ?? 0) - (mine?.[modelId]?.requests ?? 0));
+      }
+    }
+    return sum;
   }
 
   /** Cumulative per-model counts for a server across all-time and today. */

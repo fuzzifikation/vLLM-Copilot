@@ -519,13 +519,13 @@ try {
   const ledger = new UsageLedger({ filePath: usageFile, onChange: () => {} });
   ledger.recordRequest(comp.lastRequest);
   await ledger.flush();
-  assert.deepEqual(ledger.getServerUsage(backend.base).allTime[WIRE_ID], { prompt: 10, completion: 5, cached: 0, reasoning: 2 });
+  assert.deepEqual(ledger.getServerUsage(backend.base).allTime[WIRE_ID], { prompt: 10, completion: 5, cached: 0, reasoning: 2, requests: 1 });
   assert.equal(ledger.getServerCost(backend.base).allTime[WIRE_ID], 0.0042);
   const persisted = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
   assert.equal(persisted.version, 3);
   const reload = new UsageLedger({ filePath: usageFile, onChange: () => {} });
   await reload.load();
-  assert.deepEqual(reload.getServerUsage(backend.base).allTime[WIRE_ID], { prompt: 10, completion: 5, cached: 0, reasoning: 2 });
+  assert.deepEqual(reload.getServerUsage(backend.base).allTime[WIRE_ID], { prompt: 10, completion: 5, cached: 0, reasoning: 2, requests: 1 });
   assert.equal(reload.getServerCost(backend.base).allTime[WIRE_ID], 0.0042);
   // The per-request LAST-record snapshot is ephemeral by design (this window's
   // status-bar chip, not history): a reload restores totals and cost, never it.

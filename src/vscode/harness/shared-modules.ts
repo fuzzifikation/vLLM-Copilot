@@ -19,7 +19,12 @@ export interface OverlayModule {
     model: string
     /** Thinking levels the aimed-at model offers; see `dsh/shared/overlay.mjs`. */
     efforts?: readonly string[]
-    mcpEndpoint?: { url: string; token: string }
+    /**
+     * Mount our own editor tool child into every tool-bearing preset. The child
+     * finds the VS Code window in the editor phonebook at runtime, so no
+     * control URL and no bearer token ever reaches `cordis.patch.yml`.
+     */
+    mountEditorTools?: boolean
   }): {
     yml: string
     disabled: number

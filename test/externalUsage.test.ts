@@ -18,6 +18,7 @@ vi.mock('../src/vscode/state/usageStore.js', () => ({
 
 import {
   flushExternalUsageWrites,
+  getLatestExternalRequest,
   initExternalUsage,
   noteUsageReset,
   recordExternalRequests,
@@ -117,6 +118,31 @@ describe('external usage handoff', () => {
     expect(sameBatch.accepted).toEqual([]);
     expect(sameBatch.duplicate).toEqual(['a', 'a']);
     expect(fold.calls).toHaveLength(foldedBefore);
+  });
+
+  it('keeps the freshest ingested request, with its timing, for the DSH pill', async () => {
+    expect(getLatestExternalRequest()).toBeUndefined();
+
+    await recordExternalRequests([
+      record('first', { completionTokens: 20, firstTokenTimeMs: 100, totalTimeMs: 1100 }),
+      record('second', { completionTokens: 40, firstTokenTimeMs: 200, totalTimeMs: 2200 }),
+    ]);
+
+    // The LAST accepted record of the batch, timings included: harness traffic
+    // never crosses this window's provider, so this capture is the only place
+    // its decode speed can be read from. Without it the pill has no number.
+    expect(getLatestExternalRequest()?.timestamp).toBe(Date.parse('2026-01-02T00:00:00Z'));
+    expect(getLatestExternalRequest()?.completionTokens).toBe(40);
+    expect(getLatestExternalRequest()?.firstTokenTimeMs).toBe(200);
+    expect(getLatestExternalRequest()?.totalTimeMs).toBe(2200);
+  });
+
+  it('forgets the last ingested request when the state is reset', async () => {
+    await recordExternalRequests([record('one')]);
+    expect(getLatestExternalRequest()).toBeDefined();
+
+    resetExternalUsageStateForTests();
+    expect(getLatestExternalRequest()).toBeUndefined();
   });
 });
 

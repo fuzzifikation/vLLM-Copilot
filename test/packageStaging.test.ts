@@ -59,6 +59,11 @@ describe('dual-license invariants', () => {
       'dsh/plugin/capture.js',
       'dsh/plugin/subagent-models.js',
       'dsh/plugin/editor-open.js',
+      // The editor phonebook and its two consumers: one dsh serves every VS
+      // Code window, so the registry reader, the tool child and the workspace
+      // handoff all have to be next to the adapter when dsh loads the profile.
+      'dsh/plugin/editor-registry.js',
+      'dsh/plugin/editor-tools.js',
       'dsh/plugin/workspace-handoff.js',
       'dsh/plugin/persona.js',
       'dsh/plugin/client.js',
@@ -82,6 +87,27 @@ describe('dual-license invariants', () => {
     // ship. In the stage they cannot appear, and this pins that the stage is
     // the tree being asked about.
     expect(lines.some(l => /^(temp|\.tools|\.vscode-test)\//.test(l))).toBe(false);
+    // Allowlist of top-level entries: a blacklist alone lets every new dev
+    // folder (such as `bench/` or `notes/`) ship silently into the VSIX.
+    const allowedTop = new Set([
+      'CHANGELOG.md',
+      'LICENSE',
+      'README.md',
+      'THIRD-PARTY-NOTICES.txt',
+      'docs',
+      'dsh',
+      'harness-personalities',
+      'model-configs',
+      'node_modules',
+      'out',
+      'package.json',
+      'prompt-replacements',
+      'resources',
+      'schemas',
+    ]);
+    const unexpectedTop = [...new Set(lines.filter(Boolean).map(l => l.split('/')[0]))].filter(top => !allowedTop.has(top));
+    expect(unexpectedTop, 'unexpected top-level entries in VSIX payload — add to .vscodeignore or allowlist').toEqual([]);
+    expect(lines).not.toContain('model-configs/README.md');
   });
 
   it('keeps the root LICENSE byte-identical to the BUSL source of truth', () => {

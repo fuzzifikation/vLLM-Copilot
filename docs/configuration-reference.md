@@ -506,7 +506,7 @@ The harness is optional and dormant until you install it from the **DeepSeek Har
 | `compactionModel` | `""` | Registry model id for context-compaction calls. Empty uses the default model |
 | `compactionMaxTokens` | `0` | Output cap for context-compaction calls. `0` leaves it to the model's own limit |
 | `openIn` | `"panel"` | Where the harness UI opens: `panel` is the chromeless editor tab fed by the local embed proxy, `appWindow` a bar-less Edge/Chrome `--app` window, `embedded` the built-in Browser view, `external` the system browser. A door that cannot be honored says so and hands you the next one |
-| `embedPort` | `43171` | Loopback port of the embed proxy, which gives the chromeless UI one address that survives every harness restart. Busy, the proxy takes an ephemeral port and logs it. `0` asks the OS for a free port |
+| `embedPort` | `0` | Loopback port of this window's embed proxy, which gives the chromeless UI one address that survives every harness restart in that window. `0` (the default) asks the OS for a free port, so two windows never fight over one fixed number. A fixed port gives you a panel URL you can type; busy, the proxy takes an ephemeral port and logs it |
 | `drainTimeoutSeconds` | `120` | How long a restart waits for in-flight harness requests before stopping the harness anyway. `0` restarts immediately and cuts live requests |
 | `ingestIntervalSeconds` | `10` | How often completed harness requests are folded into the usage ledger. Minimum `2` |
 | `logLevel` | `"info"` | Developer verbosity intent for the **DeepSeek Harness** output channel. `debug` or `trace` reveals the channel and points at its gear › **Set Log Level…** picker, which is what actually persists. Never restarts the harness |

@@ -135,6 +135,16 @@ export function getLatestRequest(): LastRequestData | undefined {
   return ledger.getLatestRequest();
 }
 
+/**
+ * Requests this window did NOT serve: the count `usage.json` holds beyond this
+ * window's memory, i.e. what other windows and the harness recorded. Backs the
+ * status bar's explanation of a chip that stays dark because the machine's
+ * chats were routed elsewhere. 0 while the store is unbound — no path, no file.
+ */
+export function readForeignRequestCount(): Promise<number> {
+  return ledger.readForeignRequestCount();
+}
+
 /** Cumulative per-model counts for a server across all-time and today. */
 export function getServerUsage(serverUrl: string): ServerUsage {
   return ledger.getServerUsage(serverUrl);

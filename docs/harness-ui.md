@@ -18,7 +18,7 @@ The harness is not a webpage you visit inside the editor; it is a **tab in the e
 - Tab identity: rocket icon; title `DSH — <chat title>` once the view has reported which conversation it shows (falls back to `DSH Harness` for at most ~1.5 s and while the harness is down). Two views on the same chat carry the same title, which is the truth rather than a bug to re-number away.
 - The tab behaves like any editor tab: split it, drag it into a group, "Move into New Window" for a dedicated harness window. With `workbench.editor.showTabs: "multiple"` a dedicated window with exactly one editor shows **no tab strip at all**, which is the zero-chrome window, and it needs no code of ours.
 - Tabs survive window reloads (webview serializer revival): a revived tab reconnects to the harness by itself as soon as one is reachable, showing an honest waiting card until then.
-- The panel's own address is `127.0.0.1:<vllm-copilot.harness.embedPort>` and **never moves** across harness restarts; a restart reloads the frame in place. Never reintroduce a panel URL that carries the harness port or token: restart-proofing, restored tabs, and the stale-tab bug class all rest on this.
+- The panel's own address is the loopback port this window's proxy got (`vllm-copilot.harness.embedPort`, `0` = one the OS assigned) and **never moves** across harness restarts; a restart reloads the frame in place. Never reintroduce a panel URL that carries the harness port or token: restart-proofing, restored tabs, and the stale-tab bug class all rest on this.
 
 ### Creating views
 - `+` in the panel title bar (navigation row): "Open Another Harness View".
@@ -63,7 +63,7 @@ The harness settings that decide how the surface behaves. Every `vllm-copilot.ha
 | key | default | contract |
 |---|---|---|
 | `openIn` | `panel` | way in, with visible fallback |
-| `embedPort` | `43171` | stable panel address; busy → ephemeral fallback with a log line |
+| `embedPort` | `0` (ephemeral, per window) | stable panel address in this window; a fixed port falls back to ephemeral when another window holds it |
 | `keyboardBridge` | `true` | forward unconsumed chords to VS Code |
 | `logLevel` | `info` | `debug` mirrors harness chatter into the **DeepSeek Harness** output channel |
 | `personalityFile` | `""` | session-wide persona template (`{ meta, prefix?, suffix?, replaceIdentity? }`), applied natively to every provider; a `{ meta, rules }` find/replace file stays a dormant `vllmc`-only escape hatch; empty = upstream prompt untouched; persona or file change → draining restart, rules-file content edits → next request |

@@ -23,6 +23,13 @@ export const HOME_DIR = 'dsh-home'
 
 /** Relative to the `vllmc` directory. */
 export const SNAPSHOT_FILE = 'snapshot.json'
+/**
+ * The editor phonebook: one `<windowId>.json` per open VS Code window holding its
+ * control URL, token, workspace folders and last-focus stamp. One shared dsh
+ * serves them all, so every editor request resolves its target here instead of
+ * trusting one burned-in address (`dsh/plugin/editor-registry.js` reads it).
+ */
+export const EDITORS_DIR = 'editors'
 /** Legacy: superseded by the profile patch layer; removed again on every prepare. */
 export const OVERLAY_FILE = 'overlay.yml'
 export const PID_FILE = 'dsh.pid'
@@ -42,6 +49,8 @@ export interface BridgePaths {
   snapshot: string
   overlay: string
   pid: string
+  /** Where every open window publishes its editor endpoint (see EDITORS_DIR). */
+  editorsDir: string
   outbox: string
   quarantine: string
   active: string
@@ -73,6 +82,7 @@ export function bridgePaths(dataDir: string): BridgePaths {
     snapshot: path.join(vllmc, SNAPSHOT_FILE),
     overlay: path.join(vllmc, OVERLAY_FILE),
     pid: path.join(vllmc, PID_FILE),
+    editorsDir: path.join(vllmc, EDITORS_DIR),
     outbox: path.join(vllmc, OUTBOX_DIR),
     quarantine: path.join(vllmc, 'quarantine'),
     active: path.join(vllmc, ACTIVE_DIR),
@@ -89,7 +99,7 @@ export function bridgePaths(dataDir: string): BridgePaths {
 
 /** Create the directories the bridge writes into. Idempotent. */
 export function ensureBridgeDirs(paths: BridgePaths): void {
-  for (const dir of [paths.root, paths.vllmc, paths.outbox, paths.active, paths.vendor.core]) {
+  for (const dir of [paths.root, paths.vllmc, paths.outbox, paths.active, paths.editorsDir, paths.vendor.core]) {
     mkdirSync(dir, { recursive: true })
   }
 }

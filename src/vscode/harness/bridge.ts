@@ -112,10 +112,17 @@ export interface BridgeDeps {
    */
   onProfileEdit?: (file: string) => void
   /**
-   * Editor control channel (loopback URL + bearer token), resolved when the
-   * overlay is built and burned into the generated `dsh-mcp-client` row, so
-   * the upstream plugin dials exactly this window's listener. Undefined means
-   * the overlay emits no editor-tool row and the harness boots without them.
+   * Editor control channel (loopback URL + bearer token), read when the overlay
+   * is built and at every spawn for the child's `VLLMC_EDITOR_URL`/`VLLMC_EDITOR_TOKEN`
+   * environment. NOTHING of it is written into the profile any more: the window
+   * publishes itself into the editor phonebook and dsh resolves the target per
+   * request, so the composed profile is the same whoever prepared it.
+   *
+   * What the hook's PRESENCE decides is whether this caller is an editor at all:
+   * the overlay mounts the editor tool child for any caller that supplies the
+   * hook, even when this window's own listener transiently failed to bind (the
+   * phonebook has the other windows, and so does the tool child). The headless
+   * rails omit the hook and still compose a harness without editor tools.
    */
   controlEndpoint?: () => { url: string; token: string } | undefined
   /**
@@ -162,6 +169,39 @@ export function compositionIsCurrent(
     stamp?.pluginFingerprint === current.pluginFingerprint &&
     current.vendorCoreExists
   )
+}
+
+/** `MAJOR.MINOR.PATCH` with an optional `-prerelease`; `+build` metadata is dropped. */
+function parseVersion(text: string): { core: [number, number, number]; pre: string } | undefined {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(text.trim())
+  if (!m) return undefined
+  return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ?? '' }
+}
+
+/**
+ * Is the version this window runs OLDER than the one that last staged the
+ * vendor trees? A window restored from a previous install holds the previous
+ * build's `out/core` in memory; staging it over the trees a newer window wrote
+ * would downgrade the core the running harness is executing, and the adapter
+ * imports that core per request, so the downgrade is live the moment dsh reloads
+ * the profile. The stamp makes the asymmetry visible, and the only honest answer
+ * is to leave the newer bytes alone and send the stale window to a reload.
+ *
+ * Prerelease ordering follows semver: a prerelease is a draft of its release, so
+ * `1.41.0-rc.2` is older than `1.41.0`. An unparsable version on either side
+ * says nothing, and "says nothing" never destroys a newer install.
+ */
+export function isOlderVersion(current: string, stamped: string): boolean {
+  const a = parseVersion(current)
+  const b = parseVersion(stamped)
+  if (!a || !b) return false
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i] < b.core[i]
+  }
+  if (a.pre === b.pre) return false
+  if (b.pre === '') return true
+  if (a.pre === '') return false
+  return a.pre.localeCompare(b.pre, undefined, { numeric: true }) < 0
 }
 
 export class Bridge {
@@ -242,6 +282,20 @@ export class Bridge {
     const staging = await loadStaging(this.deps.extensionRoot)
     const manifest = JSON.parse(readFileSync(path.join(this.deps.extensionRoot, 'package.json'), 'utf8')) as { version?: string }
     const stamp = staging.readCoreStamp(paths.coreVersion)
+    if (stamp?.extensionVersion && isOlderVersion(this.deps.extensionVersion, stamp.extensionVersion)) {
+      // This window runs an OLDER build than the one that last staged the
+      // shared trees, so staging here would paste its stale `out/core` over the
+      // newer core the harness and every other window now run - and the adapter
+      // re-imports that core per request, so the downgrade would go live the
+      // moment dsh reloads the profile. The reload is the fix, and it belongs to
+      // this window, never to the shared trees. Uninstalling is the only other
+      // honest answer, for the user who downgraded on purpose and wants the old
+      // build to own the trees again.
+      throw new Error(
+        `vLLM-Copilot updated to ${stamp.extensionVersion}; reload this window to use the harness ` +
+          `(or run "DeepSeek Harness: Uninstall Harness" if you intentionally downgraded).`,
+      )
+    }
     const fingerprint = this.pluginFingerprint()
     if (
       compositionIsCurrent(stamp, {
@@ -442,7 +496,15 @@ export class Bridge {
       timeoutMs: 300_000,
     })).stdout
     const snapshot = this.readSnapshotDefault()
-    const mcpEndpoint = this.deps.controlEndpoint?.()
+    // The caller is an editor host, so the harness gets our tool child. What is
+    // mounted is the child, NOT an address: it reads the editor phonebook per
+    // call, which is why NOTHING here carries a URL or a token and why the
+    // profile is the same no matter which window prepared it. Whether THIS
+    // window's own listener happens to be up is nobody's business at compose
+    // time - the other windows publish themselves, and a window that failed to
+    // bind once would otherwise boot a harness with no editor tools forever.
+    // Only a caller with no editor at all (the rails) omits the hook and skips.
+    const mountEditorTools = this.deps.controlEndpoint !== undefined
     const result = overlay.buildOverlay(dump, {
       provider: 'vllmc',
       model: snapshot.defaultModelId,
@@ -450,13 +512,14 @@ export class Bridge {
       // whatever model the harness aimed at then. The row is about to name THIS
       // model, so only this model's own modes may travel into it.
       ...(snapshot.efforts.length ? { efforts: snapshot.efforts } : {}),
-      ...(mcpEndpoint ? { mcpEndpoint } : {}),
+      mountEditorTools,
     })
     const patchFile = path.join(this.deps.paths.profile, 'cordis.patch.yml')
     const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
     const merged = overlay.mergePatchLayer(existing, result.yml)
     if (merged !== existing) {
-      // Owner-only on POSIX: the generated layer embeds the control bearer token.
+      // Owner-only on POSIX: this layer holds the user's own profile rows as well
+      // (the plugin manager writes into the same file), and those may carry config.
       writeFileSync(`${patchFile}.tmp`, merged, { mode: 0o600 })
       renameSync(`${patchFile}.tmp`, patchFile)
       // Our own regeneration is not a change to restart for; the watcher
@@ -470,7 +533,7 @@ export class Bridge {
     // print wire ids and display names only.
     this.deps.log.info(
       `patch layer regenerated: ${result.disabled} rows disabled, default model "${snapshot.wireLabel}", ` +
-        (mcpEndpoint ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (no control channel)'),
+        (mountEditorTools ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (this caller has no editor)'),
     )
     // The invisible half of aiming a default model. Without the drop the user
     // meets the stale level as their first message of every new session:
@@ -580,7 +643,15 @@ export class Bridge {
       try {
         prepared = await this.prepare()
       } catch (err) {
-        if (!predating || !(await probeHarness(predating.url))) throw err
+        // Draining a healthy harness to restage it is one thing. Doing it from a
+        // window that runs an OLDER build than the trees it would restage is
+        // vandalism with a dead end: stage() just refused this window and will
+        // refuse it again, while the newer window's harness would simply be gone.
+        // The stamp is the evidence; the error text is a rumor.
+        const stampedAhead = await loadStaging(this.deps.extensionRoot)
+          .then((staging) => isOlderVersion(this.deps.extensionVersion, String(staging.readCoreStamp(this.deps.paths.coreVersion)?.extensionVersion ?? '')))
+          .catch(() => false)
+        if (!predating || stampedAhead || !(await probeHarness(predating.url))) throw err
         // Windows denies deleting files a live process is reading: a restage
         // under a running harness can fail on the runtime tree itself. Drain
         // the predating harness (its replacement was already decided when the

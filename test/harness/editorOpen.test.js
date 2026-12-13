@@ -235,7 +235,7 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
     const url = await control.listen()
 
     const handlers = createEditorOpenHandlers({
-      getEndpoint: () => ({ url, token: 'tok-e2e' }),
+      getEndpoints: () => [{ url, token: 'tok-e2e' }],
       sessionQuery: {
         readSession: async (id) =>
           id === 's1'
@@ -319,6 +319,194 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
       expect(resEscape.status).toBe(403)
     } finally {
       control.close()
+    }
+  })
+  it('opens the file in the window whose folder the session works in, not the one that booted', async () => {
+    // Named breakage: one dsh process serves every VS Code window, so a burned-in
+    // control URL opens the file in whichever window prepared last — the user
+    // clicks a path in a session of window B and the file appears in window A.
+    // Two REAL ControlServers, two phonebook entries, and the window the user
+    // last focused is deliberately the WRONG answer for this click.
+    const { apply } = await import('../../dsh/plugin/editor-open.js')
+    const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.ts')
+    const wsA = makeTempDir('vllmc-route-a-')
+    const wsB = makeTempDir('vllmc-route-b-')
+    const activeDir = makeTempDir('vllmc-route-active-')
+    const fileA = path.join(wsA, 'notes-a.md')
+    const fileB = path.join(wsB, 'notes-b.md')
+    writeFileSync(fileA, '# a\n')
+    writeFileSync(fileB, '# b\n')
+
+    const opened = { a: [], b: [] }
+    async function window(key, folders, focusedAt) {
+      const token = `tok-route-${key}`
+      const control = new ControlServer({
+        token,
+        activeDir,
+        mcp: { tools: () => [], serverInfo: { name: `win-${key}`, version: '1' } },
+        openFilesInEditor: () => 'code',
+        onOpenFile: async (req) => {
+          opened[key].push(req)
+          return { ok: true, path: req.path }
+        },
+        log: noopLog,
+      })
+      const url = await control.listen()
+      return { control, url, token, folders, focusedAt }
+    }
+
+    const a = await window('a', [wsA], 900) // the focused window: the trap
+    const b = await window('b', [wsB], 100)
+    const editorsDir = path.join(makeTempDir('vllmc-phonebook-'), 'vllmc', 'editors')
+    mkdirSync(editorsDir, { recursive: true })
+    registerEditorWindow(editorsDir, 'a', {
+      pid: process.pid,
+      url: a.url,
+      token: a.token,
+      folders: a.folders,
+      focusedAt: a.focusedAt,
+    })
+    registerEditorWindow(editorsDir, 'b', {
+      pid: process.pid,
+      url: b.url,
+      token: b.token,
+      folders: b.folders,
+      focusedAt: b.focusedAt,
+    })
+
+    // Drive the plugin through its real Cordis seam so the routing runs exactly
+    // as it does inside dsh: `apply` registers the host route, the route runs
+    // `handleOpen`, and `handleOpen` resolves the window per request.
+    const routes = new Map()
+    apply(
+      {
+        connection: {
+          fetch: {
+            register: (route) => {
+              routes.set(route.path, route)
+              return () => {}
+            },
+          },
+        },
+        sessions: new Map(),
+        sessionQuery: {
+          readSession: async (id) =>
+            id === 's-a' ? { session: { cwd: wsA }, events: [] } : id === 's-b' ? { session: { cwd: wsB }, events: [] } : undefined,
+        },
+      },
+      { editorsDir },
+    )
+    const openRoute = routes.get('/api/vllmc.open-file')
+    expect(openRoute, 'editor-open mounted no host route').toBeDefined()
+    const click = (sessionId, rel, line) =>
+      openRoute.fetch({ text: async () => JSON.stringify({ address: `dsh-resource://file/session/${sessionId}/${rel}`, line, fromDefaultClick: true }) })
+
+    try {
+      // A session of window B: the click must reach B even though window A holds
+      // the focus the phonebook would otherwise fall back to.
+      const resB = await click('s-b', 'notes-b.md', 3)
+      expect(await resB.json()).toEqual({ ok: true, path: fileB })
+      expect(opened.b).toEqual([{ path: fileB, line: 3 }])
+      expect(opened.a).toEqual([])
+
+      // And the other window's session still gets its own window.
+      const resA = await click('s-a', 'notes-a.md')
+      expect((await resA.json()).ok).toBe(true)
+      expect(opened.a).toEqual([{ path: fileA }])
+      expect(opened.b).toHaveLength(1)
+
+      // The status route answers with the focused window, which is what the
+      // panel badge asks for when no folder is in play.
+      const status = await routes.get('/api/vllmc.editor-status').fetch()
+      expect(await status.json()).toEqual({ available: true, mode: 'code', editorName: 'VS Code' })
+    } finally {
+      a.control.close()
+      b.control.close()
+    }
+  })
+
+  it('opens the file in the next live window when the routed one is deaf', async () => {
+    // Named breakage: a phonebook entry is a claim a window made about itself,
+    // and a window that died hard leaves the claim behind with a port nobody
+    // owns. A click routed to that port must not stop there and answer "bridge
+    // is not connected" while the user's editor sits open two entries down —
+    // the same failover the tool child runs, on the other half of the bridge.
+    const { apply } = await import('../../dsh/plugin/editor-open.js')
+    const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.ts')
+    const wsDead = makeTempDir('vllmc-dead-ws-')
+    const wsLive = makeTempDir('vllmc-live-ws-')
+    const activeDir = makeTempDir('vllmc-dead-active-')
+    const file = path.join(wsDead, 'notes.md')
+    writeFileSync(file, '# notes\n')
+
+    // A window that really existed, with a real port, and then closed: exactly
+    // the stale entry a hard-killed window leaves in the book.
+    const deadToken = 'tok-dead-window'
+    const dead = new ControlServer({
+      token: deadToken,
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'dead', version: '1' } },
+      openFilesInEditor: () => 'code',
+      log: noopLog,
+    })
+    const deadUrl = await dead.listen()
+    dead.close()
+
+    const opened = []
+    const live = new ControlServer({
+      token: 'tok-live-window',
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'live', version: '1' } },
+      openFilesInEditor: () => 'code',
+      onOpenFile: async (req) => {
+        opened.push(req)
+        return { ok: true, path: req.path }
+      },
+      log: noopLog,
+    })
+    const liveUrl = await live.listen()
+
+    const editorsDir = path.join(makeTempDir('vllmc-dead-book-'), 'vllmc', 'editors')
+    mkdirSync(editorsDir, { recursive: true })
+    // The DEAD window owns the folder the click belongs to, so it is the first
+    // candidate; the live one is only reachable through the failover.
+    registerEditorWindow(editorsDir, 'dead', {
+      pid: process.pid,
+      url: deadUrl,
+      token: deadToken,
+      folders: [wsDead],
+      focusedAt: 900,
+    })
+    registerEditorWindow(editorsDir, 'live', {
+      pid: process.pid,
+      url: liveUrl,
+      token: 'tok-live-window',
+      folders: [wsLive],
+      focusedAt: 10,
+    })
+
+    const routes = new Map()
+    apply(
+      {
+        connection: { fetch: { register: (route) => { routes.set(route.path, route); return () => {} } } },
+        sessions: new Map(),
+        sessionQuery: { readSession: async () => ({ session: { cwd: wsDead }, events: [] }) },
+      },
+      { editorsDir },
+    )
+    try {
+      const res = await routes.get('/api/vllmc.open-file').fetch({
+        text: async () => JSON.stringify({ address: 'dsh-resource://file/session/s1/notes.md', fromDefaultClick: true }),
+      })
+      expect(await res.json()).toEqual({ ok: true, path: file })
+      expect(opened).toEqual([{ path: file }])
+
+      // The badge fails over the same way: the deaf window answers nothing, and
+      // the answer the panel gets is the live window's mode, not "unavailable".
+      const status = await routes.get('/api/vllmc.editor-status').fetch()
+      expect(await status.json()).toEqual({ available: true, mode: 'code', editorName: 'VS Code' })
+    } finally {
+      live.close()
     }
   })
 })

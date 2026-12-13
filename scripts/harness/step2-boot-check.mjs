@@ -22,6 +22,16 @@ import { describeDshVersion } from './dsh-version.mjs'
 const { version: DSH_VERSION, overridden } = describeDshVersion()
 const PROFILE = 'vllmc-step2'
 
+// The rail owns its child environment. A shell opened inside a running harness
+// inherits that process's `VLLMC_*` overrides, and the first one is a live
+// `VLLMC_SNAPSHOT`: the harness this rail spawns would then read somebody else's
+// registry instead of the rail's and answer the rail's own model with
+// `model 'probe' is not in the vLLM-Copilot snapshot`. A gate that inherits the
+// machine's state is not a gate, so every override goes before anything runs.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('VLLMC_')) delete process.env[key]
+}
+
 const root = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))))
 const work = path.join(root, 'temp', 'step2')
 const dshHome = path.join(work, 'dsh-home')

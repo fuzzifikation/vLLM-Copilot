@@ -18,6 +18,7 @@ import * as path from 'path';
 import type { ExtensionContext } from 'vscode';
 import { ingestExternalUsage, MAX_SEEN_IDS } from '../../core/usage/ingest.js';
 import type { ExternalRequestRecord, ExternalRequestOutcome, ExternalUsageState } from '../../core/usage/ingest.js';
+import type { LastRequestData } from '../../core/usage/record.js';
 import { onUsageDidReset, recordExternalRequest } from './usageStore.js';
 
 export type { ExternalRequestRecord, ExternalRequestOutcome } from '../../core/usage/ingest.js';
@@ -38,6 +39,11 @@ let log: { info(message: string): void; warn(message: string): void } = {
 };
 let state: PersistedExternal = { version: 1, ids: [], barriers: {} };
 let writeChain: Promise<void> = Promise.resolve();
+/** The freshest request this window folded in from the outbox, kept in memory
+ *  only for the DSH pill's decode speed: harness traffic never crosses this
+ *  window's provider, so nowhere else holds its timing. Ephemeral like the
+ *  ledger's own last-request capture (a reload empties it). */
+let latestExternalRequest: LastRequestData | undefined;
 
 /** Bind the storage file and load the seen-id set. Called from `activate()`. */
 export async function initExternalUsage(
@@ -131,9 +137,25 @@ export async function recordExternalRequests(
   // keeps the [WARN] prefix the output channel has always shown for them.
   const plan = ingestExternalUsage(records, ingestState, { appendLine: (line) => log.warn(line) });
   for (const request of plan.requests) recordExternalRequest(request);
+  if (plan.requests.length > 0) {
+    // The LAST accepted record of the batch: batches arrive in the outbox's
+    // own order, and the newest completed request is the one whose speed is
+    // worth showing next to the in-flight count.
+    latestExternalRequest = plan.requests[plan.requests.length - 1];
+  }
   state.ids = plan.nextSeenIds;
   if (plan.outcome.accepted.length || plan.outcome.preReset.length) persist();
   return plan.outcome;
+}
+
+/**
+ * The freshest request this window ingested from outside its own provider path
+ * (the harness), or undefined while nothing has arrived. Backs the DSH pill's
+ * last-request `tok/s`. In memory only, and not cleared by a usage reset — same
+ * rule as the ledger's own last-request capture, which a reset keeps too.
+ */
+export function getLatestExternalRequest(): LastRequestData | undefined {
+  return latestExternalRequest;
 }
 
 /** Stamp the barrier for a reset the user just performed. */
@@ -167,4 +189,5 @@ export function watchUsageResets(): { dispose(): void } {
 /** Test seam: forget everything in memory (does not touch the file). */
 export function resetExternalUsageStateForTests(): void {
   state = { version: 1, ids: [], barriers: {} };
+  latestExternalRequest = undefined;
 }

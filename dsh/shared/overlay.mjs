@@ -127,6 +127,9 @@ function restateDefaultModelEffort(carried, efforts) {
     while (end < carried.length && /^ {5,}\S/.test(carried[end])) end++
     const value = yamlScalar(match[1])
     if (value === undefined) {
+      // A value this file cannot read (a flow map, an anchor, a trailing comment)
+      // is also a value it must not rewrite: carry the key and its continuation
+      // lines verbatim and certify nothing, which reports no level and drops none.
       for (; i < end; i++) lines.push(carried[i])
       i--
       continue
@@ -162,15 +165,22 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
 
 /**
  * Agent presets that get the bridge's editor tool surface as an extra child
- * plugin. The child is dsh's OWN `dsh-mcp-client`: it dials the bridge's
- * loopback MCP endpoint (src/bridge/mcp.ts), so the editor tool list lives
- * entirely on the extension side and adding tool number ten touches zero
- * harness-side files. Mounting as a preset child is not optional: the `tools`
- * service exists only inside preset child fibers (verified on 0.2.0-rc.2: a
+ * plugin. The child is OUR OWN `dsh-adapter-vllmc/editor-tools`: it reads the
+ * editor phonebook ($DSH_HOME/vllmc/editors), lists the tools the reachable VS
+ * Code window offers, and republishes them in dsh's `tools` service, resolving
+ * the target window again on every call from the calling session's working
+ * directory. Mounting as a preset child is not optional: the `tools` service
+ * exists only inside preset child fibers (verified on 0.2.0-rc.2: a
  * profile-root module can never see it), the same way the composed tree mounts
  * `dsh-plugin-manager/tools` under `preset-standard`. Restating the row
  * replaces its WHOLE config, so the emit carries the dumped config verbatim
  * and splices one child entry in right after `plugins:`.
+ *
+ * The mount carries NO url and NO bearer token, and that is the point: the
+ * previous shape burned one window's loopback address and token into this file,
+ * so the window that prepared last owned every other window's editor. An
+ * address that rotates with the window belongs in the phonebook, not in a
+ * profile a running harness reloads.
  *
  * Every tool-bearing preset is listed, not just `standard`: the Web GUI
  * defaults its sessions to the `ptc` preset (live incident 2026-11-07: a GUI
@@ -183,10 +193,26 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
 export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis']
 
 /** The preset child ids spliced into each row above. Double as dedupe needles. */
-export const MCP_PRESET_CHILD_ID = 'vllmc-editor-mcp'
+export const EDITOR_TOOLS_CHILD_ID = 'vllmc-editor-tools'
 export const COPILOT_INSTRUCTIONS_CHILD_ID = 'vllmc-copilot-instructions'
+/** Retired: the upstream MCP client row carrying one window's URL and token.
+ *  Listed so an upgrade strips it out of the profile instead of shipping a
+ *  second, dead editor tool surface beside ours. */
+export const MCP_PRESET_CHILD_ID = 'vllmc-editor-mcp'
 
-const MANAGED_PRESET_CHILD_IDS = new Set([MCP_PRESET_CHILD_ID, COPILOT_INSTRUCTIONS_CHILD_ID])
+const MANAGED_PRESET_CHILD_IDS = new Set([
+  EDITOR_TOOLS_CHILD_ID,
+  COPILOT_INSTRUCTIONS_CHILD_ID,
+  MCP_PRESET_CHILD_ID,
+])
+
+/** Preset child row mounting our own phonebook-routed editor tool surface. */
+export function editorToolsChildLines() {
+  return [
+    `      - id: ${EDITOR_TOOLS_CHILD_ID}`,
+    "        name: 'dsh-adapter-vllmc/editor-tools'",
+  ]
+}
 
 /** Preset child row mounting the repository Copilot instruction loader. */
 export function copilotInstructionsChildLines() {
@@ -197,38 +223,12 @@ export function copilotInstructionsChildLines() {
 }
 
 /**
- * The preset child row wiring dsh's upstream MCP client to our endpoint.
- * `serverName` must match the client's /^[A-Za-z0-9_-]{1,32}$/ and stay unique
- * per agent scope. `failOnStartupError` keeps the shipped default (false): if
- * the editor is gone, the harness boots without editor tools instead of dying,
- * and reconnects on its own when the window returns.
- *
- * @param endpoint { url, token } of the loopback control server
- */
-export function mcpPresetChildLines(endpoint) {
-  if (!endpoint || typeof endpoint.url !== 'string' || typeof endpoint.token !== 'string') {
-    throw new Error('mcpPresetChildLines requires { url, token }')
-  }
-  return [
-    `      - id: ${MCP_PRESET_CHILD_ID}`,
-    "        name: '@deepseek-ai/dsh-mcp-client'",
-    '        config:',
-    '          transport: streamable-http',
-    '          serverName: vllmc_editor',
-    `          url: ${endpoint.url}/mcp`,
-    '          headers:',
-    `            authorization: Bearer ${endpoint.token}`,
-    // A build in the editor terminal outruns the client's default budget.
-    '          toolCallTimeoutMs: 600000',
-  ]
-}
-
-/**
- * Remove every bridge-managed preset child (`vllmc-editor-mcp`,
- * `vllmc-copilot-instructions`) from a preset's config lines, so the mounts
- * can be restated fresh. Necessary because the generated rows feed the dump
- * through the profile patch layer: the previous mount travels back verbatim,
- * carrying the token and port of the editor that generated it.
+ * Remove every bridge-managed preset child (`vllmc-editor-tools`,
+ * `vllmc-copilot-instructions`, and the retired `vllmc-editor-mcp`) from a
+ * preset's config lines, so the mounts can be restated fresh. Necessary because
+ * the generated rows feed the dump through the profile patch layer: a previous
+ * mount travels back verbatim, and the MCP row among them carried the token and
+ * port of the editor that generated it.
  */
 export function stripMcpChildLines(cfgLines) {
   const out = []
@@ -320,10 +320,12 @@ export function rowConfigLines(dumpText, rowId) {
  *   a carried `reasoningEffort` is restated only when it names one of them.
  *   Omit only when they are genuinely unknown: the safe answer then is no level
  *   at all, which makes that model's own default apply.
- * @param opts.mcpEndpoint { url, token } of the editor control channel; omit
- *   to compose a harness without editor tools (rails, headless prepares)
+ * @param opts.mountEditorTools mount our own editor tool child into every
+ *   tool-bearing preset; omit to compose a harness without editor tools
+ *   (rails, headless prepares). The child finds its window in the editor
+ *   phonebook at runtime, so no address and no token is ever written here.
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mcpEndpoint } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -382,33 +384,35 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mcp
     skipped.push(`${WELCOME_NOTICE_ROW} (preview notice will nag: row absent from the dump)`)
   }
 
-  // Mount the Copilot instruction loader and (when an editor endpoint is given)
-  // the MCP client into each tool-bearing preset. The rows live in the
-  // profile's own patch layer, so every dump since the first prepare already
-  // carries the previous mounts: they are stripped and restated fresh (the MCP
-  // port and token rotate with the editor), never skipped.
+  // Mount the Copilot instruction loader and (when the caller is an editor host)
+  // our own phonebook-routed editor tool child into each tool-bearing preset. The
+  // rows live in the profile's own patch layer, so every dump since the first
+  // prepare already carries the previous mounts: they are stripped and restated
+  // fresh, never skipped — and the strip is also what retires the old
+  // `vllmc-editor-mcp` row with its burned-in port and token.
+  const mountTools = Boolean(mountEditorTools)
   const presetMounts = []
-  if (!mcpEndpoint) {
-    skipped.push('editor tools not mounted: no control endpoint given')
+  if (!mountTools) {
+    skipped.push('editor tools not mounted: this caller has no editor (headless prepare)')
   }
   for (const row of TOOL_PRESET_ROWS) {
     if (!present.has(row)) {
-      if (mcpEndpoint) skipped.push(`${row} (editor tools not mounted: preset absent)`)
+      if (mountTools) skipped.push(`${row} (editor tools not mounted: preset absent)`)
       continue
     }
     const cfg = stripMcpChildLines(rowConfigLines(dumpText, row))
     const at = cfg.findIndex((l) => /^\s{4}plugins:\s*$/.test(l))
     if (at === -1) {
-      if (mcpEndpoint) skipped.push(`${row} (editor tools not mounted: no plugins list)`)
+      if (mountTools) skipped.push(`${row} (editor tools not mounted: no plugins list)`)
       continue
     }
     const injected = [
-      ...(mcpEndpoint ? mcpPresetChildLines(mcpEndpoint) : []),
+      ...(mountTools ? editorToolsChildLines() : []),
       ...copilotInstructionsChildLines(),
     ]
     cfg.splice(at + 1, 0, ...injected)
     lines.push(`- id: ${row}`, '  config:', ...cfg)
-    if (mcpEndpoint) presetMounts.push(row)
+    if (mountTools) presetMounts.push(row)
   }
 
   return {

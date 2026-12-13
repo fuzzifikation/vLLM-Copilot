@@ -17,6 +17,13 @@
  * hidden until the first completed request of the session - after a reload
  * there honestly is no "last run" to display.
  *
+ * One exception, and it changes no number: while this window has served
+ * nothing, the file ledger may still hold requests that other windows or the
+ * harness recorded (VS Code routes the machine's Copilot chats through one
+ * window's extension host). The chip then shows the bare model glyph with a
+ * tooltip saying exactly that, and no speed: nothing decoded here, so any
+ * tok/s would be invented.
+ *
  * Besides the single reply, the tooltip keeps a session odometer: the best
  * output length, total size, generation speed and prompt-processing speed
  * seen since VS Code started (module state, in-memory, never persisted),
@@ -37,7 +44,7 @@ import { normalizeServerUrl } from '../../core/config/serverCore.js';
 import { isOpenRouterUrl } from '../../core/config/serverCore.js';
 import { readModels, readServers } from '../state/configStore.js';
 import {
-  findModelCost, getLatestRequest, onUsageStoreDidChange,
+  findModelCost, getLatestRequest, onUsageStoreDidChange, readForeignRequestCount,
   type LastRequestData, type UsageCounts,
 } from '../state/usageStore.js';
 import { formatCostFine } from '../../core/usage/money.js';
@@ -77,15 +84,35 @@ const SUSTAINED_MIN_MS = 3000;
 
 /**
  * Create the chip and keep it in sync with the usage store. Registration is
- * unconditional: visibility is decided per render from the setting and
- * whether any request has been captured yet.
+ * unconditional: visibility is decided per render from the setting, whether
+ * any request has been captured yet, and whether the ledger holds foreign
+ * requests to explain.
  */
 export function registerStatusBar(): vscode.Disposable {
   const item = vscode.window.createStatusBarItem('vllm-copilot.lastRequest', vscode.StatusBarAlignment.Right, 90);
   item.name = 'vLLM-Copilot last request';
   item.command = { command: FOCUS_DASHBOARD, title: 'Show vLLM-Copilot Dashboard' };
-  const render = () => renderStatusBar(item);
-  return vscode.Disposable.from(
+  // Requests other windows and the harness persisted. Cached, because the
+  // source is a file read and the chip renders on every store change; refreshed
+  // on registration, on each store change, and when the window regains focus
+  // (the moment a stale number would get looked at).
+  let foreignRequests = 0;
+  let disposed = false;
+  const render = () => renderStatusBar(item, foreignRequests);
+  const refreshForeign = () => {
+    // While this window serves Copilot traffic, `foreignRequests` is never
+    // rendered (the chip shows the captured reply instead), so do not
+    // re-read and re-parse usage.json on every request of the session.
+    if (getLatestRequest()) return;
+    void readForeignRequestCount().then(count => {
+      if (disposed) return;
+      foreignRequests = count;
+      render();
+    });
+  };
+  refreshForeign();
+  const disposables: vscode.Disposable[] = [
+    { dispose() { disposed = true; } },
     item,
     vscode.commands.registerCommand(RESET_PEAKS, () => {
       peaks.outputTokens = 0;
@@ -96,20 +123,45 @@ export function registerStatusBar(): vscode.Disposable {
       // from "now", and the reply on screen is part of "now".
       render();
     }),
-    onUsageStoreDidChange(render),
+    onUsageStoreDidChange(() => {
+      render();
+      // `refreshForeign` self-guards: while this window serves Copilot traffic
+      // the foreign count is not renderable, so it declines the re-read.
+      refreshForeign();
+    }),
     vscode.workspace.onDidChangeConfiguration(e => {
       if (e.affectsConfiguration(SETTING)) render();
     }),
-  );
+    vscode.window.onDidChangeWindowState(state => {
+      if (state.focused) refreshForeign();
+    }),
+  ];
+  return vscode.Disposable.from(...disposables);
 }
 
 function isEnabled(): boolean {
   return vscode.workspace.getConfiguration().get<boolean>(SETTING, true);
 }
 
-function renderStatusBar(item: vscode.StatusBarItem): void {
-  const data = isEnabled() ? getLatestRequest() : undefined;
+function renderStatusBar(item: vscode.StatusBarItem, foreignRequests: number): void {
+  if (!isEnabled()) {
+    item.hide();
+    return;
+  }
+  const data = getLatestRequest();
   if (!data) {
+    // Nothing was served HERE. In Copilot Agent Host mode VS Code routes the
+    // machine's chats through one window's extension host, so this chip would
+    // otherwise stay dark with no word about the traffic the ledger is
+    // counting. The bare glyph, and no speed: this window timed none of it.
+    if (foreignRequests > 0) {
+      item.text = '$(vllm-copilot-model)';
+      item.tooltip = new vscode.MarkdownString(
+        `No reply served in this window. ${foreignRequests} ${foreignRequests === 1 ? 'request was' : 'requests were'} recorded by other windows or the harness — the Copilot harness routes the machine's chats through one window.`,
+      );
+      item.show();
+      return;
+    }
     item.hide();
     return;
   }
@@ -214,6 +266,7 @@ function costLabel(d: LastRequestData, models: ModelConfig[]): string | undefine
     completion: d.completionTokens,
     cached: d.cachedTokens ?? 0,
     reasoning: d.reasoningTokens ?? 0,
+    requests: 1,
   };
   const cost = computeCost(counts, rates);
   return cost !== undefined ? formatCostFine(cost, rates?.currency) : undefined;

@@ -19,6 +19,13 @@ export interface OverlayInput {
    * lets that model's own advertised default apply.
    */
   efforts?: readonly string[]
+  /**
+   * Mount our own editor tool child (`vllmc-editor-tools`) into every
+   * tool-bearing preset. The child resolves the VS Code window it dials from
+   * the editor phonebook at runtime, so nothing here carries an address or a
+   * token. Omit to compose a harness without editor tools.
+   */
+  mountEditorTools?: boolean
 }
 
 export interface OverlayResult {
@@ -28,6 +35,8 @@ export interface OverlayResult {
   disabled: number
   /** Known privacy rows absent from this composition (headless lacks some). */
   skipped: string[]
+  /** Tool-bearing presets the editor tool child was mounted into. */
+  presetMounts: string[]
   provider: string
   model: string
   /** Thinking level restated on the default-model row, when one was kept. */
@@ -38,6 +47,10 @@ export interface OverlayResult {
 
 export declare const PRIVACY_ROWS: readonly string[]
 export declare const DEFAULT_MODEL_ROW: string
+/** The preset child row mounting the phonebook-routed editor tools. */
+export declare const EDITOR_TOOLS_CHILD_ID: string
 export declare function rowIds(dumpText: string): Set<string>
 export declare function rowConfigLines(dumpText: string, rowId: string): string[]
+export declare function editorToolsChildLines(): string[]
+export declare function stripMcpChildLines(cfgLines: string[]): string[]
 export declare function buildOverlay(dumpText: string, input: OverlayInput): OverlayResult

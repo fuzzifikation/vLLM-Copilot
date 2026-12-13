@@ -965,10 +965,10 @@
           },
           "vllm-copilot.harness.embedPort": {
             "type": "number",
-            "default": 43171,
+            "default": 0,
             "minimum": 0,
             "maximum": 65535,
-            "description": "Loopback port the embed proxy listens on for the panel and app-window doors. A fixed port gives the chromeless UI one URL that survives every harness restart; if another window holds it, the proxy falls back to an ephemeral port on its own. 0 asks Windows for any free port."
+            "description": "Loopback port the embed proxy listens on for the panel and app-window doors, in this window only. The default `0` asks the system for an ephemeral free port, so every VS Code window gets a proxy of its own and none collide; the URL still survives every harness restart in that window. A fixed port gives the panel a URL you can type, and falls back to `0` when another window holds it."
           },
           "vllm-copilot.harness.drainTimeoutSeconds": {
             "type": "number",
@@ -1025,6 +1025,7 @@
           },
           "vllm-copilot.harness.captureSystemMessages": {
             "type": "boolean",
+            "scope": "application",
             "default": false,
             "markdownDescription": "**DeepSeek Harness only** - record the harness's system prompts (received text, delivered text, matched rules) to the workspace file `.vllm/dsh-system-messages.json` - the harness' own recording, kept strictly separate from Copilot's `#vllm-copilot.systemMessageCapture#`, which keeps writing the workspace's `.vllm/system-messages.json`. Recordings belong to your workspace: with no folder open there is no destination and recording stays off (never written to some other location as a fallback), and uninstalling the harness runtime does NOT delete them. Nothing leaves this machine; the running harness re-checks consent at every request, so switching OFF stops recording with the next request - no restart. Use **DeepSeek Harness: Toggle Harness Prompt Recording** / **Open Harness Recording** instead of editing this by hand."
           },

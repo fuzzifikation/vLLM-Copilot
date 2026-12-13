@@ -97,6 +97,11 @@ CLAUDE.md
 
 # User workspace files (created by extraction/debug features)
 .vllm/
+# Scratch a harness run can leave in the repository. Nothing on the runtime path
+# reads it, and the packaging gate lists every top-level entry it does not
+# recognise — so an ignored folder is the difference between a stray file and a
+# red build.
+.dshcanary/
 
 # Reference source (not shipped)
 source/
@@ -117,3 +122,9 @@ tsconfig.core.json
 
 # Model config presets are SHIPPED so Auto-Configure can apply them at runtime.
 # (loadModelPresets reads *.json only — no other files in this folder.)
+model-configs/README.md
+
+# Developer benchmark suite and host-specific working briefs (never runtime)
+bench/
+notes/
+DISCLAIMER.md

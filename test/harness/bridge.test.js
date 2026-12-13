@@ -7,25 +7,39 @@
  * needed; `npm run compile` and `npm run test:typecheck` own the type gate.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, utimesSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 
 import { bridgePaths, ensureBridgeDirs } from '../../src/vscode/harness/paths.js'
-import { compositionIsCurrent, Bridge } from '../../src/vscode/harness/bridge.js'
-import { acquireStartLock } from '../../src/vscode/harness/start-lock.js'
+import { compositionIsCurrent, isOlderVersion, Bridge } from '../../src/vscode/harness/bridge.js'
+import { acquireStartLock, isStartLockHeld } from '../../src/vscode/harness/start-lock.js'
 import { buildSnapshot, snapshotFingerprint } from '../../src/vscode/harness/snapshot.js'
 import { writeSnapshot } from '../../src/vscode/harness/snapshot-writer.js'
 import { ingestOutbox, drainActiveRequests, emptyOutcome, isProcessAlive } from '../../src/vscode/harness/ingest.js'
-import { classifyPidRecord, findNodeOnPath, probeHarness, readPidRecord, redactUrl, resolveHarnessNode, Supervisor, writePidRecord } from '../../src/vscode/harness/supervisor.js'
+import {
+  classifyPidRecord,
+  findNodeOnPath,
+  listLiveEditorWindows,
+  probeHarness,
+  readPidRecord,
+  redactUrl,
+  registerEditorWindow,
+  resolveHarnessNode,
+  Supervisor,
+  unregisterEditorWindow,
+  writePidRecord,
+} from '../../src/vscode/harness/supervisor.js'
 import { ensureDshRuntime, isSafeVersionSpec } from '../../src/vscode/harness/runtime.js'
 import { ensureAdapterInstalled } from '../../src/vscode/harness/dsh-cli.js'
 import { ControlServer } from '../../src/vscode/harness/control-server.js'
 import { EmbedProxy } from '../../src/vscode/harness/embed-proxy.js'
 import { connect as netConnect } from 'node:net'
 import { buildOverlay, mergePatchLayer, PATCH_LAYER_START, PATCH_LAYER_END } from '../../dsh/shared/overlay.mjs'
+import { editorsDirFrom, resolveEditorCandidates, resolveEditorEndpoint } from '../../dsh/plugin/editor-registry.js'
+import { apply as applyEditorTools } from '../../dsh/plugin/editor-tools.js'
 import * as plugin from '../../dsh/plugin/snapshot.js'
 
 let dir = ''
@@ -854,11 +868,13 @@ describe('the editor folder reaches the harness that is running', () => {
   })
 })
 
-describe('overlay: editor tools mount as an MCP preset child', () => {
+describe('overlay: editor tools mount as a phonebook-routed preset child', () => {
   // Named breakages: a mis-indented preset child kills the whole composition
   // at boot (agent-preset/invalid) and the harness comes up as nothing; a
-  // dropped carried key silently resets upstream settings; emitting the row
-  // without an endpoint leaves dsh dialing a dead port forever.
+  // dropped carried key silently resets upstream settings; and the mount must
+  // carry NEITHER an address NOR a token, because one shared dsh serves every
+  // VS Code window — the row that burned in one window's loopback URL made that
+  // window own every other window's editor.
   const dump = [
     '- id: deepseek-account',
     '  name: dsh-deepseek-account',
@@ -890,25 +906,49 @@ describe('overlay: editor tools mount as an MCP preset child', () => {
     "      - id: persona",
     "        name: '@deepseek-ai/dsh-persona'",
   ].join('\n')
-  const endpoint = { url: 'http://127.0.0.1:5599', token: 'tok-123' }
 
-  it('mounts the upstream MCP client as a preset child dialing /mcp when an endpoint exists', () => {
-    const { yml } = buildOverlay(dump, { model: 'm-1', mcpEndpoint: endpoint })
-    expect(yml).toContain('- id: vllmc-editor-mcp')
+  /** The retired shape: one window's URL and bearer token burned into the profile. */
+  const legacyChild = [
+    '      - id: vllmc-editor-mcp',
+    "        name: '@deepseek-ai/dsh-mcp-client'",
+    '        config:',
+    '          transport: streamable-http',
+    '          serverName: vllmc_editor',
+    '          url: http://127.0.0.1:5599/mcp',
+    '          headers:',
+    '            authorization: Bearer tok-legacy-secret',
+    '          toolCallTimeoutMs: 600000',
+  ].join('\n')
+
+  it('mounts our own editor tool child into every tool-bearing preset', () => {
+    const { yml, presetMounts } = buildOverlay(dump, { model: 'm-1', mountEditorTools: true })
+    expect(yml).toContain('- id: vllmc-editor-tools')
+    expect(yml).toContain("name: 'dsh-adapter-vllmc/editor-tools'")
     // Every tool-bearing preset gets its own child: the GUI's default `ptc`
     // session must see the editor tools exactly like `standard` does.
     expect(yml).toContain('- id: preset-ptc')
     expect(yml).toContain('- id: preset-cordis')
-    expect((yml.match(/- id: vllmc-editor-mcp/g) || []).length).toBe(3)
-    expect(yml).toContain("name: '@deepseek-ai/dsh-mcp-client'")
-    expect(yml).toContain('serverName: vllmc_editor')
-    expect(yml).toContain('url: http://127.0.0.1:5599/mcp')
-    expect(yml).toContain('authorization: Bearer tok-123')
+    expect(presetMounts).toEqual(['preset-standard', 'preset-ptc', 'preset-cordis'])
     // Carried config must survive the splice: the sibling child's nested map
     // and the default-model row's untouched key both stay verbatim.
     expect(yml).toContain('readOnly: false')
     expect(yml).toContain('thinkingLevel: high')
     expect(yml).toContain('provider: "vllmc"')
+  })
+
+  it('carries no URL, no port and no bearer token anywhere in the generated layer', () => {
+    // The whole point of the phonebook. A generated profile that names one
+    // window's loopback address is a profile whose editor belongs to whichever
+    // window prepared last, and a bearer token in a file the plugin manager
+    // also writes is a credential on disk for a port that already moved.
+    const { yml } = buildOverlay(dump, { model: 'm-1', mountEditorTools: true })
+    expect(yml).not.toMatch(/127\.0\.0\.1|localhost|Bearer|authorization|token/i)
+    expect(yml).not.toMatch(/:\d{2,5}\b/)
+    // The child row is name-only: nothing but `id` and `name` per mount.
+    for (const block of yml.split('- id: vllmc-editor-tools').slice(1)) {
+      expect(block.split('\n')[1]).toBe("        name: 'dsh-adapter-vllmc/editor-tools'")
+      expect(block.split('\n')[2]).toMatch(/^      - id: /)
+    }
   })
 
   it('seeds the Preview Notice acknowledgement and carries the row\'s other keys', () => {
@@ -930,41 +970,65 @@ describe('overlay: editor tools mount as an MCP preset child', () => {
     expect(yml).toContain('model: "gpt: fast #4"')
   })
 
-  it('emits no mount without an endpoint, so a headless prepare still boots', () => {
-    const { yml } = buildOverlay(dump, { model: 'm-1' })
-    expect(yml).not.toContain('vllmc-editor-mcp')
+  it('emits no mount without an editor window, so a headless prepare still boots', () => {
+    const { yml, presetMounts, skipped } = buildOverlay(dump, { model: 'm-1' })
+    expect(yml).not.toContain('vllmc-editor-tools')
     expect(yml).not.toContain('dsh-mcp-client')
+    expect(presetMounts).toEqual([])
+    expect(skipped.some((s) => s.startsWith('editor tools not mounted'))).toBe(true)
   })
 
-  it('restates and refreshes the mount on a patch-layer round trip', () => {
-    // The generated rows live in the profile now, so every later dump
-    // already carries the previous mount. Restating-and-skipping (the old
-    // behavior) would delete the mount from the regenerated layer: the
-    // editor tools would silently vanish on prepare number two. The row is
-    // restated instead, and a rotated endpoint REPLACES the stale child
-    // instead of double-mounting next to it.
-    const once = buildOverlay(dump, { model: 'm-1', mcpEndpoint: endpoint }).yml
-    const twice = buildOverlay(once, { model: 'm-1', mcpEndpoint: { url: 'http://127.0.0.1:7777', token: 'tok-rotated' } }).yml
-    expect((twice.match(/- id: vllmc-editor-mcp/g) || []).length).toBe(3)
-    expect(twice).toContain('url: http://127.0.0.1:7777/mcp')
-    expect(twice).toContain('Bearer tok-rotated')
-    expect(twice).not.toContain('5599')
-    expect(twice).not.toContain('tok-123')
+  it('strips the retired dsh-mcp-client child on a patch-layer round trip', () => {
+    // The generated rows live in the profile, so every later dump comes back
+    // carrying the retired mount — with the port and bearer token of whatever
+    // window generated it. Restating without stripping would mount a SECOND,
+    // dead editor tool surface beside ours and leave that stale token in a file
+    // the harness reloads.
+    const legacy = dump.replace('      - id: core-tools', `${legacyChild}\n      - id: core-tools`)
+    const once = buildOverlay(legacy, { model: 'm-1', mountEditorTools: true })
+    expect(once.yml).not.toContain('vllmc-editor-mcp')
+    expect(once.yml).not.toContain('dsh-mcp-client')
+    expect(once.yml).not.toContain('tok-legacy-secret')
+    expect(once.yml).not.toContain('5599')
+    expect((once.yml.match(/- id: vllmc-editor-tools/g) || []).length).toBe(3)
+    // The strip ate the child and nothing around it.
+    expect(once.yml).toContain('readOnly: false')
+    expect(once.yml).toContain('- id: core-tools')
+  })
+
+  it('restates the mount on its own output and stays a fixed point', () => {
+    const once = buildOverlay(dump, { model: 'm-1', mountEditorTools: true }).yml
+    const twice = buildOverlay(once, { model: 'm-1', mountEditorTools: true }).yml
+    expect((twice.match(/- id: vllmc-editor-tools/g) || []).length).toBe(3)
+    // Idempotent by construction now that the row holds no rotating secret: a
+    // second prepare must not rewrite the file the plugin manager owns.
+    expect(twice).toBe(once)
     // siblings survive the strip: their config travels with them
     expect(twice).toContain('readOnly: false')
     expect(twice).toContain("name: '@deepseek-ai/dsh-persona'")
     expect(twice).toContain('thinkingLevel: high')
-    // three prepares in a row stay a fixed point for the mount's siblings
-    const thrice = buildOverlay(twice, { model: 'm-1', mcpEndpoint: { url: 'http://127.0.0.1:7777', token: 'tok-rotated' } }).yml
-    expect((thrice.match(/- id: vllmc-editor-mcp/g) || []).length).toBe(3)
-    expect(thrice).toContain('readOnly: false')
+    // and the retired row cannot sneak back through a stale layer
+    const stale = buildOverlay(`${once}\n${legacyChild.replace(/^ {6}- id:/m, '      - id:')}`, { model: 'm-1', mountEditorTools: true })
+    expect(stale.yml).not.toContain('tok-legacy-secret')
+  })
+
+  it('reads nothing at all from the retired mcpEndpoint spelling', () => {
+    // The alias is DEAD, not deprecated: `mountEditorTools` is a boolean decided
+    // by whether the caller is an editor host, and an endpoint object must mount
+    // nothing and leak nothing. A caller passing one any more gets no editor
+    // tools and, above all, no window's token in the profile.
+    const { yml, presetMounts } = buildOverlay(dump, { model: 'm-1', mcpEndpoint: { url: 'http://127.0.0.1:5599', token: 'tok-123' } })
+    expect(presetMounts).toEqual([])
+    expect(yml).not.toContain('- id: vllmc-editor-tools')
+    expect(yml).not.toContain('tok-123')
+    expect(yml).not.toContain('5599')
   })
 
   it('skips absent preset rows with a warning instead of failing the boot', () => {
     // A profile without the web-app presets must still compose: only the
     // present row mounts; the missing rows surface in `skipped`.
     const stdOnly = dump.slice(0, dump.indexOf('- id: preset-ptc'))
-    const once = buildOverlay(stdOnly, { model: 'm-1', mcpEndpoint: endpoint })
+    const once = buildOverlay(stdOnly, { model: 'm-1', mountEditorTools: true })
     expect(once.presetMounts).toEqual(['preset-standard'])
     expect(once.skipped.some((s) => s.startsWith('preset-ptc'))).toBe(true)
     expect(once.skipped.some((s) => s.startsWith('preset-cordis'))).toBe(true)
@@ -1446,6 +1510,53 @@ describe('startup lock', () => {
       server.close()
     }
   })
+
+  it('reads a held start lock without ever reporting the reader as the holder', () => {
+    // Real breakage: the Uninstall gate used to inline this check, and a window
+    // whose OWN prepare had taken the lock was refused its own uninstall — the
+    // lock it wrote was the reason nothing could be deleted. Same law as
+    // `acquireStartLock`, one implementation: self, the dead, and the ancient
+    // all name nobody.
+    const lockFile = join(dir, 'start.lock')
+    const otherLivePid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : null
+    expect(otherLivePid, 'the suite must run under a parent process to prove self-exclusion').not.toBeNull()
+
+    writeFileSync(lockFile, `${process.pid}\n`)
+    expect(isStartLockHeld(lockFile)).toBe(false)
+
+    writeFileSync(lockFile, '2147483646\n')
+    expect(isStartLockHeld(lockFile)).toBe(false)
+
+    writeFileSync(lockFile, `${otherLivePid}\n`)
+    expect(isStartLockHeld(lockFile)).toBe(true)
+
+    // Past the cold-prepare budget a wedged holder stops blocking the home.
+    const wedged = Date.now() / 1000 - 901
+    utimesSync(lockFile, wedged, wedged)
+    expect(isStartLockHeld(lockFile)).toBe(false)
+    // The age is what freed it, not the pid: widen the budget and it blocks again.
+    expect(isStartLockHeld(lockFile, 3_600_000)).toBe(true)
+
+    rmSync(lockFile, { force: true })
+    expect(isStartLockHeld(lockFile)).toBe(false)
+    // A torn file is an unheld lock, never a read that throws at a UI command.
+    writeFileSync(lockFile, 'not a pid')
+    expect(isStartLockHeld(lockFile)).toBe(false)
+  })
+
+  it('treats a lock it cannot read as held, because the gate it guards is destructive', () => {
+    // The two answers are not symmetric: no file is the ordinary case (nothing
+    // was ever started) and must not block an Uninstall, while a file this call
+    // cannot READ — Windows says EBUSY/EPERM on a file another process is
+    // replacing — says nothing about its holder, and "says nothing" must not
+    // delete a harness home out from under a live window's prepare. A directory
+    // in the lock's place fails the read on every OS without needing a second
+    // process to race us.
+    const lockDir = join(dir, 'start.lock')
+    mkdirSync(lockDir)
+    expect(isStartLockHeld(lockDir)).toBe(true)
+    expect(isStartLockHeld(join(dir, 'never-existed.lock'))).toBe(false)
+  })
 })
 
 describe('supervisor lifecycle around window close', () => {
@@ -1504,6 +1615,45 @@ describe('supervisor lifecycle around window close', () => {
     expect(isProcessAlive(childPid)).toBe(false)
     expect(supervisor.running).toBe(false)
     expect(readPidRecord(pidFile)).toBeUndefined()
+  })
+
+  it('lets go of the harness it holds without killing it or keeping its corpse', async () => {
+    // The shared harness: a window that closes while others are listed calls
+    // `release()`, and letting go has to mean LETTING GO. The process and the pid
+    // record every other window reads survive; this supervisor stops claiming the
+    // process; and the exit of a child it handed over is never the "exited on its
+    // own" alarm at a window that already left.
+    writeFileSync(join(dir, 'fake-launcher.js'), "console.log('dsh web: http://127.0.0.1:59997/?token=fake')\nsetInterval(() => {}, 1000)\n")
+    const pidFile = join(dir, 'release.pid')
+    const exits = []
+    const supervisor = fakeSupervisor({ pidFile, sweep: () => {}, onUnexpectedExit: (info) => exits.push(info) })
+    expect(await supervisor.start()).toContain('59997')
+    const record = readPidRecord(pidFile)
+    expect(record).toBeDefined()
+
+    supervisor.release()
+    expect(supervisor.running).toBe(false)
+    expect(supervisor.adopted).toBe(false)
+    expect(supervisor.url).toBeUndefined()
+    // Untouched: the live process, and the record that is the only way another
+    // window can find it.
+    expect(isProcessAlive(record.pid)).toBe(true)
+    expect(readPidRecord(pidFile)?.pid).toBe(record.pid)
+
+    // Now kill it the way the last window out would: by the record, not through
+    // this supervisor, which has already forgotten it.
+    try {
+      process.kill(record.pid)
+    } catch {
+      /* it died between the check and here */
+    }
+    const deadline = Date.now() + 10_000
+    while (isProcessAlive(record.pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
+    expect(isProcessAlive(record.pid)).toBe(false)
+    expect(exits).toEqual([])
+    // The child ran WITH the temp folder as its cwd, so Windows holds that folder
+    // until the process is reaped: settle before `afterEach` deletes it.
+    await new Promise((r) => setTimeout(r, 400))
   })
 
   it('mirrors every harness line at debug, with the announced URL already redacted', async () => {
@@ -2029,5 +2179,552 @@ describe('capture consent gates start and adoption', () => {
     const bridge = consentBridge({ captureEnabled: undefined, progress: () => { throw new Error('stop') } })
     await expect(bridge.start()).rejects.toThrow(/stop/)
     expect(existsSync(cpaths.captureFlag)).toBe(false)
+  })
+})
+
+/**
+ * The editor phonebook, both halves: the writer inside each VS Code window
+ * (`supervisor.ts`) and the reader inside the one shared dsh process
+ * (`dsh/plugin/editor-registry.js`), plus the tool child that routes by it
+ * (`dsh/plugin/editor-tools.js`). These three ARE the multi-window routing: get
+ * one of them wrong and a file opens, or a build runs, in somebody else's
+ * editor while this window's bar still looks healthy.
+ */
+describe('editor phonebook: one request, one window (editor-registry.js)', () => {
+  // Named breakage: the profile used to burn in whichever window prepared last,
+  // so every window's editor tools and every file click landed there.
+  const DEAD = 2147483646
+  const repoA = join(dir, 'repo-a')
+  const repoB = join(dir, 'repo-b')
+  const nested = join(repoA, 'packages', 'web')
+  let editors = ''
+  beforeEach(() => {
+    editors = join(dir, 'vllmc', 'editors')
+    mkdirSync(editors, { recursive: true })
+  })
+
+  /** One window's phonebook file. */
+  function publish(id, entry) {
+    writeFileSync(join(editors, `${id}.json`), JSON.stringify({ pid: process.pid, focusedAt: 0, folders: [], ...entry }))
+  }
+  const resolve = (cwd, env = {}) => resolveEditorEndpoint({ editorsDir: editors, cwd, env })
+  const ranked = (cwd, env = {}) => resolveEditorCandidates({ editorsDir: editors, cwd, env })
+
+  it('routes to the deepest matching folder, not to the first window that mentions it', () => {
+    publish('a', { url: 'http://127.0.0.1:5001', token: 'tok-a', folders: [repoA], focusedAt: 5 })
+    publish('b', { url: 'http://127.0.0.1:5002', token: 'tok-b', folders: [nested], focusedAt: 1 })
+    // A session inside the sub-package belongs to the sub-package window even
+    // though the outer window is the focused one: focus only breaks ties.
+    expect(resolve(join(nested, 'src', 'app.ts'))).toEqual({ url: 'http://127.0.0.1:5002', token: 'tok-b', reason: 'folder' })
+    // A sibling path of the same repo belongs to the outer window.
+    expect(resolve(join(repoA, 'docs', 'note.md'))).toEqual({ url: 'http://127.0.0.1:5001', token: 'tok-a', reason: 'folder' })
+    // A sibling FOLDER whose name merely starts with the other's is not inside
+    // it: `repo-a` must not swallow `repo-a-b`, or one window hijacks its
+    // neighbour's sessions on a prefix that means nothing.
+    publish('ab', { url: 'http://127.0.0.1:5003', token: 'tok-ab', folders: [`${repoA}-b`], focusedAt: 0 })
+    expect(resolve(`${repoA}-b`, {})).toEqual({ url: 'http://127.0.0.1:5003', token: 'tok-ab', reason: 'folder' })
+    expect(resolve(join(repoA, 'docs', 'note.md'))).toEqual({ url: 'http://127.0.0.1:5001', token: 'tok-a', reason: 'folder' })
+    expect(resolve(join(nested, 'src', 'app.ts'))).toEqual({ url: 'http://127.0.0.1:5002', token: 'tok-b', reason: 'folder' })
+  })
+
+  it('breaks an equal-length match, and a request with no folder, on the last focus', () => {
+    publish('a', { url: 'http://127.0.0.1:5001', token: 'tok-a', folders: [repoA], focusedAt: 100 })
+    publish('b', { url: 'http://127.0.0.1:5002', token: 'tok-b', folders: [repoA], focusedAt: 200 })
+    expect(resolve(join(repoA, 'x.ts')).token).toBe('tok-b')
+    expect(resolve().token).toBe('tok-b')
+    // The entry a window rewrote when the user clicked into it is the one that
+    // answers, which is the whole reason `focusedAt` exists.
+    publish('a', { url: 'http://127.0.0.1:5001', token: 'tok-a', folders: [repoA], focusedAt: 300 })
+    expect(resolve(join(repoA, 'x.ts')).token).toBe('tok-a')
+    expect(resolve(repoB).token).toBe('tok-a')
+    // No cwd at all (a status ping, a boot listing) is the folder-less case.
+    expect(resolve(undefined).token).toBe('tok-a')
+  })
+
+  it('never dials a window whose process is gone, even when it owns the folder', () => {
+    // A closed window leaves its file behind with a live-looking port number
+    // and a real token; a dead pid is the only honest proof it is not coming.
+    publish('gone', { pid: DEAD, url: 'http://127.0.0.1:5001', token: 'tok-a', folders: [repoA], focusedAt: 9999 })
+    publish('live', { url: 'http://127.0.0.1:5002', token: 'tok-b', folders: [repoB] })
+    expect(resolve(join(repoA, 'x.ts'))).toEqual({ url: 'http://127.0.0.1:5002', token: 'tok-b', reason: 'focus' })
+  })
+
+  it('ranks every live window: folder matches deepest first, then focus, then the environment', () => {
+    // The callers walk this list until somebody ANSWERS, so the order IS the
+    // failover policy. A deaf winner must never be the last window tried.
+    publish('outer', { url: 'http://127.0.0.1:5001', token: 'tok-outer', folders: [repoA], focusedAt: 500 })
+    publish('nested', { url: 'http://127.0.0.1:5002', token: 'tok-nested', folders: [nested], focusedAt: 1 })
+    publish('elsewhere', { url: 'http://127.0.0.1:5003', token: 'tok-else', folders: [repoB], focusedAt: 900 })
+    const env = { VLLMC_EDITOR_URL: 'http://127.0.0.1:5099', VLLMC_EDITOR_TOKEN: 'tok-env' }
+    expect(
+      ranked(join(nested, 'src', 'app.ts'), env).map((c) => [c.token, c.reason]),
+    ).toEqual([
+      ['tok-nested', 'folder'],
+      ['tok-outer', 'folder'],
+      ['tok-else', 'focus'],
+      ['tok-env', 'env'],
+    ])
+    // No folder in play: the last-focused window leads, and the environment
+    // still never outranks a window that is actually running.
+    expect(ranked(undefined, env).map((c) => c.token)).toEqual(['tok-else', 'tok-outer', 'tok-nested', 'tok-env'])
+    // A window already listed under this exact URL is not dialed twice: the
+    // environment describes the window that spawned dsh, and that window is in
+    // the phonebook too whenever it got as far as publishing itself.
+    publish('env-twin', { url: 'http://127.0.0.1:5099', token: 'tok-env', folders: [repoA] })
+    expect(ranked(repoA, env).filter((c) => c.url === 'http://127.0.0.1:5099')).toHaveLength(1)
+  })
+
+  it('puts the launch environment last, and reaches it when no window is alive', () => {
+    const env = { VLLMC_EDITOR_URL: 'http://127.0.0.1:5099/', VLLMC_EDITOR_TOKEN: 'tok-env' }
+    expect(resolve(repoA, env)).toEqual({ url: 'http://127.0.0.1:5099', token: 'tok-env', reason: 'env' })
+    publish('gone', { pid: DEAD, url: 'http://127.0.0.1:5001', token: 'tok-a', folders: [repoA] })
+    expect(resolve(repoA, env)).toEqual({ url: 'http://127.0.0.1:5099', token: 'tok-env', reason: 'env' })
+    // Half an environment is no endpoint, and an empty phonebook with no
+    // environment answers `null` so the caller says "nobody home" instead of
+    // guessing a port.
+    expect(resolve(repoA, { VLLMC_EDITOR_URL: 'http://127.0.0.1:5099' })).toBeNull()
+    expect(resolve(repoA)).toBeNull()
+    // One live window outranks the burned-in environment, always.
+    publish('live', { url: 'http://127.0.0.1:5002', token: 'tok-b', folders: [repoA] })
+    expect(resolve(repoA, env)).toEqual({ url: 'http://127.0.0.1:5002', token: 'tok-b', reason: 'folder' })
+  })
+
+  // The drive-letter case is a Windows fact: `normPath` folds case only where the
+  // filesystem is case-insensitive, and a POSIX `path.resolve` would read `g:\repo`
+  // as a relative path. Asserting it on Linux would assert nonsense, so it runs
+  // where it means something.
+  const onWindows = process.platform === 'win32' ? it : it.skip
+  onWindows('folds a Windows drive letter and case, so the same folder is one folder', () => {
+    publish('lower', { url: 'http://127.0.0.1:5001', token: 'tok-lower', folders: ['g:\\repo'], focusedAt: 1 })
+    publish('upper', { url: 'http://127.0.0.1:5002', token: 'tok-upper', folders: ['G:\\Repo\\sub'], focusedAt: 9 })
+    // The nested window owns the deeper folder, spelled with the other case.
+    expect(resolve('G:\\Repo\\sub\\src\\app.ts')).toEqual({ url: 'http://127.0.0.1:5002', token: 'tok-upper', reason: 'folder' })
+    // The outer window still owns everything else under its own spelling.
+    expect(resolve('g:\\repo\\docs\\note.md')).toEqual({ url: 'http://127.0.0.1:5001', token: 'tok-lower', reason: 'folder' })
+    expect(resolve('G:\\REPO\\other')).toEqual({ url: 'http://127.0.0.1:5001', token: 'tok-lower', reason: 'folder' })
+    // A drive root is a folder too: `C:/` normalizes to the bare `C:`, and the
+    // covering test has to put the separator back before comparing.
+    publish('root', { url: 'http://127.0.0.1:5003', token: 'tok-root', folders: ['C:\\'], focusedAt: 0 })
+    expect(resolve('C:\\Users\\someone\\file.txt')).toEqual({ url: 'http://127.0.0.1:5003', token: 'tok-root', reason: 'folder' })
+  })
+
+  it('answers null, never an exception, to a phonebook it cannot read', () => {
+    // This runs inside the dsh process: nothing here may take the harness down.
+    writeFileSync(join(editors, 'torn.json'), '{not json')
+    writeFileSync(join(editors, 'notoken.json'), JSON.stringify({ pid: process.pid, url: 'http://127.0.0.1:5003', folders: [] }))
+    writeFileSync(join(editors, 'nofolders.json'), JSON.stringify({ pid: process.pid, url: 'http://127.0.0.1:5004', token: 't' }))
+    writeFileSync(join(editors, 'zeropid.json'), JSON.stringify({ pid: 0, url: 'http://127.0.0.1:5005', token: 't', folders: [] }))
+    writeFileSync(join(editors, 'array.json'), '[]')
+    writeFileSync(join(editors, 'README.txt'), 'not a window')
+    expect(resolve(repoA)).toBeNull()
+    // A missing directory is the same honest nothing: a dormant harness home.
+    expect(resolveEditorEndpoint({ editorsDir: join(dir, 'nope'), cwd: repoA })).toBeNull()
+  })
+
+  it('reads $DSH_HOME/vllmc/editors, the directory the extension writes', () => {
+    // The two halves must compute the same path independently: the writer knows
+    // its storage directory, the reader only knows the environment dsh got.
+    const home = join(dir, 'home')
+    expect(editorsDirFrom({ DSH_HOME: home })).toEqual(join(home, 'vllmc', 'editors'))
+    expect(editorsDirFrom({ DSH_HOME: '  ' })).toEqual(join(homedir(), '.dsh', 'vllmc', 'editors'))
+    const p = bridgePaths(join(dir, 'storage'))
+    expect(editorsDirFrom({ DSH_HOME: p.root })).toBe(p.editorsDir)
+  })
+})
+
+describe('editor phonebook: what a window publishes about itself (supervisor.ts)', () => {
+  const entry = (over) => ({
+    pid: process.pid,
+    url: 'http://127.0.0.1:6001',
+    token: 'tok-x',
+    folders: [join(dir, 'ws')],
+    focusedAt: 1234,
+    ...over,
+  })
+  function phonebook() {
+    const d = join(dir, 'editors')
+    mkdirSync(d, { recursive: true })
+    return d
+  }
+
+  it('publishes one file per window, atomically, and takes it back on close', () => {
+    const d = phonebook()
+    registerEditorWindow(d, 'win-a', entry({}))
+    expect(JSON.parse(readFileSync(join(d, 'win-a.json'), 'utf8'))).toEqual(entry({}))
+    // A leftover `.tmp` is harmless to a reader, but it is the proof the write
+    // went through the rename and not straight onto the live name.
+    expect(readdirSync(d)).toEqual(['win-a.json'])
+    // The token and the focus stamp rotate every activation and every click:
+    // republishing the same id replaces the entry whole, never appends to it.
+    registerEditorWindow(d, 'win-a', entry({ token: 'tok-rotated', focusedAt: 9999 }))
+    expect(JSON.parse(readFileSync(join(d, 'win-a.json'), 'utf8')).token).toBe('tok-rotated')
+    unregisterEditorWindow(d, 'win-a')
+    expect(existsSync(join(d, 'win-a.json'))).toBe(false)
+    // A window that never published, or whose folder is gone, has nothing to
+    // take back — and closing must not be the thing that throws.
+    unregisterEditorWindow(d, 'win-b')
+    unregisterEditorWindow(join(dir, 'no-such-dir'), 'win-b')
+  })
+
+  it('lists every window that can still answer and prunes the ones that cannot', () => {
+    const d = phonebook()
+    registerEditorWindow(d, 'live', entry({}))
+    registerEditorWindow(d, 'gone', entry({ pid: 2147483646, url: 'http://127.0.0.1:6002' }))
+    writeFileSync(join(d, 'torn.json'), '{')
+    writeFileSync(join(d, 'notes.txt'), 'not a window')
+    expect(listLiveEditorWindows(d).map((w) => w.id)).toEqual(['live'])
+    // A dead entry still carries a token for a port nobody owns, and a future
+    // process can take that port: this pass is the only thing that ever removes it.
+    expect(existsSync(join(d, 'gone.json'))).toBe(false)
+    expect(existsSync(join(d, 'torn.json'))).toBe(false)
+    expect(existsSync(join(d, 'notes.txt'))).toBe(true)
+    // The asking window is not another window, and no folder is nobody.
+    registerEditorWindow(d, 'me', entry({ url: 'http://127.0.0.1:6003' }))
+    expect(listLiveEditorWindows(d, 'me').map((w) => w.id)).toEqual(['live'])
+    expect(listLiveEditorWindows(join(dir, 'nothing-here'))).toEqual([])
+  })
+
+  it('refuses to answer for a phonebook it cannot read', () => {
+    // The disposer that decides "am I the last window out?" reads this list, and
+    // an empty list means it may tree-kill the shared harness. So a directory
+    // that does not exist is an honest `[]`, while a directory that cannot be
+    // READ throws: the caller leaves the harness running rather than act on a
+    // thing it never managed to look at. A file where the folder belongs fails
+    // `readdir` on every platform without needing to win a permissions race.
+    const impostor = join(dir, 'not-a-folder')
+    writeFileSync(impostor, 'a file, not the editors directory')
+    expect(() => listLiveEditorWindows(impostor)).toThrow()
+    expect(listLiveEditorWindows(join(dir, 'nothing-here'))).toEqual([])
+  })
+})
+
+describe('editor tool child: lists one window, dials the caller window', () => {
+  // Named breakage: the tool LIST is identical in every window, so a mount that
+  // lists once and dials that same address forever silently runs builds, terminal
+  // commands and file opens in the wrong editor. The executor must re-resolve.
+  const TOOL = 'run_terminal'
+  let servers = []
+  let editors = ''
+  let sessions = {}
+  let folderA = ''
+  let folderB = ''
+
+  beforeEach(() => {
+    editors = join(dir, 'vllmc', 'editors')
+    mkdirSync(editors, { recursive: true })
+    folderA = join(dir, 'ws-a')
+    folderB = join(dir, 'ws-b')
+    mkdirSync(join(dir, 'active'), { recursive: true })
+    sessions = { 's-a': folderA, 's-b': folderB }
+  })
+  afterEach(() => {
+    for (const s of servers) s.close()
+    servers = []
+  })
+
+  /** A live VS Code window: a real ControlServer plus its phonebook entry. */
+  async function window(id, folders, focusedAt, toolNames = [TOOL], run) {
+    const token = `tok-${id}`
+    const stats = { resolve: 0, run: 0 }
+    const server = new ControlServer({
+      token,
+      activeDir: join(dir, 'active'),
+      mcp: {
+        serverInfo: { name: `win-${id}`, version: '1' },
+        tools: () => {
+          stats.resolve++
+          return toolNames.map((name) => ({
+            name,
+            description: `the ${id} ${name}`,
+            inputSchema: { type: 'object', properties: { command: { type: 'string' } } },
+            run:
+              run ??
+              (async (args) => {
+                stats.run++
+                return { text: `${id}:${args.command}` }
+              }),
+          }))
+        },
+      },
+      log: { info() {}, warn() {} },
+    })
+    const url = await server.listen()
+    servers.push(server)
+    registerEditorWindow(editors, id, { pid: process.pid, url, token, folders, focusedAt })
+    return stats
+  }
+
+  /**
+   * A window that answers JSON-RPC the wrong way: it lists the tool, then meets
+   * every call with an RPC-level `error`. No `ControlServer` produces that shape
+   * any more (a tool failure is content, `isError: true`), so only a stale or
+   * foreign listener on the other end of a port does — which is exactly the
+   * window the caller must NOT retry somewhere else.
+   */
+  async function brokenRpcWindow(id, focusedAt) {
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => {
+        body += chunk
+      })
+      req.on('end', () => {
+        let method = ''
+        try {
+          method = JSON.parse(body).method
+        } catch {
+          /* answered below as a call */
+        }
+        const payload =
+          method === 'tools/list'
+            ? { jsonrpc: '2.0', id: 1, result: { tools: [{ name: TOOL, description: `the ${id} ${TOOL}`, inputSchema: { type: 'object' } }] } }
+            : { jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'internal boom' } }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(payload))
+      })
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const bound = server.address()
+    const url = `http://127.0.0.1:${typeof bound === 'object' && bound ? bound.port : 0}`
+    servers.push({ close: () => { server.closeAllConnections?.(); server.close() } })
+    registerEditorWindow(editors, id, { pid: process.pid, url, token: `tok-${id}`, folders: [], focusedAt })
+    return url
+  }
+
+  function host() {
+    const registered = new Map()
+    const warns = []
+    const infos = []
+    const debugs = []
+    const disposers = []
+    const ctx = {
+      tools: {
+        register: (tool) => {
+          registered.set(tool.name, tool)
+          return () => registered.delete(tool.name)
+        },
+      },
+      workingDirectory: { get: (session) => sessions[session] },
+      logger: { warn: (m) => warns.push(m), info: (m) => infos.push(m), debug: (m) => debugs.push(m) },
+      effect: (fn) => {
+        const dispose = fn()
+        if (typeof dispose === 'function') disposers.push(dispose)
+      },
+    }
+    return { ctx, registered, warns, infos, debugs, disposers }
+  }
+
+  it('mounts the window tools it listed as mcp__vllmc_editor__*', async () => {
+    const focused = await window('b', [folderB], 200)
+    const other = await window('a', [folderA], 100)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    // The only way this map filled is a real `tools/list` round trip carrying
+    // the bearer token: ControlServer answers 401 without it and the child
+    // would have logged "not mounted" and registered nothing.
+    expect([...hostA.registered.keys()]).toEqual([`mcp__vllmc_editor__${TOOL}`])
+    // Boot asks the window the user last focused, and only that window.
+    expect(focused.resolve).toBe(1)
+    expect(other.resolve).toBe(0)
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+    expect(tool.description).toBe(`the b ${TOOL}`)
+    expect(tool.parameters).toEqual({ type: 'object', properties: { command: { type: 'string' } } })
+    // Ten minutes: one call can be a full `npm run build` or a terminal command
+    // the user watched finish, and a tool killed mid-compile is a lie about the
+    // build, so the child states its own budget instead of taking dsh's default.
+    expect(tool.timeoutMs).toBe(600_000)
+    expect(hostA.warns).toEqual([])
+    expect(hostA.infos.some((m) => m.includes('mounted'))).toBe(true)
+  })
+
+  it('runs each call in the window the calling session works in', async () => {
+    const a = await window('a', [folderA], 100)
+    const b = await window('b', [folderB], 200)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+
+    // Boot listed the focused window; neither window has RUN anything yet.
+    expect([a.run, b.run]).toEqual([0, 0])
+    // A session of folder B calls the tool: it must land in window B even
+    // though window B was never the one that composed the profile.
+    const fromB = await tool.execute({ command: 'npm test' }, { agent: { session: 's-b' } })
+    expect(fromB).toEqual({ text: 'b:npm test' })
+    expect([a.run, b.run]).toEqual([0, 1])
+    // And the other session still gets its own window, one shared dsh aside.
+    const fromA = await tool.execute({ command: 'npm run build' }, { agent: { session: 's-a' } })
+    expect(fromA).toEqual({ text: 'a:npm run build' })
+    expect([a.run, b.run]).toEqual([1, 1])
+    // A session with no readable directory falls to the focused window rather
+    // than failing the tool the user is standing in front of.
+    delete sessions['s-a']
+    delete sessions['s-b']
+    expect(await tool.execute({ command: 'ls' }, { agent: { session: 'gone' } })).toEqual({ text: 'b:ls' })
+    expect([a.run, b.run]).toEqual([1, 2])
+  })
+
+  it('says so and mounts nothing when no editor answers', async () => {
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    expect(hostA.registered.size).toBe(0)
+    expect(hostA.warns.join(' ')).toContain('no open VS Code window')
+
+    // A window that is listed but deaf (its port moved) is the same honest
+    // nothing: no tools, ONE warning naming how many windows were tried, and no
+    // exception into dsh's fiber. The per-candidate detail is debug, not a wall
+    // of warnings.
+    const deaf = join(dir, 'deaf')
+    mkdirSync(deaf, { recursive: true })
+    registerEditorWindow(deaf, 'gone', {
+      pid: process.pid,
+      url: 'http://127.0.0.1:1',
+      token: 'tok-deaf',
+      folders: [],
+      focusedAt: 1,
+    })
+    registerEditorWindow(deaf, 'alsogone', {
+      pid: process.pid,
+      url: 'http://127.0.0.1:2',
+      token: 'tok-deaf-2',
+      folders: [],
+      focusedAt: 2,
+    })
+    const hostB = host()
+    await applyEditorTools(hostB.ctx, { editorsDir: deaf })
+    expect(hostB.registered.size).toBe(0)
+    expect(hostB.warns).toHaveLength(1)
+    expect(hostB.warns[0]).toContain('none of the 2 editor window(s)')
+    expect(hostB.debugs.join(' ')).toContain('http://127.0.0.1:1')
+  })
+
+  it('mounts from the healthy window when the focused winner is deaf, and fails over per call', async () => {
+    // Named breakage: an entry is a self-claim. The window the user focused last
+    // can be mid-close with its port already gone, and a tool child that dials
+    // only the winner mounts nothing — or mounts tools that always answer "no
+    // editor window" — while a live editor sits in the next file.
+    const healthy = await window('live', [folderB], 100)
+    registerEditorWindow(editors, 'deaf-winner', {
+      pid: process.pid,
+      url: 'http://127.0.0.1:1',
+      token: 'tok-deaf',
+      folders: [],
+      // The higher focus on purpose: this is the window the ranking picks first.
+      focusedAt: 9_000,
+    })
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    expect([...hostA.registered.keys()]).toEqual([`mcp__vllmc_editor__${TOOL}`])
+    expect(hostA.warns).toEqual([])
+    expect(healthy.resolve).toBe(1)
+    expect(hostA.debugs.join(' ')).toContain('http://127.0.0.1:1')
+
+    // A session whose folder matches NOTHING routes by focus, so the executor
+    // dials the deaf winner first and must land in the healthy window anyway.
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+    expect(await tool.execute({ command: 'ls' }, { agent: { session: 'unknown' } })).toEqual({ text: 'live:ls' })
+    expect(healthy.run).toBe(1)
+    // The chosen candidate is said at debug with the reason it was chosen.
+    expect(hostA.debugs.join(' ')).toMatch(/focus window at http:\/\/127\.0\.0\.1:\d+/)
+  })
+
+  it('answers every candidate being deaf as tool text, never as a thrown hang', async () => {
+    // Mounting needs an answer, so this window is live at mount time and deaf by
+    // the time the call runs: the ordinary shape of an editor that closed while a
+    // session was still holding the tool.
+    await window('live', [folderA], 500)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+    registerEditorWindow(editors, 'live', {
+      pid: process.pid,
+      url: 'http://127.0.0.1:1',
+      token: 'tok-stale',
+      folders: [folderA],
+      focusedAt: 500,
+    })
+    const outcome = await tool.execute({ command: 'ls' }, { agent: { session: 's-a' } })
+    expect(outcome.isError).toBe(true)
+    expect(outcome.text).toContain('No reachable editor window could run')
+  })
+
+  it('throws a JSON-RPC error instead of failing over, and passes isError through as content', async () => {
+    // Two different "no"s. A JSON-RPC `error` means the WINDOW ANSWERED and
+    // refused: retrying the next window would run a command the user was refused
+    // for, in an editor they did not ask in. An `isError` result is the tool's
+    // own failure, and travels to the model as text.
+    await brokenRpcWindow('refusing', 9_000)
+    const healthy = await window('live', [], 100)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+    await expect(tool.execute({ command: 'npm test' }, {})).rejects.toThrow(/internal boom/)
+    expect(healthy.run).toBe(0)
+
+    const grumpy = await window('grumpy', [], 99_000, [TOOL], async () => ({ text: 'the user said no', isError: true }))
+    const hostB = host()
+    await applyEditorTools(hostB.ctx, { editorsDir: editors })
+    expect(hostB.registered.get(`mcp__vllmc_editor__${TOOL}`).description).toBe(`the grumpy ${TOOL}`)
+    expect(await hostB.registered.get(`mcp__vllmc_editor__${TOOL}`).execute({ command: 'rm -rf' }, {})).toEqual({
+      text: 'the user said no',
+      isError: true,
+    })
+    expect(grumpy.resolve).toBeGreaterThan(0)
+  })
+
+  it('rolls the whole generation back when registration dies halfway', async () => {
+    // A reload that overtakes the `tools/list` await leaves the fiber dead while
+    // its registrations are being written; a half-mounted set would have the
+    // model calling tools whose executor is gone, so nothing may survive.
+    await window('a', [folderA], 1, ['first_tool', 'second_tool'])
+    const hostA = host()
+    let seen = 0
+    hostA.ctx.tools.register = (tool) => {
+      seen++
+      // A rejected registration mounts nothing, the way cordis refuses it.
+      if (seen > 1) throw new Error('fiber gone')
+      hostA.registered.set(tool.name, () => hostA.registered.delete(tool.name))
+      return () => hostA.registered.delete(tool.name)
+    }
+    await expect(applyEditorTools(hostA.ctx, { editorsDir: editors })).resolves.toBeUndefined()
+    // Two tools offered, so the second registration is the one that died: the
+    // first must be rolled back with it.
+    expect(seen).toBe(2)
+    expect(hostA.registered.size).toBe(0)
+    expect(hostA.warns.join(' ')).toContain('registration failed')
+  })
+
+  it('unregisters the tools when the fiber is torn down', async () => {
+    await window('a', [folderA], 1)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    expect(hostA.registered.size).toBe(1)
+    for (const dispose of hostA.disposers) dispose()
+    expect(hostA.registered.size).toBe(0)
+  })
+})
+
+describe('the downgrade guard: an old window cannot restage a newer core', () => {
+  // Named breakage: a window restored from a previous install holds the previous
+  // build's compiled core in memory. Staging it over the trees a newer window
+  // wrote downgrades the core the RUNNING harness imports per request, and the
+  // stale window then blames the harness. The stamp decides, and the only fix it
+  // can offer is a reload of the stale window.
+  it('orders releases, prereleases and build metadata the way semver does', () => {
+    expect(isOlderVersion('1.40.6', '1.40.7')).toBe(true)
+    expect(isOlderVersion('1.40.7', '1.40.6')).toBe(false)
+    expect(isOlderVersion('1.40.6', '1.40.6')).toBe(false)
+    expect(isOlderVersion('1.40.6', '1.41.0')).toBe(true)
+    expect(isOlderVersion('0.9.9', '1.0.0')).toBe(true)
+    // A prerelease is a draft of its release, so it is OLDER than the release.
+    expect(isOlderVersion('1.41.0-rc.1', '1.41.0')).toBe(true)
+    expect(isOlderVersion('1.41.0', '1.41.0-rc.1')).toBe(false)
+    expect(isOlderVersion('1.41.0-rc.1', '1.41.0-rc.2')).toBe(true)
+    // `+build` says nothing about order.
+    expect(isOlderVersion('1.41.0+build.9', '1.41.0')).toBe(false)
+    // Whitespace is noise; a version neither side can read says nothing, and
+    // "says nothing" never destroys a newer install.
+    expect(isOlderVersion(' 1.40.6 ', '1.40.7')).toBe(true)
+    expect(isOlderVersion('nightly-2026-12-13', '1.40.7')).toBe(false)
+    expect(isOlderVersion('1.40.7', '')).toBe(false)
+    expect(isOlderVersion('', '')).toBe(false)
   })
 })

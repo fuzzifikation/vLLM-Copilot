@@ -104,6 +104,111 @@ export function clearPidRecord(pidFile: string): void {
   }
 }
 
+/**
+ * The editor phonebook: one file per OPEN EDITOR WINDOW, beside the pid record
+ * and readable by the dsh process (`dsh/plugin/editor-registry.js` consumes it).
+ * One shared harness serves every window, so a harness-side editor action needs
+ * to know which window to ask, and the answer changes with the user's focus and
+ * with the folder a session runs in. The window that wrote the file is alive by
+ * construction, which is also what makes a stale entry detectable: a dead pid is
+ * a window that closed without getting to unregister itself.
+ */
+export interface EditorWindowEntry {
+  pid: number
+  /** Loopback control URL of this window, no trailing slash. */
+  url: string
+  /** Bearer token of this window's control channel. */
+  token: string
+  /** Workspace folders as the editor reports them (may be empty: no folder open). */
+  folders: string[]
+  /** When this window last had the user's attention; routing ties break on it. */
+  focusedAt: number
+}
+
+/** Publish (or refresh) this window's phonebook entry. Atomic: a reader never sees a half file. */
+export function registerEditorWindow(editorsDir: string, windowId: string, entry: EditorWindowEntry): void {
+  mkdirSync(editorsDir, { recursive: true })
+  const file = path.join(editorsDir, `${windowId}.json`)
+  const tmp = `${file}.tmp`
+  try {
+    // The token is a credential: owner-only, where the platform honors the mode.
+    writeFileSync(tmp, `${JSON.stringify(entry, null, 2)}\n`, isWindows ? undefined : { mode: 0o600 })
+    renameSync(tmp, file)
+  } catch (err) {
+    // A failed rename leaves the tmp holding a live bearer token for a port
+    // nothing will ever serve again. Readers skip it — it is not a `.json` name —
+    // but a credential rotting in the harness home because this window gave up
+    // halfway is not how a phonebook is allowed to fail.
+    try {
+      unlinkSync(tmp)
+    } catch {
+      /* nothing was written, or somebody else cleared it */
+    }
+    throw err
+  }
+}
+
+/** Take this window out of the phonebook. Called from dispose(); a crash leaves the pid prune to do it. */
+export function unregisterEditorWindow(editorsDir: string, windowId: string): void {
+  try {
+    unlinkSync(path.join(editorsDir, `${windowId}.json`))
+  } catch {
+    /* never published, or already pruned */
+  }
+}
+
+/**
+ * Every window still able to serve an editor request, `excludeWindowId` aside.
+ * Files whose pid died are unlinked on the way through: they hold a token for a
+ * port nobody owns any more, and this is the only pass that ever looks at them.
+ *
+ * A directory that does not exist is an honest empty phonebook. A directory this
+ * window cannot READ (`EPERM`/`EACCES`, a scanner holding the tree, a network
+ * home mid-disconnect) THROWS, because the caller decides with this list whether
+ * it is the last window out: mistaking "I could not look" for "nobody else is
+ * here" is how a window tree-kills the harness another window is serving its
+ * user with.
+ */
+export function listLiveEditorWindows(editorsDir: string, excludeWindowId?: string): Array<{ id: string; entry: EditorWindowEntry }> {
+  let names: string[]
+  try {
+    names = readdirSync(editorsDir).filter((name) => name.endsWith('.json'))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw err
+  }
+  const live: Array<{ id: string; entry: EditorWindowEntry }> = []
+  for (const name of names) {
+    const id = name.slice(0, -'.json'.length)
+    const file = path.join(editorsDir, name)
+    let entry: EditorWindowEntry | undefined
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<EditorWindowEntry>
+      if (Number.isInteger(raw.pid) && (raw.pid ?? 0) > 0 && typeof raw.url === 'string' && raw.url && typeof raw.token === 'string' && raw.token) {
+        entry = {
+          pid: raw.pid as number,
+          url: raw.url,
+          token: raw.token,
+          folders: Array.isArray(raw.folders) ? raw.folders.filter((f): f is string => typeof f === 'string') : [],
+          focusedAt: typeof raw.focusedAt === 'number' ? raw.focusedAt : 0,
+        }
+      }
+    } catch {
+      /* torn or hand-edited file: treated exactly like a dead window */
+    }
+    if (entry === undefined || !isProcessAlive(entry.pid)) {
+      try {
+        unlinkSync(file)
+      } catch {
+        /* somebody else is pruning too */
+      }
+      continue
+    }
+    if (id !== excludeWindowId) live.push({ id, entry })
+  }
+  return live
+}
+
 function terminateOnce(pid: number, force: boolean): boolean {
   try {
     if (isWindows) {
@@ -438,11 +543,23 @@ export class Supervisor {
   }
 
   /**
-   * Forget a borrowed harness WITHOUT touching it: this window never spawned
-   * it, so no kill, no pid clear, no sweep. Sweeping would kill the owner's
-   * detached server just because a borrowing window closed.
+   * Forget the harness this window holds WITHOUT touching it: no kill, no pid
+   * clear, no sweep. Both owners use it. A borrowing window never spawned the
+   * process, so sweeping the home would kill the owner's detached server just
+   * because a borrower closed. The window that SPAWNED it uses this too, when it
+   * is closing while another window is still listed: the harness is shared, and
+   * shutting one window is not a shutdown order for somebody else's agent.
+   *
+   * Everything this window owned around the process goes: the profile watch (a
+   * watcher on a window that is gone would notify nobody) and the state that
+   * makes `running`/`adopted` claim a process this supervisor no longer answers
+   * for. `stopping` is set so a later exit of a spawned child is a deliberate
+   * handover, never the "exited on its own" alarm at a window that already left.
    */
   release(): void {
+    this.closeProfileWatcher()
+    this.stopping = true
+    this.child = undefined
     this.adoptedPid = undefined
     this.url = undefined
   }
@@ -590,18 +707,18 @@ export class Supervisor {
     }
 
     const exited = new Promise<{ code: number | null; signal: string | null; owned: boolean }>((resolve) => {
-      child.on('exit', (code, signal) => {
+      // Only this generation's fields: after `release()` this window may own a
+      // different child, and the old process dying afterwards must not blind it.
+      const settle = (code: number | null, signal: string | null): void => {
         const owned = clearOwnPidRecord()
-        this.child = undefined
-        this.url = undefined
+        if (this.child === child) {
+          this.child = undefined
+          this.url = undefined
+        }
         resolve({ code, signal, owned })
-      })
-      child.on('error', () => {
-        const owned = clearOwnPidRecord()
-        this.child = undefined
-        this.url = undefined
-        resolve({ code: -1, signal: 'spawn-error', owned })
-      })
+      }
+      child.on('exit', (code, signal) => settle(code, signal))
+      child.on('error', () => settle(-1, 'spawn-error'))
     })
     this.exitPromise = exited
 

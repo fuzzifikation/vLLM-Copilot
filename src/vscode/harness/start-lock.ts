@@ -51,7 +51,48 @@ export type StartLockOutcome =
   | { kind: 'adopt'; record: PidRecord }
   | { kind: 'busy' }
 
+/** A lock whose live holder held it this long is presumed wedged (15 min). */
+export const DEFAULT_STALE_MS = 900_000
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Is another window's start still in flight? `true` means a holder that is
+ * neither this process, nor dead, nor older than the generous cold-prepare
+ * budget — the one state in which deleting the harness home or sweeping
+ * processes would kill somebody's boot. A lock this process itself holds is not
+ * "held by another window": every caller here is a UI action that may well run
+ * after its own prepare took the lock.
+ *
+ * The two answers are not symmetric, so the two failure modes are handled
+ * apart. No lock file (`ENOENT`) is the ordinary case — a window that never
+ * started anything — and saying `false` there is what lets the first Uninstall
+ * on a fresh install work. A lock file this call cannot READ (`EPERM`/`EBUSY`/
+ * `EACCES`: Windows slaps those on a file another process is opening or
+ * replacing) says nothing about who holds it, and "says nothing" must never
+ * destroy: it answers `true`, which costs the user a retry message instead of a
+ * delete that walks into a live window's prepare.
+ */
+export function isStartLockHeld(lockFile: string, staleMs = DEFAULT_STALE_MS, selfPid = process.pid): boolean {
+  let raw: string
+  try {
+    raw = readFileSync(lockFile, 'utf8')
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+  let mtime: number
+  try {
+    mtime = statSync(lockFile).mtimeMs
+  } catch (err) {
+    // The same rule one syscall later: the file vanished between the two reads
+    // (`ENOENT`, the holder released it), so nobody holds anything; any other
+    // failure is a lock this call cannot date, which is a lock to respect.
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+  const pid = Number.parseInt(raw.trim(), 10)
+  if (!Number.isInteger(pid) || pid === selfPid || !isProcessAlive(pid)) return false
+  return Date.now() - mtime <= staleMs
+}
 
 /**
  * Wait for the right to start a harness. Returns 'adopt' when a harness worth
@@ -63,7 +104,7 @@ export async function acquireStartLock(opts: StartLockOptions): Promise<StartLoc
   const holderPid = opts.holderPid ?? process.pid
   const waitMs = opts.waitMs ?? 600_000
   const pollMs = opts.pollMs ?? 250
-  const staleMs = opts.staleMs ?? 900_000
+  const staleMs = opts.staleMs ?? DEFAULT_STALE_MS
   const deadline = Date.now() + waitMs
 
   for (;;) {
@@ -118,7 +159,14 @@ export async function acquireStartLock(opts: StartLockOptions): Promise<StartLoc
       const raw = Number.parseInt(readFileSync(opts.lockFile, 'utf8').trim(), 10)
       holderAlive = Number.isInteger(raw) && isProcessAlive(raw)
     } catch {
-      continue // the holder released between our failed create and the stat
+      // The holder released between our failed create and the stat — or the
+      // read itself failed (Windows says EPERM/EBUSY on a file another process
+      // is replacing). Either way this is a WAIT, not a spin: without the sleep
+      // and the deadline a lock that stays unreadable would burn a core here
+      // forever instead of ever answering 'busy'.
+      if (Date.now() >= deadline) return { kind: 'busy' }
+      await sleep(pollMs)
+      continue
     }
     if (!holderAlive || Date.now() - mtime > staleMs) {
       try {

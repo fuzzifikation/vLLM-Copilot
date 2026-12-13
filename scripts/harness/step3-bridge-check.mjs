@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { bridgePaths, ensureBridgeDirs } from '../../out/vscode/harness/paths.js'
 import { Bridge } from '../../out/vscode/harness/bridge.js'
 import { isProcessAlive } from '../../out/vscode/harness/ingest.js'
-import { classifyPidRecord, probeHarness } from '../../out/vscode/harness/supervisor.js'
+import { classifyPidRecord, probeHarness, registerEditorWindow } from '../../out/vscode/harness/supervisor.js'
 import { startDemoBackend } from '../../test/harness/demo-backend.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
 
@@ -83,6 +83,15 @@ const backend = await startDemoBackend({ models: [{ id: WIRE_MODEL, max_model_le
 const paths = bridgePaths(work)
 ensureBridgeDirs(paths)
 
+// The rail owns its child environment. A terminal opened inside a VS Code window
+// running this extension inherits that process's `VLLMC_*` overrides, and the
+// first one is the developer's LIVE snapshot: the harness this rail spawns would
+// then drive a real registry instead of the rail's and refuse the rail's own
+// model. A gate that inherits the machine's state is not a gate.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('VLLMC_')) delete process.env[key]
+}
+
 // Two real folders, because the workspace handoff has to name a directory dsh
 // can `realpath` and stat: it refuses anything that is not there.
 const workspaceA = path.join(work, 'ws-a')
@@ -90,20 +99,44 @@ const workspaceB = path.join(work, 'ws-b')
 mkdirSync(workspaceA, { recursive: true })
 mkdirSync(workspaceB, { recursive: true })
 
-// Stub editor MCP endpoint: the rail has no VS Code, so this stands in for
-// the extension control channel. What it PROVES is the composition question:
-// the generated overlay must give the upstream `dsh-mcp-client` a URL and
-// bearer token that dsh actually resolves and starts as a preset child, and
-// the handshake must arrive here carrying that token. Wrong indent, wrong
-// package name, or a dangling import all land here as a timeout.
-const mcpStub = { hits: { initialize: 0, toolsList: 0, unauthorized: 0 }, token: randomUUID() }
+// Stub editor control channel: the rail has no VS Code, so this stands in for the
+// window ControlServer. What it PROVES is the phonebook question end to end: our
+// own `dsh-adapter-vllmc/editor-tools` child has to resolve the target window
+// from `$DSH_HOME/vllmc/editors`, list its tools over MCP carrying THAT window's
+// bearer token, and leave the other live window's channel untouched. A wrong
+// package name, a dangling import, or a resolver that dials the wrong window all
+// land here — as a timeout, or as a count that should have stayed zero.
+//
+// Three credentials answer on this one socket, and the bearer IS the identity of
+// whichever path supplied it: the focused window's phonebook entry, the UNFOCUSED
+// window's entry, and the `VLLMC_EDITOR_URL`/`_TOKEN` the supervisor drops into
+// dsh's environment as a fallback. Every request is served, so the counts say
+// exactly which route the credential came from: a mount that answered out of the
+// environment instead of the phonebook looks identical anywhere else.
+const mcpStub = {
+  token: randomUUID(), // the window the phonebook says the user is looking at
+  otherToken: randomUUID(), // a second live window nobody asked to talk to
+  envToken: randomUUID(), // the launch-environment fallback credential
+  hits: { initialize: 0, toolsList: 0, toolsCall: 0, ping: 0, unauthorized: 0, otherWindow: 0, envFallback: 0 },
+}
+const EDITOR_TOOL = {
+  name: 'rail_editor_probe',
+  description: 'A rail stand-in for one real editor tool.',
+  inputSchema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: false },
+}
 const stub = createServer((req, res) => {
+  const bearer = req.headers.authorization
+  const dialed =
+    bearer === `Bearer ${mcpStub.token}` ? 'own' : bearer === `Bearer ${mcpStub.otherToken}` ? 'other' : bearer === `Bearer ${mcpStub.envToken}` ? 'env' : 'none'
+  if (dialed === 'other') mcpStub.hits.otherWindow++
+  if (dialed === 'env') mcpStub.hits.envFallback++
   if (req.url === '/v1/ping' && req.method === 'GET') {
-    if (req.headers.authorization !== `Bearer ${mcpStub.token}`) {
+    if (dialed === 'none') {
       mcpStub.hits.unauthorized++
       res.writeHead(401).end()
       return
     }
+    mcpStub.hits.ping++
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ ok: true, product: 'vllm-copilot-bridge', openFilesInEditor: 'code' }))
     return
@@ -119,7 +152,7 @@ const stub = createServer((req, res) => {
   let body = ''
   req.on('data', (c) => (body += c))
   req.on('end', () => {
-    if (req.headers.authorization !== `Bearer ${mcpStub.token}`) {
+    if (dialed === 'none') {
       mcpStub.hits.unauthorized++
       res.writeHead(401).end()
       return
@@ -139,10 +172,15 @@ const stub = createServer((req, res) => {
       msg.method === 'initialize'
         ? { protocolVersion: msg.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'rail-mcp-stub', version: '0' } }
         : msg.method === 'tools/list'
-          ? { tools: [] }
-          : {}
+          ? // NOT empty: a window with no tools mounts no tools, and a rail that
+            // certifies a mount with nothing in it certifies a dead bar.
+            { tools: [EDITOR_TOOL] }
+          : msg.method === 'tools/call'
+            ? { content: [{ type: 'text', text: `rail editor tool ran: ${msg.params?.name ?? '?'}` }] }
+            : {}
     if (msg.method === 'initialize') mcpStub.hits.initialize++
     if (msg.method === 'tools/list') mcpStub.hits.toolsList++
+    if (msg.method === 'tools/call') mcpStub.hits.toolsCall++
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
   })
@@ -211,11 +249,34 @@ function makeBridge(editorFolder) {
     }),
     choices: () => ({ defaultModelId: MODEL_ID, drainTimeoutMs: 5000 }),
     recordUsage: (records) => recordSink(records),
-    controlEndpoint: () => ({ url: stubUrl, token: mcpStub.token }),
+    // Its PRESENCE is what makes the bridge mount the editor tool child at all
+    // (a headless prepare composes no editor mount); its value travels only into
+    // dsh's environment as the fallback credential, which the certification below
+    // counts and requires to stay unused: the phonebook is what must answer.
+    controlEndpoint: () => ({ url: stubUrl, token: mcpStub.envToken }),
   })
 }
 
 const bridge = makeBridge(workspaceA)
+// The editor phonebook, published exactly the way the extension publishes it —
+// and BEFORE the spawn, because a window's control channel exists before its
+// harness does: one file per VS Code window carrying that window's pid, control
+// URL, its OWN bearer token, and the folders it has open. Two windows, because a
+// one-entry phonebook cannot tell a router from a hard-coded URL.
+registerEditorWindow(paths.editorsDir, 'rail-window-a', {
+  pid: process.pid,
+  url: stubUrl,
+  token: mcpStub.token,
+  folders: [workspaceA],
+  focusedAt: Date.now(),
+})
+registerEditorWindow(paths.editorsDir, 'rail-window-b', {
+  pid: process.pid,
+  url: stubUrl,
+  token: mcpStub.otherToken,
+  folders: [workspaceB],
+  focusedAt: Date.now() - 60_000,
+})
 let prepared
 try {
   prepared = await bridge.prepare()
@@ -329,36 +390,59 @@ ok('adoption', 'second window reused the running harness')
   ok('workspace handoff', `both folders registered by dsh itself (${rows().length} row(s), latest folder first), and a re-hand changed nothing on disk`)
 }
 
-// The MCP mount must survive REAL composition, not just overlay text math:
-// dsh has to resolve the generated `vllmc-editor-mcp` preset child (upstream
-// dsh-mcp-client) from the profile graph and that child must dial the URL and
-// token the overlay generated, with the bearer header intact.
+// The editor tool mount must survive REAL composition, not just overlay text
+// math: dsh has to resolve the generated `vllmc-editor-tools` preset child
+// (`dsh-adapter-vllmc/editor-tools`), and that child lists the window's tools by
+// reading the phonebook and dialing the window it found. The profile carries
+// NEITHER an address NOR a credential any more, so this is the only place the
+// whole chain — generated row, package resolve, phonebook read, bearer header —
+// is certified together. Wrong indent, a wrong package name or a dangling import
+// all land here as a timeout; a resolver that picks the wrong window lands here
+// as a dial with the other window's token.
 {
+  const profile = readFileSync(path.join(paths.profile, 'cordis.patch.yml'), 'utf8')
+  // The law the phonebook exists for: one dsh serves every window, so a composed
+  // profile that names one window's loopback port or carries its bearer token
+  // makes that window own every other window's editor.
+  for (const leak of [stubUrl, stubUrl.replace(/^http:\/\//, ''), mcpStub.token, mcpStub.otherToken, 'Bearer', 'authorization']) {
+    if (profile.includes(leak)) fail('the composed profile carries an editor address or credential', { leak })
+  }
   const deadline = Date.now() + 60_000
-  while (mcpStub.hits.initialize === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1000))
-  if (mcpStub.hits.initialize === 0) {
+  while (mcpStub.hits.toolsList === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1000))
+  if (mcpStub.hits.toolsList === 0) {
     await backend.close()
     stub.close()
     fail(
-      'mcp preset child mount',
+      'editor tool mount',
       mcpStub.hits.unauthorized
-        ? 'the harness dialed the editor endpoint WITHOUT a valid bearer token (overlay header wiring broken)'
-        : 'the harness never dialed the editor MCP endpoint (preset child not resolved, or it starts only on session create: re-certify the timing)',
+        ? 'the harness dialed an editor window WITHOUT a valid bearer token (phonebook token or header wiring broken)'
+        : 'the harness never listed the editor window tools (preset child not resolved, or the phonebook unreadable from the dsh process: re-certify the timing)',
     )
   }
-  ok('mcp mount', `initialize x${mcpStub.hits.initialize}, tools/list x${mcpStub.hits.toolsList}, unauthorized ${mcpStub.hits.unauthorized}`)
-  // The counts are the contract, not decoration: an initialize that never
-  // reaches tools/list leaves every editor tool silently dead behind a
-  // healthy-looking bar, and any unauthorized dial means the bearer token
-  // the overlay generated is not the token dsh sends.
-  if (mcpStub.hits.unauthorized > 0) fail('the harness dialed the editor endpoint without a valid bearer token', mcpStub.hits)
-  if (mcpStub.hits.toolsList < 1) fail('the mcp mount initialized but never listed tools: editor tools would be silently dead', mcpStub.hits)
+  // The counts are the contract, not decoration. `tools/list` is the mount: our
+  // child speaks no `initialize`, so a nonzero initialize means the retired
+  // upstream MCP client crept back into the composition, and a dial carrying the
+  // UNFOCUSED window's token means the resolver answered for the wrong window.
+  if (mcpStub.hits.unauthorized > 0) fail('the harness dialed an editor window without a valid bearer token', mcpStub.hits)
+  if (mcpStub.hits.otherWindow > 0) fail('the harness dialed the editor window the user is not looking at', mcpStub.hits)
+  if (mcpStub.hits.envFallback > 0) {
+    fail('the harness answered out of VLLMC_EDITOR_URL/_TOKEN instead of the editor phonebook', mcpStub.hits)
+  }
+  if (mcpStub.hits.initialize > 0) fail('the retired dsh-mcp-client is mounted again: our tool child sends no initialize', mcpStub.hits)
+  ok(
+    'editor tool mount',
+    `tools/list x${mcpStub.hits.toolsList} against the focused window, unauthorized ${mcpStub.hits.unauthorized}, wrong-window ${mcpStub.hits.otherWindow}, out-of-environment ${mcpStub.hits.envFallback}, initialize ${mcpStub.hits.initialize}; the profile carries no address or token`,
+  )
 }
 
 // Editor-open bridge certification: proves both the client bundle is enrolled in
-// `__DSH_BOOT__` and the host route `/api/vllmc.editor-status` reaches the
-// control server via VLLMC_EDITOR_URL/TOKEN (catches upstream DSH API drift).
+// `__DSH_BOOT__` and the host route `/api/vllmc.editor-status` reaches an editor
+// window through the phonebook (catches upstream DSH API drift). A request that
+// names no folder belongs to the window the phonebook says the user last focused,
+// so this is also the second proof that the resolver reads the book: a route
+// falling back to the launch environment would answer with the env token here.
 {
+  const before = { ...mcpStub.hits }
   const baseUrl = url.replace(/\?.*$/, '').replace(/\/$/, '')
   const pageRes = await fetch(url, { redirect: 'manual' })
   const cookie = (pageRes.headers.getSetCookie?.() ?? [])
@@ -380,6 +464,9 @@ ok('adoption', 'second window reused the running harness')
     fail('editor-open host route failed live bridge probe', { status: statusRes.status, body: statusBody })
   }
   ok('editor-open bridge', 'client bundle in __DSH_BOOT__ and /api/vllmc.editor-status reached control channel (mode=code)')
+  if (mcpStub.hits.otherWindow !== before.otherWindow || mcpStub.hits.envFallback !== before.envFallback) {
+    fail('the editor-open route reached its editor window through the wrong credential', { before, after: mcpStub.hits })
+  }
 }
 
 // A pid that is alive but does not answer must never be adopted: that is a

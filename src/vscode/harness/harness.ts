@@ -5,13 +5,21 @@
  */
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
-import { acquireStartLock } from './start-lock.js'
+import { acquireStartLock, isStartLockHeld } from './start-lock.js'
 import { INSTALL_STAMP_FILE, isDshRuntimeInstalled, isSafeVersionSpec } from './runtime.js'
-import { findHarnessProcesses, readPidRecord, probeHarness, sweepDetachedHarnesses } from './supervisor.js'
+import {
+  findHarnessProcesses,
+  listLiveEditorWindows,
+  probeHarness,
+  readPidRecord,
+  registerEditorWindow,
+  sweepDetachedHarnesses,
+  unregisterEditorWindow,
+} from './supervisor.js'
 import { deletableWithin, directorySize, formatBytes, removeTree } from './disk.js'
 import { spawn } from 'node:child_process'
 import { ControlServer } from './control-server.js'
@@ -27,7 +35,8 @@ import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
 import { registerHarnessSessionCommands } from './sessionCommands.js'
 import { registerCopilotCommands } from './copilotCommands.js'
-import { recordExternalRequests } from '../state/externalUsage.js'
+import { getLatestExternalRequest, recordExternalRequests } from '../state/externalUsage.js'
+import { fmtTokPerSec } from '../ui/dashboard.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
 
 const RESTART_DEBOUNCE_MS = 1500
@@ -135,11 +144,30 @@ let panelResources: vscode.Uri
  * Re-handing a folder dsh already registered writes nothing at all.
  */
 let publishWorkspace: (() => void) | undefined
+/**
+ * Arm by activation: give THIS window the control channel the harness dials, and
+ * with it this window's entry in the editor phonebook. The panel doors below are
+ * module-level and cannot reach `ensureControl`, and a tab VS Code restored after
+ * a restart never runs Start - so without this handoff the window shows a live
+ * harness, is not in the book, and every editor tool call it is the answer to
+ * dials somebody else. Best effort by contract: the callers ignore a failure,
+ * exactly as the Start path does.
+ */
+let ensureEditorChannel: (() => Promise<string>) | undefined
+
+/** Best effort, from the panel doors: a panel whose window cannot be dialled is a panel whose editor tools do nothing. */
+function armEditorChannel(): void {
+  if (!ensureEditorChannel) return
+  void ensureEditorChannel().catch((err: Error) => log().warn(`editor control channel did not start: ${err.message}`))
+}
 
 /** The embed proxy is lazy: only a panel or app-window open needs its door. */
 function ensureEmbed(): Promise<string> {
   embed ??= new EmbedProxy({
-    port: vscode.workspace.getConfiguration('vllm-copilot.harness').get<number>('embedPort', 43171),
+    // `0` = ask the OS for a free port, which is what a per-window proxy needs:
+    // a fixed port makes the second window's panel fall back to an ephemeral one
+    // anyway, and hands the first window a URL nobody typed.
+    port: vscode.workspace.getConfiguration('vllm-copilot.harness').get<number>('embedPort', 0),
     log: log(),
     onTitle: (view, title) => {
       for (const panel of harnessPanels) {
@@ -363,6 +391,10 @@ function adoptHarnessPanel(panel: vscode.WebviewPanel, root?: string): void {
       if (r && harnessPanels.has(panel)) panel.webview.html = harnessPanelHtml(r, view, panel.webview)
     })
   }
+  // A window that shows a harness has to be a window the harness can reach. The
+  // restored-tab case is the one that used to come up with no control channel at
+  // all: no Start ran here, so the phonebook never learned this window exists.
+  if (root || knownHarnessUrl) armEditorChannel()
 }
 /**
  * Keep an open panel glued to the live harness. Every state transition
@@ -374,6 +406,10 @@ function syncHarnessPanel(url: string | undefined): void {
   knownHarnessUrl = url ?? knownHarnessUrl
   if (harnessPanels.size === 0 || !url || url === panelHarnessUrl) return
   panelHarnessUrl = url
+  // The harness moved (or this window only just learned about it) while a tab of
+  // ours was open: same rule as adoption - a panel pointing at a live harness is
+  // a window that must now be dialable.
+  armEditorChannel()
   void embedRootFor(url).then((root) => {
     if (root) repaintHarnessPanels(root)
   })
@@ -554,6 +590,35 @@ export async function activateHarness(
     if (/^vscodium/i.test(raw)) return 'VSCodium'
     return raw || 'Editor'
   })()
+  /**
+   * This window's name in the editor phonebook (`$DSH_HOME/vllmc/editors`). One
+   * dsh serves every window, so a harness-side editor action - an
+   * `mcp__vllmc_editor__*` call, a file click in the panel - has to pick which
+   * window to ask, and it picks by the folders below plus `focusedAt`. Refreshed
+   * whenever the control channel starts, the window regains focus, or its folders
+   * change; a window that closes takes its entry with it (and a window that dies
+   * hard is pruned by its dead pid).
+   */
+  const windowId = randomUUID().slice(0, 8)
+  function publishEditorWindow(): void {
+    const url = control?.url
+    // No control channel = nothing reachable at this address. No install = the
+    // harness does not exist on this machine, and the phonebook lives inside
+    // `dsh-home`, which a dormant feature must never create.
+    if (!url || !isInstalled()) return
+    try {
+      registerEditorWindow(paths.editorsDir, windowId, {
+        pid: process.pid,
+        url,
+        token: controlToken,
+        folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+        focusedAt: Date.now(),
+      })
+    } catch (err) {
+      logger.warn(`the editor phonebook entry could not be written (${(err as Error).message}); the harness cannot route to this window`)
+    }
+  }
+
   function ensureControl(): Promise<string> {
     control ??= new ControlServer({
       token: controlToken,
@@ -564,10 +629,18 @@ export async function activateHarness(
       editorName,
       log: logger,
     })
-    controlStart ??= control.listen().catch((err: Error) => {
-      controlStart = undefined
-      throw err
-    })
+    controlStart ??= control
+      .listen()
+      .then((url) => {
+        // A window with a live control channel is a window the harness can
+        // serve, so from this moment it belongs in the phonebook.
+        publishEditorWindow()
+        return url
+      })
+      .catch((err: Error) => {
+        controlStart = undefined
+        throw err
+      })
     return controlStart
   }
 
@@ -698,8 +771,9 @@ export async function activateHarness(
   })
 
   // The panel and window listeners above are module-level and cannot see the
-  // bridge; this is the one handoff they need.
+  // bridge; these are the two handoffs they need.
   publishWorkspace = () => void bridge.useEditorWorkspace()
+  ensureEditorChannel = ensureControl
 
   function readBundledPin(): string {
     // The certified version lives in exactly one file, the same one the node
@@ -758,13 +832,26 @@ export async function activateHarness(
     // exactly when there is something to uninstall.
     void vscode.commands.executeCommand('setContext', 'vllm-copilot.harness.installed', isInstalled())
     if (bridge.supervisor.running) {
-      status.text = `$(vllm-copilot-dsh) DSH${active ? ` $(zap)${active}` : ''}`
+      // The last harness turn this window folded in from the outbox, as decode
+      // speed. Harness traffic never crosses this window's provider, so the
+      // ledger chip and the dashboard cannot show it, and "running" with no
+      // number is a pill that says nothing about the work it just did. A reply
+      // with under a quarter second of decode is dominated by the request, not
+      // by its tokens, so that number is a rounding error wearing a costume.
+      const last = getLatestExternalRequest()
+      const decodeMs =
+        last !== undefined && last.totalTimeMs !== null && last.firstTokenTimeMs !== null
+          ? last.totalTimeMs - last.firstTokenTimeMs
+          : 0
+      const speed = last !== undefined && decodeMs >= 250 ? (Math.max(last.completionTokens - 1, 1) / decodeMs) * 1000 : undefined
+      status.text = `$(vllm-copilot-dsh) DSH${speed !== undefined ? ` ${fmtTokPerSec(speed)}` : ''}${active ? ` $(zap)${active}` : ''}`
       status.tooltip = new vscode.MarkdownString(
         [
           `**DeepSeek Harness: running**`,
           '',
           `URL: \`${bridge.supervisor.url ? bridge.supervisor.url.replace(/\?.*$/, '?<token redacted>') : 'unknown'}\``,
           `In-flight requests: ${active}`,
+          speed !== undefined ? `Last request: ${fmtTokPerSec(speed)}` : '',
           bridge.preparedInfo ? `dsh ${bridge.preparedInfo.dshVersion}, core ${bridge.preparedInfo.coreVersion}` : '',
           bridge.preparedInfo ? `privacy rows disabled: ${bridge.preparedInfo.rowsDisabled}` : '',
           '',
@@ -814,6 +901,11 @@ export async function activateHarness(
       ingestTimer = undefined
     }
     render()
+    // The phonebook entry rides this same refresh: `focusedAt` is the tie-break
+    // the harness routes by, so a window becoming the one the user works in is
+    // exactly when it must be rewritten - and a start that just installed the
+    // harness is when writing the entry becomes legal at all.
+    publishEditorWindow()
     if (installed || bridge.supervisor.running || starting) status.show()
     else status.hide()
     harnessTree.refresh()
@@ -833,6 +925,9 @@ export async function activateHarness(
       syncInstalledState()
       publishWorkspace?.()
     }),
+    // An added or removed root changes which session folders this window owns,
+    // which is precisely what the phonebook routes on.
+    vscode.workspace.onDidChangeWorkspaceFolders(() => publishEditorWindow()),
   )
 
   /**
@@ -1558,21 +1653,16 @@ export async function activateHarness(
       void vscode.window.showInformationMessage('The DeepSeek Harness is not installed on this machine; there is nothing to uninstall.')
       return
     }
-    // Another window is installing or booting THIS home right now: a start
-    // lock with a live, fresh holder is its signature. Taking the harness
-    // over, or sweeping processes, under that window would kill its boot
-    // mid-flight and then refuse to delete anything, so the honest refusal
-    // arrives before either. Same steal law as `acquireStartLock`: a dead
-    // holder or a lock past the cold-prepare budget (its default staleMs)
-    // names nobody and is walked past.
-    try {
-      const lockPid = Number.parseInt(readFileSync(paths.startLock, 'utf8').trim(), 10)
-      if (Number.isInteger(lockPid) && lockPid !== process.pid && isProcessAlive(lockPid) && Date.now() - statSync(paths.startLock).mtimeMs < 900_000) {
-        void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
-        return
-      }
-    } catch {
-      /* no lock file: nobody is starting */
+    // Another window is installing or booting THIS home right now: a start lock
+    // with a live, fresh holder is its signature. Taking the harness over, or
+    // sweeping processes, under that window would kill its boot mid-flight and
+    // then refuse to delete anything, so the honest refusal arrives before
+    // either. `isStartLockHeld` is the same steal law `acquireStartLock`
+    // follows: a dead holder or a lock past the cold-prepare budget names nobody
+    // and is walked past.
+    if (isStartLockHeld(paths.startLock)) {
+      void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
+      return
     }
     // A harness this window never spawned answers through the pid record long
     // before this window would adopt it, and Windows denies deleting files a
@@ -2089,12 +2179,37 @@ export async function activateHarness(
         clearTimeout(pendingRestart)
         pendingRestart = undefined
       }
-      // Only the window that SPAWNED the harness may end it: a borrowed one
-      // belongs to a window still open, and one never touched needs nothing from
-      // here — `Supervisor.stop()` reaps the process, its pid record and every
-      // detached server under this home.
-      if (bridge.supervisor.adopted) bridge.supervisor.release()
-      else if (bridge.supervisor.running) void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
+      // The phonebook entry goes first: this window can serve nothing any more,
+      // and an entry that outlives its window is a route to a dead port that
+      // still carries a token.
+      unregisterEditorWindow(paths.editorsDir, windowId)
+      // The harness is SHARED. Any other window still listed and alive is a
+      // window with a live conversation in it, so this one leaves the process
+      // running even when this window is the one that spawned it - shutting down
+      // a window is not a shutdown order for somebody else's agent. Only the
+      // last window out may end it, and only a window that holds the process
+      // (spawned) or holds a live adoption can do anything at all.
+      //
+      // A phonebook this window cannot READ is not an empty phonebook: `otherWindows`
+      // stays undefined, so an unreadable directory takes the same branch as a
+      // crowd of windows. Guessing solitude from a failed `readdir` is how a
+      // window that could not look kills everybody else's agent.
+      let otherWindows: ReturnType<typeof listLiveEditorWindows> | undefined
+      try {
+        otherWindows = listLiveEditorWindows(paths.editorsDir, windowId)
+      } catch (err) {
+        logger.warn(`the editor phonebook could not be read while closing (${(err as Error).message}); leaving the harness running`)
+      }
+      if (otherWindows === undefined || otherWindows.length > 0) {
+        bridge.supervisor.release()
+        logger.info(
+          otherWindows === undefined
+            ? 'the harness stays running: this window could not tell whether another window is still using it'
+            : `the harness stays running for ${otherWindows.length} other editor window(s)`,
+        )
+      } else if (bridge.supervisor.running || bridge.supervisor.adopted) {
+        void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
+      }
     },
   })
 }

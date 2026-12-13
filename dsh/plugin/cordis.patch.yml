@@ -2,9 +2,11 @@
 # profile root). This row is the adapter's mount: proven on 0.2.0-rc.2, the
 # profile's dsh.profile.bundles entry alone does NOT instantiate the module.
 # Editor tools are deliberately NOT here: model-visible tools mount only as
-# agent preset children, so the upstream dsh-mcp-client rides the generated
+# agent preset children, so `dsh-adapter-vllmc/editor-tools` rides the generated
 # overlay as a preset child (shared/overlay.mjs), the way upstream mounts
-# plugin-manager/tools.
+# plugin-manager/tools. The mount carries no address and no token: the child
+# finds the VS Code window to dial in the editor phonebook ($DSH_HOME/vllmc/
+# editors) on every call, so one shared harness serves every window.
 #
 # web-search-vllmc is a sibling row, not extra code in the adapter entry: cordis
 # activates a plugin only once its `inject` services exist, so a web seam that is

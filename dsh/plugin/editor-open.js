@@ -14,11 +14,18 @@
  *   - Deliverable `actionUrl` coordinates (`changes.open` / `present.open`) are
  *     resolved server-side via `workspaceChanges` / `sessionQuery`.
  *   - Every resolved path must exist as a regular file on disk before forwarding.
- *   - Reads `VLLMC_EDITOR_URL` / `VLLMC_EDITOR_TOKEN` from config or process.env
- *     (compatible with per-window harness isolation).
+ *   - Resolves the target VS Code windows per request through the editor
+ *     phonebook (`editor-registry.js`): the window whose workspace folder
+ *     contains the file first, then the window the user focused last, and every
+ *     live window after it — a request walks that list until one ANSWERS,
+ *     because a listed window can be closing with its port already gone. One dsh
+ *     is shared by every window, so a burned-in URL would open the file in
+ *     somebody else's editor. `VLLMC_EDITOR_URL` / `VLLMC_EDITOR_TOKEN` remain
+ *     the fallback for a phonebook-less deployment.
  */
 import { statSync } from 'node:fs'
 import path from 'node:path'
+import { editorsDirFrom, resolveEditorCandidates } from './editor-registry.js'
 
 export const name = 'vllmc-editor-open'
 export const inject = {
@@ -189,7 +196,7 @@ function resolveCandidatePath(candidate, cwd, confineRelative, pathMod = path) {
   }
   const trimmed = candidate.trim()
   if (isAbsoluteFilePath(trimmed)) {
-    return { path: pathMod.resolve(trimmed) }
+    return { path: pathMod.resolve(trimmed), ...(cwd ? { cwd } : {}) }
   }
   if (!cwd) {
     return { error: 'session workspace directory is unavailable for relative path', status: 400 }
@@ -198,12 +205,13 @@ function resolveCandidatePath(candidate, cwd, confineRelative, pathMod = path) {
   if (!resolved) {
     return { error: 'relative path escapes the session workspace', status: 403 }
   }
-  return { path: resolved }
+  return { path: resolved, cwd }
 }
 
 /**
  * Resolve any supported open request body (`actionUrl`, `address`, or `path` + `sessionId`)
- * to a normalized, verified file path.
+ * to a normalized, verified file path. The session's `cwd` travels with it when
+ * the request carried one, because that is what picks the VS Code window.
  */
 export async function resolveTargetPath(body, deps) {
   const pathMod = deps.pathMod ?? path
@@ -240,7 +248,7 @@ export async function resolveTargetPath(body, deps) {
   if (result.error) return result
   if (result.path.includes('\0')) return { error: 'invalid path', status: 400 }
   if (!checkFile(result.path)) return { error: 'file does not exist', status: 404 }
-  return { path: result.path }
+  return { path: result.path, ...(result.cwd ? { cwd: result.cwd } : {}) }
 }
 
 /**
@@ -287,59 +295,71 @@ export function createEditorOpenHandlers(deps) {
     return extractSessionCwd(await readSession(sessionId))
   }
 
-  async function queryStatus() {
-    const ep = deps.getEndpoint()
-    if (!ep) return { available: false, mode: 'off' }
-    try {
-      const res = await fetchFn(`${ep.url}/v1/ping`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${ep.token}` },
-        signal: AbortSignal.timeout(2000),
-      })
-      if (!res.ok) return { available: false, mode: 'off' }
-      const data = await res.json().catch(() => null)
-      const raw = data && typeof data === 'object' ? data.openFilesInEditor : undefined
-      const mode = raw === 'all' || raw === 'off' ? raw : 'code'
-      const editorName =
-        data && typeof data === 'object' && typeof data.editorName === 'string' && data.editorName.trim()
-          ? data.editorName.trim()
-          : 'VS Code'
-      return { available: true, mode, editorName }
-    } catch {
-      return { available: false, mode: 'off' }
+  async function queryStatus(cwd) {
+    // Every candidate until one answers: a phonebook entry is a self-claim, and
+    // the window that made it can be closing, deaf, or mid-token-rotation. A
+    // window that REFUSES (`!res.ok`) is an answer; one that never replies is not.
+    for (const ep of deps.getEndpoints(cwd)) {
+      try {
+        const res = await fetchFn(`${ep.url}/v1/ping`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${ep.token}` },
+          signal: AbortSignal.timeout(2000),
+        })
+        if (!res.ok) return { available: false, mode: 'off' }
+        const data = await res.json().catch(() => null)
+        const raw = data && typeof data === 'object' ? data.openFilesInEditor : undefined
+        const mode = raw === 'all' || raw === 'off' ? raw : 'code'
+        const editorName =
+          data && typeof data === 'object' && typeof data.editorName === 'string' && data.editorName.trim()
+            ? data.editorName.trim()
+            : 'VS Code'
+        return { available: true, mode, editorName }
+      } catch {
+        /* this window did not answer: the next candidate may */
+      }
     }
+    return { available: false, mode: 'off' }
   }
 
   async function handleStatus() {
     return jsonResponse(200, await queryStatus())
   }
 
-  async function forwardOpen(resolvedPath, { line, diff } = {}) {
-    const ep = deps.getEndpoint()
-    if (!ep) return { ok: false, error: 'VS Code editor bridge is not connected' }
-    try {
-      const res = await fetchFn(`${ep.url}/v1/open-file`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${ep.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          path: resolvedPath,
-          ...(line !== undefined ? { line } : {}),
-          ...(diff ? { diff: true } : {}),
-        }),
-        signal: AbortSignal.timeout(5000),
-      })
+  async function forwardOpen(resolvedPath, { line, diff, cwd } = {}) {
+    const endpoints = deps.getEndpoints(cwd)
+    if (endpoints.length === 0) return { ok: false, error: 'VS Code editor bridge is not connected' }
+    let lastError = 'VS Code editor bridge is not connected'
+    for (const ep of endpoints) {
+      let res
+      try {
+        res = await fetchFn(`${ep.url}/v1/open-file`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${ep.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            path: resolvedPath,
+            ...(line !== undefined ? { line } : {}),
+            ...(diff ? { diff: true } : {}),
+          }),
+          signal: AbortSignal.timeout(5000),
+        })
+      } catch (err) {
+        // Transport failure only: this window is gone, the next one may be the
+        // user's actual editor, and a click that dies on the first dead port is
+        // the bug this list exists to kill.
+        lastError = err instanceof Error ? err.message : String(err)
+        continue
+      }
       const data = await res.json().catch(() => null)
       if (!res.ok || !data || data.ok !== true) {
-        const error = (data && typeof data.error === 'string' && data.error) || `HTTP ${res.status}`
-        return { ok: false, error }
+        return { ok: false, error: (data && typeof data.error === 'string' && data.error) || `HTTP ${res.status}` }
       }
       return { ok: true, path: data.path ?? resolvedPath }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
+    return { ok: false, error: lastError }
   }
 
   async function handleOpen(rawBody) {
@@ -354,8 +374,7 @@ export function createEditorOpenHandlers(deps) {
     }
 
     const fromDefaultClick = body.fromDefaultClick === true
-    const ep = deps.getEndpoint()
-    if (!ep) {
+    if (deps.getEndpoints().length === 0) {
       return jsonResponse(200, {
         ok: false,
         fallback: fromDefaultClick,
@@ -378,8 +397,14 @@ export function createEditorOpenHandlers(deps) {
       })
     }
 
+    // The routing key for this click: the session's folder when the request
+    // carried one, else the resolved path itself - the phonebook matches both
+    // against every live window's folders, so the file opens in the window the
+    // user is working in, not in whichever window booted the harness.
+    const routeKey = resolved.cwd ?? resolved.path
+
     if (fromDefaultClick) {
-      const status = await queryStatus()
+      const status = await queryStatus(routeKey)
       if (!status.available || status.mode === 'off') {
         return jsonResponse(200, { ok: false, fallback: true, reason: 'disabled' })
       }
@@ -394,7 +419,7 @@ export function createEditorOpenHandlers(deps) {
         : undefined
     const diff = body.diff === true
 
-    const forwarded = await forwardOpen(resolved.path, { line, diff })
+    const forwarded = await forwardOpen(resolved.path, { line, diff, cwd: routeKey })
     if (!forwarded.ok) {
       return jsonResponse(200, { ok: false, fallback: fromDefaultClick, error: forwarded.error })
     }
@@ -447,7 +472,9 @@ export function patchSessionControllerOpen(sessionController, handlers, deps = {
     ) {
       const resolved = pathMod.resolve(request.path.trim())
       if (checkFile(resolved)) {
-        const res = await handlers.forwardOpen(resolved)
+        // The clicked path is itself the routing key: the window whose folder
+        // contains it is the one that should open it.
+        const res = await handlers.forwardOpen(resolved, { cwd: resolved })
         if (res.ok) return { opened: true }
       }
     }
@@ -466,14 +493,21 @@ export function patchSessionControllerOpen(sessionController, handlers, deps = {
 export function apply(ctx, config = {}) {
   if (!ctx.connection?.fetch?.register) return
 
-  const getEndpoint = () => {
-    const url = String(config.controlUrl ?? process.env.VLLMC_EDITOR_URL ?? '').trim().replace(/\/+$/, '')
-    const token = String(config.controlToken ?? process.env.VLLMC_EDITOR_TOKEN ?? '').trim()
-    return url && token ? { url, token } : null
+  // Which windows serve one request, best first: the phonebook (every live
+  // window, routed by the folder the request belongs to), then the explicit
+  // config seam the tests use, then the launch environment. A request walks the
+  // list until a window answers, so one stale entry cannot strand a file click
+  // while the user's editor is open two entries down.
+  const editorsDir = config.editorsDir || editorsDirFrom()
+  const getEndpoints = (cwd) => {
+    const url = String(config.controlUrl ?? '').trim().replace(/\/+$/, '')
+    const token = String(config.controlToken ?? '').trim()
+    if (url && token) return [{ url, token }]
+    return resolveEditorCandidates({ editorsDir, cwd })
   }
 
   const handlers = createEditorOpenHandlers({
-    getEndpoint,
+    getEndpoints,
     getSessions: () => ctx.sessions,
     getSessionQuery: () => ctx.sessionQuery,
     getWorkspaceChanges: () => ctx.workspaceChanges,

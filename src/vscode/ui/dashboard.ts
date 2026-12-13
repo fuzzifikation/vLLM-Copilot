@@ -1464,6 +1464,7 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
         completion: d.completionTokens,
         cached: d.cachedTokens ?? 0,
         reasoning: d.reasoningTokens ?? 0,
+        requests: 1,
       };
       const cost = computeCost(requestCounts, rates);
       if (cost !== undefined) {

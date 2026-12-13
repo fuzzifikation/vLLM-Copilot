@@ -1,13 +1,16 @@
 /**
  * The editor MCP server: a minimal Model Context Protocol endpoint served on
- * the bridge's existing loopback control channel, so the harness's own
- * upstream `dsh-mcp-client` plugin can mount VS Code tools with zero dsh-side
- * code of ours.
+ * the bridge's existing loopback control channel, which is what our own
+ * `dsh-adapter-vllmc/editor-tools` plugin (`dsh/plugin/editor-tools.js`) dials
+ * to mount the VS Code tools into dsh. The plugin finds this window through the
+ * editor phonebook (`$DSH_HOME/vllmc/editors`, `dsh/plugin/editor-registry.js`)
+ * on every request — the address is in neither the profile nor the plugin, which
+ * is the only way one shared harness can serve several windows and still put a
+ * tool call in the editor that owns the folder.
  *
- * Why MCP instead of another bespoke plugin tool: every plugin tool costs a
- * vendor restage, a pnpm reinstall, a preset-child splice, and a certified
- * output contract. With MCP the tool list lives entirely on this side, and
- * adding the tenth editor tool touches no harness-side file at all.
+ * Why MCP as the wire: the tool list and every implementation stay on this side,
+ * so adding the tenth editor tool touches no harness-side file at all. The plugin
+ * is a router over this protocol, not a second tool surface to certify.
  *
  * Scope, and it is deliberate: JSON-RPC 2.0 over single JSON messages.
  * `initialize`, `ping`, `tools/list`, `tools/call`, and notifications. No SSE,
@@ -22,7 +25,8 @@
  *
  * No `vscode` import here: this file is protocol math over an injected tool
  * registry, testable in plain node. The tools themselves are built in
- * `harness.ts`, the only place allowed to know the editor API.
+ * `editor-tools.ts`, wired up by `harness.ts` — the two files allowed to know
+ * the editor API.
  */
 
 /** One MCP tool: metadata the model sees, plus the editor-side executor. */

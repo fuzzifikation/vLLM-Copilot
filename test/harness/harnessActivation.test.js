@@ -243,6 +243,7 @@ const mock = vi.hoisted(() => {
       inspect: () => undefined,
     }),
     onDidChangeConfiguration: listen('onDidChangeConfiguration'),
+    onDidChangeWorkspaceFolders: listen('onDidChangeWorkspaceFolders'),
     onDidChangeTextDocument: listen('onDidChangeTextDocument'),
     onDidOpenTextDocument: listen('onDidOpenTextDocument'),
     onDidCloseTextDocument: listen('onDidCloseTextDocument'),
@@ -442,6 +443,10 @@ vi.mock('../../src/vscode/harness/disk.js', async (importOriginal) => {
 })
 
 const { INSTALL_STAMP_FILE } = await import('../../src/vscode/harness/runtime.js')
+// The real phonebook writer: the mock above keeps every other export, so a
+// "another window is still here" entry is written exactly the way the extension
+// writes it, and the disposal decision is taken from real bytes on disk.
+const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.js')
 const { activateHarness } = await import('../../src/vscode/harness/harness.js')
 
 const repo = path.resolve(import.meta.dirname, '..', '..')
@@ -997,10 +1002,12 @@ describe('a restart that dies', () => {
 
 /**
  * Who may end the harness, and who may wake it again — two halves of one
- * ownership law. A window deactivates with the harness it SPAWNED, lets go of
- * the one it BORROWED, and keeps its hands off the one it never touched; and an
- * auto-restart a settings edit queued is the user's to cancel, never the
- * timer's to insist on after the harness has been brought down.
+ * ownership law. The harness is SHARED by every window of one install, so
+ * closing a window is not a shutdown order for the windows left behind: a window
+ * lets go of the harness while another is still listed as living, and only the
+ * last window out may bring it down. An auto-restart a settings edit queued is
+ * the user's to cancel, never the timer's to insist on after the harness has
+ * been brought down.
  */
 describe('who may end the harness', () => {
   beforeEach(async () => {
@@ -1019,6 +1026,25 @@ describe('who may end the harness', () => {
     for (const item of context.subscriptions) item?.dispose?.()
   }
 
+  /**
+   * Another window of this install, alive in the editor phonebook — the file
+   * `supervisor.ts` writes and the disposal pass reads, so the shared-harness
+   * decision is taken from the real record and not from a stub. The pid is this
+   * process because it is the only one this suite can prove is alive; what the
+   * case turns on is that a second entry exists in the same home.
+   */
+  function publishAnotherWindow(id = 'other-win') {
+    const dir = path.join(storage, 'dsh-home', 'vllmc', 'editors')
+    registerEditorWindow(dir, id, {
+      pid: process.pid,
+      url: 'http://127.0.0.1:60517',
+      token: 'tok-other-window',
+      folders: [],
+      focusedAt: Date.now(),
+    })
+    return dir
+  }
+
   /** A harness settings edit, which every window of this install hears. */
   function editAHarnessSetting() {
     fire('onDidChangeConfiguration', {
@@ -1026,7 +1052,7 @@ describe('who may end the harness', () => {
     })
   }
 
-  it('stops the harness this window runs', async () => {
+  it('stops the harness when this window is the last one using it', async () => {
     edges.running = true
     deactivate()
     await settle()
@@ -1034,15 +1060,104 @@ describe('who may end the harness', () => {
     expect(edges.released).not.toHaveBeenCalled()
   })
 
-  it('releases a harness it only borrowed, and stops nothing', async () => {
-    // The borrowing window shares the pid file. Stopping there would tree-kill
-    // a harness another window is still serving its user with.
+  it('leaves the harness running for a window still listed, even when this one spawned it', async () => {
+    // The shared harness: closing a window that started it must not tree-kill
+    // the agent another window is watching. Letting go is the whole action.
     edges.running = true
-    edges.adopted = true
+    publishAnotherWindow()
     deactivate()
     await settle()
     expect(edges.released).toHaveBeenCalledTimes(1)
     expect(edges.stopped).not.toHaveBeenCalled()
+  })
+
+  it('leaves a borrowed harness running, and stops nothing, while the owner window lives', async () => {
+    // The borrowing window shares the pid file. Stopping there would tree-kill
+    // a harness another window is still serving its user with.
+    edges.running = true
+    edges.adopted = true
+    publishAnotherWindow()
+    deactivate()
+    await settle()
+    expect(edges.released).toHaveBeenCalledTimes(1)
+    expect(edges.stopped).not.toHaveBeenCalled()
+  })
+
+  it('stops a borrowed harness once it is the last window out', async () => {
+    // The owner window closed first (or died without unregistering, which is
+    // what prunes its entry). Leaving now would strand the process with no
+    // window left to stop it, so the last one standing ends it.
+    edges.running = true
+    edges.adopted = true
+    const dir = publishAnotherWindow()
+    rmSync(path.join(dir, 'other-win.json'), { force: true })
+    deactivate()
+    await settle()
+    expect(edges.stopped).toHaveBeenCalledTimes(1)
+    expect(edges.released).not.toHaveBeenCalled()
+  })
+
+  it('leaves the harness running when the phonebook cannot be read at all', async () => {
+    // A directory this window cannot READ is not an empty phonebook, and guessing
+    // solitude from a failed `readdir` is how a window that could not look
+    // tree-kills the agent another window is watching. So the disposer takes the
+    // crowd branch: let go of the process, never end it. A file standing in the
+    // folder's place fails the read the same way on every platform, without
+    // needing a permissions race this suite would lose anyway.
+    edges.running = true
+    const editors = path.join(storage, 'dsh-home', 'vllmc', 'editors')
+    mkdirSync(path.dirname(editors), { recursive: true })
+    writeFileSync(editors, 'a file where the phonebook belongs')
+    deactivate()
+    await settle()
+    expect(edges.released).toHaveBeenCalledTimes(1)
+    expect(edges.stopped).not.toHaveBeenCalled()
+  })
+
+  it('publishes itself into the phonebook and takes that entry back when it closes', async () => {
+    // The other half of the ownership law. A window belongs in the book from the
+    // moment it has a control channel, and the entry is a live address plus a live
+    // bearer token: left behind by a closed window it is a route nobody owns, and
+    // it keeps telling the next window it is not alone, so the harness is never
+    // stopped. The harness itself never comes up here (the runtime edge throws),
+    // which is the point: publishing is not conditional on a running harness.
+    setInstalled(true)
+    await runCommand('vllm-copilot.harness.start')
+    const dir = path.join(storage, 'dsh-home', 'vllmc', 'editors')
+    const mine = readdirSync(dir)
+    expect(mine).toHaveLength(1)
+    const entry = JSON.parse(readFileSync(path.join(dir, mine[0]), 'utf8'))
+    expect(entry.pid).toBe(process.pid)
+    expect(entry.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(entry.token).toBeTruthy()
+    // This window has no folder open, and the entry says so. The folders ARE the
+    // routing key, so claiming one this window cannot open files in would hand it
+    // sessions it can only fail.
+    expect(entry.folders).toEqual([])
+    // Adding a root republishes the entry: from that moment a session working in
+    // the new folder belongs to this window, and only a republish says so.
+    mock.workspace.workspaceFolders = [{ uri: { fsPath: 'C:\\project' } }]
+    try {
+      fire('onDidChangeWorkspaceFolders')
+      expect(JSON.parse(readFileSync(path.join(dir, mine[0]), 'utf8')).folders).toEqual(['C:\\project'])
+    } finally {
+      mock.workspace.workspaceFolders = undefined
+    }    deactivate()
+    await settle()
+    expect(existsSync(path.join(dir, mine[0]))).toBe(false)
+  })
+
+  it('takes nothing with it that belongs to another window', async () => {
+    // The entry a closing window deletes is its OWN, keyed by the id it was born
+    // with. Delete the wrong one — a constant, or somebody else's file — and the
+    // next window believes it is alone and stops a harness that still has a user.
+    edges.running = true
+    const dir = publishAnotherWindow('other-win')
+    const before = readFileSync(path.join(dir, 'other-win.json'), 'utf8')
+    deactivate()
+    await settle()
+    expect(existsSync(path.join(dir, 'other-win.json'))).toBe(true)
+    expect(readFileSync(path.join(dir, 'other-win.json'), 'utf8')).toBe(before)
   })
 
   it('cancels the restart a settings edit had queued the moment the user stops the harness', async () => {
