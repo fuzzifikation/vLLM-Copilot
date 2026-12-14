@@ -4,6 +4,5 @@
 
 ## Testing
 
-- [ ] `npm run compile` passes
-- [ ] `npm test` passes
+- [ ] `npm run build` passes (compile, tests, packaging, license rails)
 - [ ] Manual verification (describe)

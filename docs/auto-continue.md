@@ -1,6 +1,6 @@
 # Auto-Continue
 
-Auto-continue retries **empty or truncated model responses and replayable early stream failures**. Empty and truncated responses use assistant prefill or vLLM continuation; an early server error replays the original request. All three share the per-model `autoContinueRetries` budget. A retry is best-effort and cannot guarantee a complete or correct answer. Shipped and on by default (`autoContinueRetries` defaults to `1`).
+Auto-continue retries **empty or truncated model responses and replayable early stream failures**. Empty and truncated responses use assistant prefill or vLLM continuation; an early server error replays the original request. All three retry shapes share the per-model `autoContinueRetries` budget. A retry is best-effort and cannot guarantee a complete or correct answer. Shipped and on by default (`autoContinueRetries` defaults to `1`).
 
 ---
 

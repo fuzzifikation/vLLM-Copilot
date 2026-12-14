@@ -7,10 +7,7 @@
 # vLLM-Copilot
 [![VS Marketplace](https://img.shields.io/badge/Get_on_VS_Marketplace-blue?logo=visualstudiocode&logoColor=white)](https://marketplace.visualstudio.com/items?itemName=System-Sciences.vllm-copilot) [![vLLM](https://img.shields.io/badge/vLLM-Primary-01C286)](https://github.com/vllm-project/vllm) [![OpenRouter Supported](https://img.shields.io/badge/OpenRouter-Supported-00B3A6?logo=openrouter&logoColor=white)](https://openrouter.ai) [![Agents Window](https://img.shields.io/badge/VS_Code-Agents_Window_Ready-007ACC?logo=visualstudiocode&logoColor=white)](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/agents-window.md) [![Last Commit](https://img.shields.io/github/last-commit/fuzzifikation/vLLM-Copilot)](https://github.com/fuzzifikation/vLLM-Copilot/commits/main)  [![License: MIT extension](https://img.shields.io/badge/License-MIT%20extension-yellow.svg)](#license)[![License: BUSL-1.1 source](https://img.shields.io/badge/License-BUSL--1.1-orange)](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/LICENSE)
 
-**Your vLLM-served models inside GitHub Copilot and the VS Code Agents window.**
-GitHub Copilot provides the familiar chat, tools, and model picker; you provide the model. Requests to your models (prompts, code, context) are never sent to Copilot!
-**Multi-server, multi-user.** Full vLLM request control, live observability. Also works with OpenRouter (400+ cloud models, no local infrastructure, many free options), llama.cpp, LM Studio, and Ollama.
-**Optional second interface:** the built-in **DeepSeek Harness** runs those same models through a real agent loop inside the editor, Copilot not required.
+**Your vLLM-served models inside GitHub Copilot and the VS Code Agents window.** GitHub Copilot provides the familiar chat, tools, and model picker; you provide the model. Requests to your models (prompts, code, context) are never sent to Copilot! **Multi-server, multi-user.** Full vLLM request control, live observability. Also works with OpenRouter (400+ cloud models, no local infrastructure, many free options), llama.cpp, LM Studio, and Ollama. **Optional second interface:** the built-in **DeepSeek Harness** runs those same models through a real agent loop inside the editor, Copilot not required.
 </div>
 
 > **Disclaimer.** This extension does not protect against misuse, does not provide security or safety guardrails, and does not guarantee the absence of bugs. Language models may produce harmful or incorrect output and may misuse this extension (tools, file edits, commands). Paid models cost real money and any price this extension shows is a best-guess estimate: the bill is yours. You own the consequences. Source is public: [github.com/fuzzifikation/vLLM-Copilot](https://github.com/fuzzifikation/vLLM-Copilot). Full text: [DISCLAIMER.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/DISCLAIMER.md).
@@ -18,19 +15,18 @@ GitHub Copilot provides the familiar chat, tools, and model picker; you provide 
 <div align="center">
 
 <a id="new-ui"></a>
-Microsoft decided to make life difficult for all of us, introducing features nobody wanted. This means that the ui for selecting the local model from vllm-copilot has changed. It now works like this:
+The UI for picking a vLLM-Copilot model changed, because Microsoft rebuilt the picker around its own agent host. It now works like this:
 <a href="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Howto-use-the-new-UI.png">
 <img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Howto-use-the-new-UI.png" width="560" alt="How to use the Copilot model picker: the circled vLLM-Copilot provider tab at the top, a pinned model with mode and output-length chips, and the circled Local session selector at the bottom left of the chat input">
 </a>
 
-<em><strong>How to use the new Copilot UI:</strong> a new chat runs the <strong>Copilot harness</strong>, which offers mapped effort choices only (<a href="#known-issues">other picker metadata remains missing</a>). For the full mode and output-length controls, switch the chat to <strong>Local</strong> (bottom left of the chat input) while that harness still exists: Microsoft deprecated it in VS Code 1.146 and removes it in February 2027. Then pick your model under the circled <strong>vLLM-Copilot</strong> tab. Details: <a href="https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/agents-window.md#which-harness-runs-your-chat">which harness runs your chat</a>.</em>
+<em><strong>How to use the new Copilot UI:</strong> a new chat runs on VS Code's agent host, which offers mapped effort choices only (<a href="#known-issues">other picker metadata remains missing</a>). For the full mode and output-length controls, switch the chat to <strong>Local</strong> (bottom left of the chat input) while Local still exists: Microsoft deprecated it in VS Code 1.146 and removes it in February 2027. Then pick your model under the circled <strong>vLLM-Copilot</strong> tab. Details: <a href="https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/agents-window.md#which-harness-runs-your-chat">which harness runs your chat</a>.</em>
 
 </div>
 
 <div align="center">
 
-**Video guides**
-*thank you for 1k downloads!*
+**Video guides** *thank you for 1k downloads!*
 <table>
 <tr>
 <td align="center"><a href="https://www.youtube.com/watch?v=yXGaIWgzmXo&list=PLX5fAAeBRJkg&index=1"><img src="https://img.youtube.com/vi/yXGaIWgzmXo/maxresdefault.jpg" width="280" alt="vllm-Copilot: 1. Getting Started (7:43)"></a><br><a href="https://www.youtube.com/watch?v=yXGaIWgzmXo&list=PLX5fAAeBRJkg&index=1">1. Getting Started (7:43)</a></td>
@@ -46,7 +42,7 @@ Microsoft decided to make life difficult for all of us, introducing features nob
 
 ## Description
 
-For teams running AI on their own vLLM servers for many users, this gives you the Copilot integration: 
+vLLM-Copilot puts your own vLLM servers inside GitHub Copilot, for teams that run AI on their own inference for many users:
 
 - **Data handling**: **No subscription. No affiliation. No central service. No telemetry.** Prompts, code, and company data go only to each model's configured inference server. They are never sent to GitHub Copilot or GitHub. Other extension traffic (model metadata from HuggingFace, curated presets from GitHub) carries no work content.
 - **[Works in the VS Code Agents window](#agents-window-screenshot)**: your vLLM models in the new "Open in Agents" agent cockpit, with autonomous sessions, worktree isolation, all of it. Auto-enabled since v1.35.0, nothing to configure, just restart VS Code. See [Agents window guide](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/agents-window.md).
@@ -179,7 +175,7 @@ vLLM-Copilot is for users who want the full vLLM request surface and a richer wo
 
 vLLM-Copilot gives companies (and individuals) access to GitHub Copilot through their own inference infrastructure. Operations get live serving metrics, per-model usage and cost tracking.
 
-**No subscription. No third party receives work content beyond the configured inference server. No affiliation. No central service. No telemetry.** GitHub Copilot supplies the familiar chat, tools, model picker, and other interaction features. Prompts, code, and company data go only to the configured inference server, never to GitHub Copilot or GitHub. Other extension traffic carries no work content; it is limited to model metadata, configuration, metrics, and service status.
+GitHub Copilot supplies the familiar chat, tools, model picker, and other interaction features. The data claims are the [Description](#description) bullets: no subscription, no affiliation, no central service, no telemetry, and nothing beyond the configured inference server ever sees work content. Other extension traffic is limited to model metadata, configuration, metrics, and service status.
 
 - **Multi-server at scale**: add any number of vLLM servers and use their models interchangeably. Each server and model keeps its own endpoint, auth, sampling, and token budget, giving you isolation across teams, environments, or credentials.
 - **Per-server credentials**: auth lives on server entries in the `vllm-copilot.servers` registry (`requestHeaders`), which models reference by `server` id - different scopes and keys are managed independently per server rather than sharing one global key.
@@ -385,7 +381,7 @@ Open the **Privacy** section at the bottom of the **V** sidebar (collapsed by de
 **Clean Copilot Sessions** (`Ctrl+Shift+P` → Utilities) is a **security cleanup**, not a disk cleaner. Pick the workspaces you want; it removes their session history and reports anything it cannot finish:
 
 - the session lists in each workspace's `state.vscdb`, and `chatSessions/`, `chatEditingSessions/`, `transcripts/`, `debug-logs/`, `chat-session-resources/`
-- the workspace's rows in Copilot's session catalog — **the actual prompts and replies** — plus the full-text search index over them, selected via the workspace folder
+- the workspace's rows in Copilot's session catalog - **the actual prompts and replies** - plus the full-text search index over them, selected via the workspace folder
 - the database is then compacted to remove deleted text from freed pages and the WAL, or the result reports that physical cleanup is still needed
 
 Restart VS Code afterwards. History with no folder (`cwd IS NULL`) is reachable through **All global sessions**, which also covers the global session list and empty-window chats. Multi-root workspaces are matched on each resolvable root; duplicate normalized roots count once. An unresolvable root is disclosed before deletion and marked incomplete afterwards, even when the other roots were cleaned. Catalog sessions whose paths match no readable workspace folder appear under **Unattributed catalog sessions**; selecting it deletes their catalog text, not workspace files or repo memory. A separate, explicitly-labelled entry wipes the entire Copilot catalog across every project. If catalog text has lost its session row, a scoped cleanup warns rather than guessing its workspace; the whole-catalog option remains available even if only those orphaned rows remain.
@@ -394,13 +390,13 @@ Catalog row deletion and search-index rebuilding share one transaction. An incom
 
 ### DeepSeek Harness sessions
 
-**DeepSeek Harness: Clean Sessions…** is the delete button the harness itself does not have. Its own session menu stops at **Archive**, and Archive is a flag, not a removal: the conversation leaves the list, stops running, and keeps every byte on disk. Harness transcripts live in vLLM-Copilot's own storage under `dsh-home/sessions/<project folder>/<session id>/`, one compressed log per session — including one log per **subagent run**, which is why a folder you opened twice can already hold forty of them.
+**DeepSeek Harness: Clean Sessions…** is the delete button the harness itself does not have. Its own session menu stops at **Archive**, and Archive is a flag, not a removal: the conversation leaves the list, stops running, and keeps every byte on disk. Harness transcripts live in vLLM-Copilot's own storage under `dsh-home/sessions/<project folder>/<session id>/`, one compressed log per session - including one log per **subagent run**, which is why a folder you opened twice can already hold forty of them.
 
 The command lists every session and subagent run per folder with its title, size, turn count and last-used date, then asks once, naming the folders and the bytes it is about to free. It **refuses to touch anything while the harness is running** (one button stops it, in-flight requests draining first; a window that only borrowed the harness tells you which window to stop it from, because a stop from here would be ignored). It deletes only ids it found on disk, and automatically takes what belonged to those sessions alone: the cached rows derived from the transcript and the tool scratch the session spilled under your OS temp folder. Dashboard usage totals, harness settings, personality files and Copilot's own `.vllm/system-messages.json` are not part of this and stay where they are.
 
-Everything else is **opt-in by name**, offered in the same picker only when it actually exists and spelled out with its counts, sizes and paths in the confirmation: **orphaned projection-cache files** (plaintext snippets left by sessions you already deleted — the caches of sessions you keep are never touched, that would only blank their titles), **harness temp snapshots & logs** (file-diff snapshots, dead-process output logs and orphaned tool scratch under the shared OS temp folder; nothing named `dsh-acl-*` is ever in scope, and other editors share that folder, so close them first), **harness prompt recordings** (`.vllm/dsh-system-messages.json` plus legacy files in harness storage — never Copilot's recording, and a recording another harness process holds a write lock on is refused rather than stolen), and **pasted images & uploaded files**, which go only once no harness session remains, because that store is content-addressed and a surviving session may still reference any block in it. A separate entry tidies the harness's own sidebar listings for ids whose files are already gone — the harness tolerates them either way, so nothing is rewritten unless you ask. Turning harness prompt recording **on** in a git repository whose `.vllm/` nothing ignores offers to add the `.gitignore` line; the repository is edited only if you click it.
+Everything else is **opt-in by name**, offered in the same picker only when it actually exists and spelled out with its counts, sizes and paths in the confirmation: **orphaned projection-cache files** (plaintext snippets left by sessions you already deleted - the caches of sessions you keep are never touched, that would only blank their titles), **harness temp snapshots & logs** (file-diff snapshots, dead-process output logs and orphaned tool scratch under the shared OS temp folder; nothing named `dsh-acl-*` is ever in scope, and other editors share that folder, so close them first), **harness prompt recordings** (`.vllm/dsh-system-messages.json` plus legacy files in harness storage - never Copilot's recording, and a recording another harness process holds a write lock on is refused rather than stolen), and **pasted images & uploaded files**, which go only once no harness session remains, because that store is content-addressed and a surviving session may still reference any block in it. A separate entry tidies the harness's own sidebar listings for ids whose files are already gone - the harness tolerates them either way, so nothing is rewritten unless you ask. Turning harness prompt recording **on** in a git repository whose `.vllm/` nothing ignores offers to add the `.gitignore` line; the repository is edited only if you click it.
 
-**Copilot memory is not deleted by default.** Two extra checkboxes in the picker let you opt in: repo memory for the selected workspaces, and global user memory. The options remain available when only memory is left, including workspaces with repo memory but no sessions. The second reaches **every workspace on the machine**, not just your selection. The result distinguishes removed, already-absent and failed memory, including partial repo-memory deletion. Copilot also ships its own *Clear All Memory Files* command — note that it deletes user-level memory everywhere and repo memory only for the workspace you run it in.
+**Copilot memory is not deleted by default.** Two extra checkboxes in the picker let you opt in: repo memory for the selected workspaces, and global user memory. The options remain available when only memory is left, including workspaces with repo memory but no sessions. The second reaches **every workspace on the machine**, not just your selection. The result distinguishes removed, already-absent and failed memory, including partial repo-memory deletion. Copilot also ships its own *Clear All Memory Files* command - note that it deletes user-level memory everywhere and repo memory only for the workspace you run it in.
 
 ---
 
@@ -468,13 +464,13 @@ The full command list, including auth rotation, model/server removal, log tools,
 
 ## Known Issues
 
-The extension opens a short Markdown update guide on a fresh install and whenever that guide is rewritten; it replaces the old picker-explainer notification. A version bump alone no longer reopens it, so a patch release cannot serve last release's news as what's new.
-
 **The Agents window sends at most 128 tools to your model.** VS Code's Agent Host hard-codes a 128-tool ceiling for every BYOK request, no matter what your model or server can actually take. When built-in, MCP and extension tools exceed 128, VS Code drops the overflow silently and shows "The model only supports 128 tools". That number is not your model's limit: local vLLM servers accept far more. No extension setting changes it, and "Configure Tools" in the warning is the only lever inside the Agents window. The cap lives in VS Code's Agent Host, not in the provider API, so a chat switched to **Local** sends every tool you have enabled, and Local is on Microsoft's removal list for February 2027. Upstream: [microsoft/vscode#347351](https://github.com/microsoft/vscode/issues/347351).
+
+The extension opens a short Markdown update guide on a fresh install and whenever that guide is rewritten; the guide replaces the old picker-explainer notification. A version bump alone no longer reopens it, so a patch release cannot serve last release's news as what's new.
 
 **Agent Host sessions expose mapped modes, not the full model controls.** The Copilot harness replaces our model entry with its own. Models with `copilotHarnessMapping` now offer standard effort choices that select the corresponding model modes. Domain or adaptive modes without a mapping remain available in **Local** and **Model Settings** only. **Output Length**, the model icon and price line are still missing from the Agent Host picker. Use **Local** for the full controls, and see [the note at the top](#new-ui) for how long Local remains. Upstream: [microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138).
 
-**Three more VS Code bugs limit this extension; five of the six reports we filed are still open.** The 128-tool ceiling and the missing model menus are the two above. The rest: [microsoft/vscode#333802](https://github.com/microsoft/vscode/issues/333802) (subagents reject your BYOK models), [microsoft/vscode#326597](https://github.com/microsoft/vscode/issues/326597) (VS Code drops historical thinking parts before the provider sees them), [microsoft/vscode#321761](https://github.com/microsoft/vscode/issues/321761) (the output room VS Code reserves ignores your configured output cap). Add a reproduction to any of them; evidence and volume are what move Microsoft. One report is closed: [microsoft/vscode#333413](https://github.com/microsoft/vscode/issues/333413), the model-settings dropdown going stale after an update — VS Code 1.140.0 reads the provider's live registration now, so the **Output Length** menu appears the moment a model gets one.
+**Three more VS Code bugs limit this extension; five of the six reports we filed are still open.** The 128-tool ceiling and the missing model menus are the two above. The rest: [microsoft/vscode#333802](https://github.com/microsoft/vscode/issues/333802) (subagents reject your BYOK models), [microsoft/vscode#326597](https://github.com/microsoft/vscode/issues/326597) (VS Code drops historical thinking parts before the provider sees them), [microsoft/vscode#321761](https://github.com/microsoft/vscode/issues/321761) (the output room VS Code reserves ignores your configured output cap). Add a reproduction to any of them; evidence and volume are what move Microsoft. One report is closed: [microsoft/vscode#333413](https://github.com/microsoft/vscode/issues/333413), the model-settings dropdown going stale after an update - VS Code 1.140.0 reads the provider's live registration now, so the **Output Length** menu appears the moment a model gets one.
 
 On upgrade, recognized old mode names and compatible harness mappings migrate automatically, with a notification. Customized parameters and custom mode names are preserved; only exact known old preset-control definitions are repaired. Ambiguous cases produce Output warnings instead of guessed mappings. Existing chats still apply their old selections, but VS Code may omit the picker readout/checkmark until you select the mode once again. For binary-thinking models, the harness's **High** choice means thinking on, not a new backend effort setting. See [migration and mapping policy](model-configs/README.md#mode-identifiers-and-migration).
 
@@ -508,30 +504,18 @@ Your vLLM servers are not limited to VS Code: the [GitHub Copilot CLI](https://g
 
 ## License
 
-Two licenses — one for what you install, one for this source repository. See also [DISCLAIMER.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/DISCLAIMER.md).
+Two licenses - one for what you install, one for this source repository. See also [DISCLAIMER.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/DISCLAIMER.md).
 
 **The extension you install (VSIX / Marketplace builds): MIT License**, free for any use, including commercial, without restriction.
 
-**This source repository: [BUSL-1.1](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/LICENSE)**. You may copy, study, modify, and share the source, and run **unmodified** copies in production, free of charge. Running an **adapted or modified** build in a production (business) environment requires a commercial license — just ask: info@systemwissenschaften.de. Every version converts to MIT automatically, four years after its first public distribution.
+**This source repository: [BUSL-1.1](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/LICENSE)**. You may copy, study, modify, and share the source, and run **unmodified** copies in production, free of charge. Running an **adapted or modified** build in a production (business) environment requires a commercial license - just ask: info@systemwissenschaften.de. Every version converts to MIT automatically, four years after its first public distribution.
 
 MIT License (extension builds)
 
 Copyright (c) 2026 Systemwissenschaften TGU, TTI GmbH
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

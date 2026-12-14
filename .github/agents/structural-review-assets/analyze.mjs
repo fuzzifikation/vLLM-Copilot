@@ -26,11 +26,6 @@
 //                can never prove generality; that ruling stays human.
 //   SCC_CROSS    strongly connected component (call edges only) spanning
 //                >1 file: function ping-pong hiding inside a clean file DAG.
-//   MODULARITY   Q of the current file partition vs a deterministic greedy
-//                merge reference. DIAGNOSTIC ONLY: a smoke alarm, never a
-//                refactoring plan (greedy loves blobby monocultures).
-//   CONDUCTANCE  cut/volume per file - conversation-starter, not a verdict;
-//                entry-wiring/leaf/toolbox files are cut-heavy BY DESIGN.
 //   MODULE_CYCLES / MODULE_ORPHANS  file-level directed cycles and zero-edge
 //                files, derived from the same graph (free dep-cruiser-lite).
 //   PATCHES      inventory of blind-spot glue edges, by extractor patch kind,
@@ -96,15 +91,7 @@ for (const e of graph.patches ?? []) {
   edgeW.set(k, (edgeW.get(k) ?? 0) + e.w);
 }
 
-let twoM = 0;
-const deg = new Map();
-for (const [k, w] of edgeW) {
-  const [a, b] = k.split('\u0000');
-  deg.set(a, (deg.get(a) ?? 0) + w);
-  deg.set(b, (deg.get(b) ?? 0) + w);
-  twoM += w;
-}
-if (twoM === 0) throw new Error('graph has no edges; nothing to analyze');
+if (edgeW.size === 0) throw new Error('graph has no edges; nothing to analyze');
 
 const fInt = new Map();
 const fExt = new Map();
@@ -215,114 +202,56 @@ const tierReasons = [
   `patch-share ${(patchShare * 100).toFixed(1)}% (${patchPairs} patch pairs vs ${callPairs} call pairs)`,
 ];
 
-// ---------- SCC (iterative Tarjan over true call direction) ----------
-const adj = dir;
-const index = new Map(); const low = new Map(); const onStack = new Set(); const stack = []; const sccs = [];
-let counter = 0;
-const allKeys = [...nodes.keys()].sort();
-for (const root of allKeys) {
-  if (index.has(root)) continue;
-  const work = [[root, 0]];
-  const childLists = new Map();
-  while (work.length) {
-    const frame = work[work.length - 1];
-    const [v, ci] = frame;
-    if (ci === 0) {
-      index.set(v, counter); low.set(v, counter++); stack.push(v); onStack.add(v);
-      childLists.set(v, [...(adj.get(v) ?? [])].sort());
-    }
-    const kids = childLists.get(v);
-    let pushed = false;
-    for (let i = ci; i < kids.length; i++) {
-      const w = kids[i];
-      frame[1] = i + 1;
-      if (!index.has(w)) { work.push([w, 0]); pushed = true; break; }
-      else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
-    }
-    if (pushed) continue;
-    if (low.get(v) === index.get(v)) {
-      const comp = [];
-      let w;
-      do { w = stack.pop(); onStack.delete(w); comp.push(w); } while (w !== v);
-      if (comp.length > 1) sccs.push(comp);
-    }
-    work.pop();
-    if (work.length) {
-      const parent = work[work.length - 1][0];
-      low.set(parent, Math.min(low.get(parent), low.get(v)));
+// ---------- SCC (iterative Tarjan over directed edges) ----------
+function tarjan(adj, keys) {
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const sccs = [];
+  let counter = 0;
+  for (const root of keys) {
+    if (index.has(root)) continue;
+    const work = [[root, 0]];
+    const childLists = new Map();
+    while (work.length) {
+      const frame = work[work.length - 1];
+      const [v, ci] = frame;
+      if (ci === 0) {
+        index.set(v, counter); low.set(v, counter++); stack.push(v); onStack.add(v);
+        childLists.set(v, [...(adj.get(v) ?? [])].sort(cmp));
+      }
+      const kids = childLists.get(v);
+      let pushed = false;
+      for (let i = ci; i < kids.length; i++) {
+        const w = kids[i];
+        frame[1] = i + 1;
+        if (!index.has(w)) { work.push([w, 0]); pushed = true; break; }
+        else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+      }
+      if (pushed) continue;
+      if (low.get(v) === index.get(v)) {
+        const comp = [];
+        let w;
+        do { w = stack.pop(); onStack.delete(w); comp.push(w); } while (w !== v);
+        if (comp.length > 1) sccs.push(comp.sort(cmp));
+      }
+      work.pop();
+      if (work.length) {
+        const parent = work[work.length - 1][0];
+        low.set(parent, Math.min(low.get(parent), low.get(v)));
+      }
     }
   }
+  return sccs.sort((a, b) => cmp(a[0], b[0]));
 }
-const crossSccs = sccs.filter((c) => new Set(c.map((k) => fileOf.get(k))).size > 1)
-  .sort((a, b) => cmp(a[0], b[0]));
 
-// ---------- MODULARITY + deterministic greedy reference ----------
-function modularity(communityOf) {
-  let q = 0;
-  const sumIn = new Map(); const sumTot = new Map();
-  const seen = new Set();
-  for (const [k] of edgeW) {
-    const [a, b] = k.split('\u0000');
-    for (const nd of [a, b]) {
-      if (seen.has(nd)) continue;
-      seen.add(nd);
-      const c = communityOf(nd);
-      sumTot.set(c, (sumTot.get(c) ?? 0) + (deg.get(nd) ?? 0));
-    }
-  }
-  for (const [k, w] of edgeW) {
-    const [a, b] = k.split('\u0000');
-    if (communityOf(a) === communityOf(b)) sumIn.set(communityOf(a), (sumIn.get(communityOf(a)) ?? 0) + 2 * w);
-  }
-  for (const c of sumTot.keys()) {
-    const ein = sumIn.get(c) ?? 0, etot = sumTot.get(c);
-    q += ein / twoM - (etot / twoM) ** 2;
-  }
-  return q;
-}
-const Q_now = modularity((k) => fileOf.get(k));
-const comm = new Map(); for (const k of nodes.keys()) comm.set(k, k);
-const cDeg = new Map(deg);
-const pairs = edgeW;
-function find(c) { let x = c; while (comm.get(x) !== x) x = comm.get(x); return x; }
-function curDeg(c) { return cDeg.get(c) ?? 0; }
-function pairWeight(a, b) {
-  let s = 0;
-  for (const [k, w] of pairs) {
-    const [u, v] = k.split('\u0000');
-    if ((find(u) === a && find(v) === b) || (find(u) === b && find(v) === a)) s += w;
-  }
-  return s;
-}
-function merge(a, b) { comm.set(b, a); cDeg.set(a, curDeg(a) + curDeg(b)); cDeg.delete(b); }
-for (let pass = 0; pass < 8; pass++) {
-  let merged = false;
-  for (const kk of [...pairs.keys()].sort()) {
-    const [x, y] = kk.split('\u0000').map((c) => find(c));
-    if (x === y) continue;
-    const w = pairWeight(x, y);
-    if (w <= 0) continue;
-    if (w - (curDeg(x) * curDeg(y)) / twoM > 1e-9) { merge(x, y); merged = true; }
-  }
-  if (!merged) break;
-}
-const Q_greedy = (() => { try { return modularity((k) => find(comm.get(k) ?? k)); } catch { return NaN; } })();
-
-// ---------- CONDUCTANCE ----------
-const fnCount = new Map();
-for (const n of nodes.values()) fnCount.set(n.file, (fnCount.get(n.file) ?? 0) + 1);
-const cond = [];
-for (const f of [...fnCount.keys()].sort()) {
-  if ((fnCount.get(f) ?? 0) < 3) continue;
-  const internal = fInt.get(f) ?? 0;
-  let cut = 0;
-  for (const [k, w] of fExt) { const [a, b] = k.split('\u0000'); if (a === f || b === f) cut += w; }
-  const vol = 2 * internal + cut;
-  if (vol > 0) cond.push({ f, phi: cut / vol, internal, cut, fns: fnCount.get(f) });
-}
-cond.sort((a, b) => b.phi - a.phi || cmp(a.f, b.f));
+const sccs = tarjan(dir, [...nodes.keys()].sort(cmp));
+const crossSccs = sccs.filter((c) => new Set(c.map((k) => fileOf.get(k))).size > 1);
 
 // ---------- module-level cycles + orphans (dep-cruiser-lite, call direction) ----------
+const fnCount = new Map();
+for (const n of nodes.values()) fnCount.set(n.file, (fnCount.get(n.file) ?? 0) + 1);
 const modDir = new Map();
 for (const [a, set] of dir) {
   const fa = fileOf.get(a);
@@ -333,44 +262,11 @@ for (const [a, set] of dir) {
     modDir.get(fa).add(fb);
   }
 }
-const mIndex = new Map(); const mLow = new Map(); const mStack = []; const mOn = new Set(); const mSccs = [];
-let mCounter = 0;
-for (const root of [...new Set([...modDir.keys(), ...[...modDir.values()].flatMap((s) => [...s])])].sort()) {
-  if (mIndex.has(root)) continue;
-  const work = [[root, 0]];
-  const kidsMap = new Map();
-  while (work.length) {
-    const fr = work[work.length - 1];
-    const [v, ci] = fr;
-    if (ci === 0) {
-      mIndex.set(v, mCounter); mLow.set(v, mCounter++); mStack.push(v); mOn.add(v);
-      kidsMap.set(v, [...(modDir.get(v) ?? [])].sort());
-    }
-    const kids = kidsMap.get(v);
-    let pushed = false;
-    for (let i = ci; i < kids.length; i++) {
-      const w = kids[i];
-      fr[1] = i + 1;
-      if (!mIndex.has(w)) { work.push([w, 0]); pushed = true; break; }
-      else if (mOn.has(w)) mLow.set(v, Math.min(mLow.get(v), mIndex.get(w)));
-    }
-    if (pushed) continue;
-    if (mLow.get(v) === mIndex.get(v)) {
-      const comp = [];
-      let w;
-      do { w = mStack.pop(); mOn.delete(w); comp.push(w); } while (w !== v);
-      if (comp.length > 1) mSccs.push(comp.sort());
-    }
-    work.pop();
-    if (work.length) {
-      const p = work[work.length - 1][0];
-      mLow.set(p, Math.min(mLow.get(p), mLow.get(v)));
-    }
-  }
-}
+const modKeys = [...new Set([...modDir.keys(), ...[...modDir.values()].flatMap((s) => [...s])])].sort(cmp);
+const mSccs = tarjan(modDir, modKeys);
 const touched = new Set();
 for (const [k] of edgeW) { const [a, b] = k.split('\u0000'); touched.add(fileOf.get(a)); touched.add(fileOf.get(b)); }
-const orphans = [...fnCount.keys()].filter((f) => !touched.has(f) && (fnCount.get(f) ?? 0) > 0).sort();
+const orphans = [...fnCount.keys()].filter((f) => !touched.has(f) && (fnCount.get(f) ?? 0) > 0).sort(cmp);
 
 // ---------- PATCHES inventory ----------
 const patchKinds = new Map();
@@ -387,16 +283,14 @@ if (TSV) {
   for (const c of singleActive.slice(0, TOP)) rows.push(['SINGLE_CALLER', c.id, `caller=${c.caller}`, `patched=${c.patched}`].join('\t'));
   for (const g of gainsActive.slice(0, TOP)) rows.push(['MOVE_GAIN', g.n.id, `${g.home}`, `extFiles=${g.extFiles}`, `${g.tf}=${g.tw}`, fmt(g.tw / g.total)].join('\t'));
   for (const t of toolsStats) if (t.qualified) rows.push(['TOOLS', t.path, `fns=${t.fns}`, `consumers=${t.consumers}`, `internal=${t.internal}`].join('\t'));
-  for (const c of crossSccs) rows.push(['SCC_CROSS', [...new Set(c.map((k) => fileOf.get(k)))].sort().join(','), c.length].join('\t'));
-  for (const c of cond.slice(0, TOP)) rows.push(['CONDUCTANCE', c.f, fmt(c.phi), `cut=${c.cut}`, `fns=${c.fns}`].join('\t'));
+  for (const c of crossSccs) rows.push(['SCC_CROSS', [...new Set(c.map((k) => fileOf.get(k)))].sort(cmp).join(','), c.length].join('\t'));
   for (const c of mSccs) rows.push(['MODULE_CYCLE', c.join(',')].join('\t'));
   for (const o of orphans) rows.push(['MODULE_ORPHAN', o].join('\t'));
   for (const w of waivedHits) rows.push(['WAIVED', w.id, w.ruling, w.reason].join('\t'));
-  rows.push(['MODULARITY', `Q_now=${fmt(Q_now)}`, `Q_greedy=${fmt(Q_greedy)}`, `dQ=${fmt(Q_greedy - Q_now)}`].join('\t'));
   rows.push(['TIER', tier, ...tierReasons].join('\t'));
   process.stdout.write(rows.join('\n') + '\n');
 } else {
-  console.log(`analyze: ${nodes.size} nodes, ${edgeW.size} edge pairs (${callPairs} call pairs, ${patchPairs} patch pairs), twoM=${fmt(twoM)} (extractor: ${graph.meta?.extractor ?? '?'}, project: ${graph.meta?.project ?? '?'})`);
+  console.log(`analyze: ${nodes.size} nodes, ${edgeW.size} edge pairs (${callPairs} call pairs, ${patchPairs} patch pairs) (extractor: ${graph.meta?.extractor ?? '?'}, project: ${graph.meta?.project ?? '?'})`);
   console.log(`EVIDENCE TIER: ${tier} (${tierReasons.join('; ')})${tier === 'B' ? '  -> findings are HINTS until the edges they rest on are hand-verified' : ''}`);
   console.log('Reading guide: MOVE_GAIN extFiles=1 + home 0 = move candidate; extFiles>=2 with no home use = honest API, keep.');
   console.log(`TOOLS exception: files under [${TOOLS_DIRS.join(', ') || '(none configured)'}] that are stateless, loosely self-coupled and have >= ${MIN_TOOL_CONSUMERS} consumer files are toolboxes: cut-heavy by design, general helpers stay (single-consumer helpers stay nominated - generality is a human ruling).`);
@@ -415,12 +309,7 @@ if (TSV) {
   if (!toolsStats.length) console.log('  (no candidate files under --tools-dir)');
   console.log('');
   console.log(`CROSS-FILE SCCs: ${crossSccs.length}`);
-  for (const c of crossSccs) console.log(`  files: ${[...new Set(c.map((k) => fileOf.get(k)))].sort().join(', ')}\n    ${c.sort().join('\n    ')}`);
-  console.log('');
-  console.log(`MODULARITY: Q(current files) ${fmt(Q_now)}  Q(greedy reference) ${fmt(Q_greedy)}  dQ ${fmt(Q_greedy - Q_now)}  (diagnostic only)`);
-  console.log('');
-  console.log(`CONDUCTANCE (top ${Math.min(TOP, cond.length)}, files with >= 3 functions):`);
-  for (const c of cond.slice(0, TOP)) console.log(`  ${fmt(c.phi)}  ${c.f}  (cut ${c.cut} / vol ${2 * c.internal + c.cut}, ${c.fns} fns)${toolsSet.has(c.f) ? ' [TOOLS - cut-heavy by design]' : ''}`);
+  for (const c of crossSccs) console.log(`  files: ${[...new Set(c.map((k) => fileOf.get(k)))].sort(cmp).join(', ')}\n    ${c.sort(cmp).join('\n    ')}`);
   console.log('');
   console.log(`MODULE_CYCLES (directed, call edges): ${mSccs.length}`);
   for (const c of mSccs) console.log(`  ${c.join(', ')}`);

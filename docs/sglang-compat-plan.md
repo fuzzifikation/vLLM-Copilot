@@ -1,8 +1,6 @@
 # SGLang Backend Compatibility Plan
 
-**Status:** Research complete - plan ready, no implementation started. Metric names re-verified against `main` and sequencing corrected for OpenRouter having shipped (2026-08-22).
-**Date:** 2026-08-17 (updated 2026-08-22)
-**Research basis:** Verified against `sgl-project/sglang` source (Python + Rust servers, `sgl-router`, `sgl-model-gateway`, docs, and test fixtures). Every wire-format claim below is grounded in source, not docs-vibes.
+**Status:** Research complete - plan ready, no implementation started. Metric names re-verified against `main` and sequencing corrected for OpenRouter having shipped (2026-08-22). **Date:** 2026-08-17 (updated 2026-08-22) **Research basis:** Verified against `sgl-project/sglang` source (Python + Rust servers, `sgl-router`, `sgl-model-gateway`, docs, and test fixtures). Every wire-format claim below is grounded in source, not docs-vibes.
 
 ## 0. TL;DR - and the OpenRouter sequencing question
 

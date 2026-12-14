@@ -21,7 +21,7 @@ Several editor windows share one running harness, and a harness session can run 
 
 ### Added
 
-- **DeepSeek Harness reads Copilot repository instructions.** New harness sessions automatically load `.github/copilot-instructions.md` (deduplicated against root `AGENTS.md` / `CLAUDE.md`) and `.github/instructions/**/*.instructions.md` — always-on `applyTo: "**"` files at session start, and glob-scoped `applyTo` files the first time the agent reads or edits a matching file.
+- **DeepSeek Harness reads Copilot repository instructions.** New harness sessions automatically load `.github/copilot-instructions.md` (deduplicated against root `AGENTS.md` / `CLAUDE.md`) and `.github/instructions/**/*.instructions.md` - always-on `applyTo: "**"` files at session start, and glob-scoped `applyTo` files the first time the agent reads or edits a matching file.
 
 ### Changed
 
@@ -35,7 +35,7 @@ Several editor windows share one running harness, and a harness session can run 
 ### Added
 
 - **Privacy sidebar section (under the V icon, collapsed by default).** Shows live read-only status for VS Code/Copilot egress flags, debug file logging, and `.vllm/` prompt recording (with an opt-in `.gitignore` fix), puts **Clean Copilot Sessions…**, **Clean Harness Sessions…** (when installed), and **Clear Debug Log Files** one click away without adding Command Palette entries, and adds an on-demand **Where My Data Lives…** report listing paths and sizes on this machine (including sibling editor installs and `~/.dsh`).
-- **Delete DeepSeek Harness sessions for real (`DeepSeek Harness: Clean Sessions…`).** DSH's own session menu stops at Archive (which hides conversations while keeping every byte). Lists every session and subagent run with title, size, turn count, and last-used date, stops the harness first, and removes the transcript along with its projection cache and per-session tool spills — plus explicit opt-ins for orphaned caches, OS-temp snapshots/dead logs, harness `.vllm/dsh-system-messages.json` recordings, attachments once 0 sessions remain, and sidebar registry tidying.
+- **Delete DeepSeek Harness sessions for real (`DeepSeek Harness: Clean Sessions…`).** DSH's own session menu stops at Archive (which hides conversations while keeping every byte). Lists every session and subagent run with title, size, turn count, and last-used date, stops the harness first, and removes the transcript along with its projection cache and per-session tool spills - plus explicit opt-ins for orphaned caches, OS-temp snapshots/dead logs, harness `.vllm/dsh-system-messages.json` recordings, attachments once 0 sessions remain, and sidebar registry tidying.
 - **Opt-in `.gitignore` protection for prompt recordings.** Enabling **Toggle Harness Prompt Recording** in a git repository where `.vllm/` is not ignored offers an **Add `.vllm/` to `.gitignore`** button (writes nothing unless clicked).
 
 ### Changed
@@ -85,9 +85,9 @@ A cleanup release that turned up a real one: the workaround for a VS Code quirk 
 
 ### Fixed
 
-- **A prompt no longer vanishes because you had the recording open.** Both capture files are replaced by renaming a temp file over them, and Windows refuses that replace outright while any other program holds the target open — the editor showing the file, antivirus, a sync client, a workspace indexer. That refusal was swallowed into a `[WARN]` line in Output and the turn's prompt was gone for good, so recording that looked enabled had holes in it and the personality engine got the blame. A sharing refusal now waits briefly for the handle to close before committing; a real failure (no space, read-only volume) still fails at once, and consent that flips off during the wait still abandons the write instead of persisting it.
+- **A prompt no longer vanishes because you had the recording open.** Both capture files are replaced by renaming a temp file over them, and Windows refuses that replace outright while any other program holds the target open - the editor showing the file, antivirus, a sync client, a workspace indexer. That refusal was swallowed into a `[WARN]` line in Output and the turn's prompt was gone for good, so recording that looked enabled had holes in it and the personality engine got the blame. A sharing refusal now waits briefly for the handle to close before committing; a real failure (no space, read-only volume) still fails at once, and consent that flips off during the wait still abandons the write instead of persisting it.
 
-- **The Output Length menu arrives by itself.** VS Code used to render a model's settings menu from a metadata snapshot taken when the model was registered, so a newly added **Output Length** dropdown stayed hidden until something forced a configuration write — the old advice was to open the model list once and click the **Output Length** chip on the model. VS Code now asks the provider for its live registration instead ([microsoft/vscode#333413](https://github.com/microsoft/vscode/issues/333413), closed), and that landed in 1.140.0 — already this extension's minimum — so the menu appears the moment a model gets one. The chip dance is retired from the migration notice, the README, the manual and the update page. Where the menu still never appears — the **Copilot harness**, whose Agent Host bridge drops provider metadata outright ([microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138), open) — no click ever fixed it, and that is where it is tracked.
+- **The Output Length menu arrives by itself.** VS Code used to render a model's settings menu from a metadata snapshot taken when the model was registered, so a newly added **Output Length** dropdown stayed hidden until something forced a configuration write - the old advice was to open the model list once and click the **Output Length** chip on the model. VS Code now asks the provider for its live registration instead ([microsoft/vscode#333413](https://github.com/microsoft/vscode/issues/333413), closed), and that landed in 1.140.0 - already this extension's minimum - so the menu appears the moment a model gets one. The chip dance is retired from the migration notice, the README, the manual and the update page. Where the menu still never appears - the **Copilot harness**, whose Agent Host bridge drops provider metadata outright ([microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138), open) - no click ever fixed it, and that is where it is tracked.
 
 ### Changed
 
@@ -214,7 +214,7 @@ Priority scheduling reaches the model settings, and model search learns to handl
 - **Spaces in model search now work.** In the Model Selector and the Model Settings dropdown, every space-separated word in the search must match, in any order: `qwen 3.8` finds `qwen/qwen3.8-flash`. Before, a search containing a space matched nothing at all.
 
 ## v1.37.2
-Copilot redesigned the model picker, and this release makes the new layout survivable: one one-time explainer shows where the models and the menus live and why the chat must run on **Local** — including for users who saw the narrower v1.37.1 notice, which it replaces.
+Copilot redesigned the model picker, and this release makes the new layout survivable: one one-time explainer shows where the models and the menus live and why the chat must run on **Local** - including for users who saw the narrower v1.37.1 notice, which it replaces.
 
 ### Added
 
@@ -222,7 +222,7 @@ Copilot redesigned the model picker, and this release makes the new layout survi
 
 ### Known Issue
 
-- **Model Mode and Output Length disappear in Agent Host sessions (VS Code bug, not ours).** A chat running on an Agent Host session — the Copilot CLI harness, including a Local chat that reopening the conversation moved onto it — shows your models without the **Model Mode** and **Output Length** submenus, without their model icon, and without the price line. VS Code substitutes its own entry for the model there and leaves our settings menus out of it. What you configured is still sent with every request. Switch the chat back to **Local** in its session dropdown, or start a new chat, to get the normal entry back; to change a setting meanwhile use **Manage Models…**. Reported upstream as [microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138). Until Microsoft fixes it there, there is nothing this extension can do.
+- **Model Mode and Output Length disappear in Agent Host sessions (VS Code bug, not ours).** A chat running on an Agent Host session - the Copilot CLI harness, including a Local chat that reopening the conversation moved onto it - shows your models without the **Model Mode** and **Output Length** submenus, without their model icon, and without the price line. VS Code substitutes its own entry for the model there and leaves our settings menus out of it. What you configured is still sent with every request. Switch the chat back to **Local** in its session dropdown, or start a new chat, to get the normal entry back; to change a setting meanwhile use **Manage Models…**. Reported upstream as [microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138). Until Microsoft fixes it there, there is nothing this extension can do.
 
 ## v1.37.1
 One reason to install this: VS Code hides your Model Mode and Output Length menus in Agent Host sessions, and this release makes sure you hear the why from us instead of from a bug report. Nothing else about how the extension behaves changed.
@@ -233,14 +233,13 @@ One reason to install this: VS Code hides your Model Mode and Output Length menu
 
 ### Known Issue
 
-- **Model Mode and Output Length disappear in Agent Host sessions (VS Code bug, not ours).** A chat running on an Agent Host session — the Copilot CLI harness, including a Local chat that reopening the conversation moved onto it — shows your models without the **Model Mode** and **Output Length** submenus, without their model icon, and without the price line. VS Code substitutes its own entry for the model there and leaves our settings menus out of it. What you configured is still sent with every request; to change it use **Manage Models…**, or start a new chat to get the normal entry back. Reported upstream as [microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138). Until Microsoft fixes it there, there is nothing this extension can do.
+- **Model Mode and Output Length disappear in Agent Host sessions (VS Code bug, not ours).** A chat running on an Agent Host session - the Copilot CLI harness, including a Local chat that reopening the conversation moved onto it - shows your models without the **Model Mode** and **Output Length** submenus, without their model icon, and without the price line. VS Code substitutes its own entry for the model there and leaves our settings menus out of it. What you configured is still sent with every request; to change it use **Manage Models…**, or start a new chat to get the normal entry back. Reported upstream as [microsoft/vscode#340138](https://github.com/microsoft/vscode/issues/340138). Until Microsoft fixes it there, there is nothing this extension can do.
 
 ## v1.37.0
 Code restructuring that prepares the extension for dsh integration: the model request machinery (config resolution, request assembly, transport, personalities, usage accounting) now lives in a host-neutral core other tools can reuse without the editor. Nothing user-facing changed; behavior, features and defaults match v1.36.16.
 
 ## v1.36.16
-A new status bar chip shows the last reply's model, cost and speed. Idea from [@quanghona](https://github.com/quanghona) on GitHub. 
-Also: Clean Copilot Sessions improved.
+A new status bar chip shows the last reply's model, cost and speed. Idea from [@quanghona](https://github.com/quanghona) on GitHub. Also: Clean Copilot Sessions improved.
 
 ### Added
 
@@ -315,8 +314,7 @@ minor UI improvement:
 
 ## v1.36.9
 
-Support for servers behind metadata-stripping gateways, personalities stored by name, webview styling fixed, bogus startup error removed.
-Essentially, this is a workaround for a bad IT setup.
+Support for servers behind metadata-stripping gateways, personalities stored by name, webview styling fixed, bogus startup error removed. Essentially, this is a workaround for a bad IT setup.
 
 ### Added
 
@@ -344,8 +342,7 @@ Small one: OpenRouter models wear their own face in the Copilot model picker.
 
 The big one: the OpenRouter Model Selector. One screen showing every model OpenRouter serves, per provider, telling you which are good and which are cheap for the way you actually use them. This release also fixes the picker going mute after an outage, keeps each chat on one OpenRouter route, and makes Claude models cache your prompt instead of paying for it again every turn.
 
-Try it: Right-click onto an openrouter server in the server dashboard and select "Model Selector". Enjoy!
-(as always: no liability for any pricing mistakes or bugs - you are in charge)
+Try it: Right-click onto an openrouter server in the server dashboard and select "Model Selector". Enjoy! (as always: no liability for any pricing mistakes or bugs - you are in charge)
 
 ### Added
 

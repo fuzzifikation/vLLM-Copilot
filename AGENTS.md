@@ -1,14 +1,17 @@
 # AI Assistant Instructions
 
-<!-- agents:begin @ acc9f08, synced 2026-12-14. Managed by bin/sync; do not edit inside this block -->
+<!-- agents:begin @ 08c5c38, synced 2026-12-14. Managed by bin/sync; do not edit inside this block -->
 Subagents run on the local model by default (SA2). When the lead runs on the local model, omit `provider`, `model`, and `reasoning_effort` so the child inherits the lead's route and effort; when the lead runs on a metered model, name the local provider, model, and reasoning effort explicitly (SA3). Pay a metered route only for the three judgment calls in SA2.
 
-Read the vendored law files before the matching step:
+Law carries handles, so a number never needs a filename: **WP** working principles, **TS** prose style, **TG** tooling traps, **SA** subagent rules. One number, one rule, wherever it sits. Read the file before the step it governs:
 
-* `.github/instructions/working-principles.instructions.md`: WP1–WP47, workflow, git, review, verification. Read before you commit or review.
-* `.github/instructions/text-style.instructions.md`: prose law for anything a human reads. Read before you write a document or a reply.
-* `.github/instructions/subagent-rules.instructions.md`: SA handles, routing, briefs, file ownership, handback. Read before you delegate.
-* `.github/instructions/tooling-gotchas.instructions.md`: tools that report success falsely. Read when a command result looks wrong.
+* `.github/instructions/working-principles.instructions.md`: WP1–WP48 except WP13–WP19 and WP43–WP46. Workflow, git, review, verification, simplicity, vendoring order, non-coding consent (WP47), and external side-effect / untrusted-input boundaries (WP48).
+* `.github/instructions/releases.instructions.md`: WP13–WP19, versions, releases, changelog epistemology. Before a version bump or a `Fixed` entry.
+* `.github/instructions/text-style.instructions.md`: TS1–TS28, prose law for anything a human reads.
+* `.github/instructions/tooling-gotchas.instructions.md`: TG1–TG10, tools that report success falsely in shells, file edits, and git. `.github/instructions/code-gotchas.instructions.md` holds TG11–TG24 (TG19, TG21 retired) and attaches to code, config, script, and CI files.
+* `.github/instructions/subagent-rules.instructions.md`: SA1–SA9, routing, briefs, file ownership, handback.
+
+Three skills load on demand from `.agents/skills/<name>/SKILL.md` (plain files any host can read and skill-aware hosts index): `prose-style` holds the audit greps, machine-sign catalog, worked fixes, and sources for TS1–TS28; `bug-diagnosis` holds WP43–WP46 for hard bugs, flaky failures, or performance regressions; `static-review` runs deterministic compiler, linter, dead-code, and CVE checks across Node/TS/JS, Rust, and C++ (use `Structural Review` instead when auditing function-level call-graph rent, placement, and wiring).
 
 Do not push, tag, or release without an explicit ask in this moment (WP9).
 <!-- agents:end -->
@@ -34,11 +37,11 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 - **Only support newest versions.** Don't add workarounds for old versions unless explicitly requested. This goes for vLLM, VS Code, Copilot.
 - Always use the latest version of any library or framework unless the user specifies otherwise. However, this version must be supported by Copilot, VS Code and vLLM.
 
-### Standing Review Rulings (owner-decided — do not re-propose)
+### Standing Review Rulings (owner-decided - do not re-propose)
 - The >50K floor on configured `contextWindow` (`isValidContextWindow`) is intentional: distrust user guesses below Copilot's usable headroom. The asymmetry with server-reported windows (>0) was ruled WAD by the owner (2026-09-10).
 - `detectServerType` aux probes (LM Studio/Ollama): hard errors (403/405/5xx) abort ONLY when no `/v1/models` candidate exists; with a candidate they fall through to the vllm gateway classification.
-- `listServerModels` shares the layer-1 list memo with the resolvers; Test & Refresh clears both memo layers at pass START for live truth. The ≤5s staleness for the Model Settings badge consumer is owner-accepted — do not add a bypass.
-- **Picker offline policy (owner ruling 2026-10-03):** unavailable/unloaded/missing-window models are SKIPPED from the picker, not shown as OFFLINE rows — offline means non-existent until the recovery probe republishes them through the provider change event. Any earlier "keep unreachable models as OFFLINE rows" wording was pre-ruling guidance and is void.
+- `listServerModels` shares the layer-1 list memo with the resolvers; Test & Refresh clears both memo layers at pass START for live truth. The ≤5s staleness for the Model Settings badge consumer is owner-accepted - do not add a bypass.
+- **Picker offline policy (owner ruling 2026-10-03):** unavailable/unloaded/missing-window models are SKIPPED from the picker, not shown as OFFLINE rows - offline means non-existent until the recovery probe republishes them through the provider change event. Any earlier "keep unreachable models as OFFLINE rows" wording was pre-ruling guidance and is void.
 
 ### Key Storage
 - All keys (vLLM API and HTTP headers) sit in plain text in the user's settings, by owner decision. Do not report it as a finding, and do not "fix" it by moving keys to `context.secrets`: that reversal was deliberate. A compromised laptop hands over either store, so secret storage buys only screenshot safety and plaintext stays. Keys may still be redacted from user-visible logs and diagnostics.
@@ -63,7 +66,7 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 
 Three rules from that pile are repeated here on purpose, because they are the findings this repo keeps re-filing:
 
-- **No global server.** `vllm-copilot.servers` is a lookup table. A model carries the `id` of a registry entry, never a URL, headers, or a label, and discovery groups by that reference.
+- **No global server.** `vllm-copilot.servers` is a lookup table. A model names the registry entry it belongs to in its `server` field, never a URL, headers, or a label, and discovery groups by that reference.
 - **One config cache.** `VllmClient` owns it; a second cache is a stale read waiting for its turn.
 - **`npm run build` is the only build that matters** (WP25). Compile plus test once shipped an rc that failed its own package step.
 
@@ -74,4 +77,4 @@ Three rules from that pile are repeated here on purpose, because they are the fi
 
 ## Vendored review tooling and skills
 - The review persona is the language-agnostic `Structural Review` agent, **vendored into this repo** at `.github/agents/structural-review.agent.md` with its tooling beside it in `.github/agents/structural-review-assets/` (upstream: `fuzzifikation/agents`; re-sync with `G:\agents\bin\sync.ps1 -Agents <repo>`). Owner ruling 2026-09-27 reverses the earlier user-level-install stance: a repo-scope copy is found in local, WSL and SSH windows alike, because workspace customizations are read from the workspace host. Repo-specific tooling and rulings live in this file and in `docs/complexity-audit.md`, which that agent's tooling probe picks up.
-- **Static review and the skills ride the same sync.** `bin/sync.ps1 -Agents` also lands `.github/agents/static-review.agent.md` and the skills under `.agents/skills/` (`static-review`, `subagent-sources`), all stamped with their upstream commit. Neither ships to users: `.vscodeignore` keeps `.agents/` out of the VSIX beside `.github/`, and `test/packageStaging.test.ts` fails on any new top-level payload folder.
+- **The skills ride every sync, `-Agents` or not.** `bin/sync.ps1` lands the skills under `.agents/skills/` (`prose-style`, `bug-diagnosis`, `static-review`) on every run; only the agents under `.github/agents/` need `-Agents`. All stamped with their upstream commit. None of it ships to users: `.vscodeignore` keeps `.agents/` out of the VSIX beside `.github/`, and `test/packageStaging.test.ts` fails on any new top-level payload folder.

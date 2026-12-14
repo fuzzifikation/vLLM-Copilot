@@ -1,8 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06
-**Updated:** 2026-10-01 (shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here.)
-**Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06 **Updated:** 2026-10-01 (shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here.) **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -101,8 +99,7 @@ The real gaps are all on the **response side**, where passthrough cannot help:
 
 ## 🛡️ Surface Routed Experts Information (P2)
 
-**Category:** Painkiller (MoE transparency)
-**Status:** Not implemented
+**Category:** Painkiller (MoE transparency) **Status:** Not implemented
 
 **What:** vLLM supports `--enable-return-routed-experts` (server flag) and `enable_return_routed_experts` (per-request sampling param). When enabled, vLLM returns which experts were used for each token in the response. This is a **per-request output field** - not a Prometheus metric. Currently the extension ignores it. The request param already flows via passthrough; only capture and display are missing.
 
@@ -137,8 +134,7 @@ The real gaps are all on the **response side**, where passthrough cannot help:
 
 ## ✨ Shareable Model-Mode Profiles (team task presets)
 
-**Category:** Vitamin (team workflow)
-**Status:** Idea - not implemented. Evidence-gated: the whole value proposition is multi-engineer teams; there is zero evidence of one using this extension. Do not build until a second human asks.
+**Category:** Vitamin (team workflow) **Status:** Idea - not implemented. Evidence-gated: the whole value proposition is multi-engineer teams; there is zero evidence of one using this extension. Do not build until a second human asks.
 
 **What:** Make model modes *shareable* across a team. Today a mode is a per-model, per-user setting. For the enterprise/team audience, the value is defining a task profile once (e.g. "Precise Code", "Deep Reasoning", "Structured JSON") and having every engineer on the team pick it from the Copilot model picker without each person hand-copying JSON.
 
@@ -163,8 +159,7 @@ The real gaps are all on the **response side**, where passthrough cannot help:
 
 ## 🛡️ Cost Governance: Per-Model Budgets & Alerts
 
-**Category:** Painkiller (enterprise cost control)
-**Status:** Idea - not implemented. Evidence-gated like the team profiles: the usage tracker ships, nobody has asked for budgets.
+**Category:** Painkiller (enterprise cost control) **Status:** Idea - not implemented. Evidence-gated like the team profiles: the usage tracker ships, nobody has asked for budgets.
 
 **What:** Build on the existing Token Usage & Cost tracker to add **budgets and thresholds** - warn when a model or team exceeds a spend limit (per day / per month), and optionally block new requests once a hard cap is hit.
 
@@ -189,8 +184,7 @@ The real gaps are all on the **response side**, where passthrough cannot help:
 
 ## ✨ Populate native model-picker metadata
 
-**Category:** Vitamin (picker clarity)
-**Status:** Shipped as far as the owner rules; remainder deferred to proposal-API graduation.
+**Category:** Vitamin (picker clarity) **Status:** Shipped as far as the owner rules; remainder deferred to proposal-API graduation.
 
 The stable `detail` and `tooltip` fields carry the configured price line (`$0.30 in · $1.20 out · $0.03 cached`, read from `vllm-copilot.models[].cost`, never invented, never fetched). Price was the one fact the picker showed nowhere else: VS Code renders the context window in the card below the picker, and the Server Dashboard already carries server, backend, wire model ID, and capabilities.
 
@@ -206,8 +200,7 @@ Deferred remainder, both still proposal-stage in VS Code and kept behind the exi
 
 ## ✨ Task-specific model roles
 
-**Category:** Vitamin (workflow routing)
-**Status:** Idea, not implemented.
+**Category:** Vitamin (workflow routing) **Status:** Idea, not implemented.
 
 VS Code already permits different models for different task classes. `chat.utilityModel` selects the general utility model for titles, summaries, settings search, and Git review. `chat.utilitySmallModel` selects a fast model for commit messages, pull-request text, rename suggestions, branch names, prompt categorization, and intent detection. `inlineChat.defaultModel` is separate again, and the current main-agent model is independent of all three.
 
@@ -228,8 +221,7 @@ The UI should show the current assignment, capability warnings, and the effectiv
 
 ## ✨ Default Subagent Model (DeepSeek Harness + Copilot)
 
-**Category:** Painkiller / cost control (cross-interface delegation)
-**Status:** Idea, not implemented.
+**Category:** Painkiller / cost control (cross-interface delegation) **Status:** Idea, not implemented.
 
 Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local `vllmc` model for subagents delivers frontier orchestration at near-zero marginal cost. Today, unless the prompt explicitly names the cheap model on every delegation, subagents either inherit the expensive lead model (in DeepSeek Harness) or fall back to a metered Copilot SKU (in Copilot - verified in this repo's usage table: an unnamed subagent call billed 106 requests to `claude-sonnet-5.5` inside a free local-model session).
 
@@ -245,8 +237,7 @@ Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local
 
 ## 🛡️ One-Click Model Smoke Test (Tool-Call + Speed Probe)
 
-**Category:** Painkiller (live verification)
-**Status:** Idea, not implemented.
+**Category:** Painkiller (live verification) **Status:** Idea, not implemented.
 
 `Test & Refresh Models` probes only `/v1/models` metadata - a server can pass `/v1/models` and still fail on the first real chat turn because of a broken chat template, an unsupported sampling parameter in `defaultParams`/`modelModes`, missing `--enable-auto-tool-choice` / tool-call parser flags, or an upstream OpenRouter provider returning 502 on zero-argument tools.
 
@@ -266,8 +257,7 @@ Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local
 
 ## ✨ Availability health without false alarms
 
-**Category:** Vitamin (operational clarity)
-**Status:** Idea, not implemented.
+**Category:** Vitamin (operational clarity) **Status:** Idea, not implemented.
 
 Configured models and live models are different inventories. A user may intentionally keep an old model entry while its server is offline, a model is unloaded, a deployment is being rebuilt, or a remote machine is disconnected. Missing from the picker must not automatically become an error.
 
@@ -288,8 +278,7 @@ The first UI can be a Dashboard section or view badge. A status-bar warning is j
 
 ## 🛡️ Native Responses and Anthropic Messages API support
 
-**Category:** Strategic protocol expansion
-**Status:** Idea, not implemented. Keep Chat Completions as the default.
+**Category:** Strategic protocol expansion **Status:** Idea, not implemented. Keep Chat Completions as the default.
 
 VS Code's built-in Custom Endpoint provider now supports OpenAI Responses and Anthropic Messages alongside Chat Completions. vLLM serves `/v1/responses` and `/v1/messages` today, including streamed content, reasoning, and tool events. Supporting those protocols natively would keep the extension aligned with Copilot's current Custom Endpoint feature set and preserve vLLM-specific request passthrough.
 
@@ -314,8 +303,7 @@ Anthropic Messages supports text, images, tool use and results, thinking, and re
 
 ## ✨ Inline code completions research
 
-**Category:** Moonshot (new VS Code surface)
-**Status:** Research only. No implementation planned yet.
+**Category:** Moonshot (new VS Code surface) **Status:** Research only. No implementation planned yet.
 
 ### Where we are
 
@@ -365,8 +353,7 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 ## 🏗️ Backend descriptor: one table per serving backend
 
-**Category:** Architecture (maintainability, not user-facing moat)
-**Status:** Open, trigger-driven. Do NOT build speculatively.
+**Category:** Architecture (maintainability, not user-facing moat) **Status:** Open, trigger-driven. Do NOT build speculatively.
 
 **Problem (measured 2026-09-03):** "backend" is not a thing in the code, it is 34 `serverType ===` branches across 13 files: classifier, `runtimeLimits` (context-window endpoint), `chatTransport` (vLLM-only param stripping, the `ollama` `tool_choice` special case), `streamOrchestrator` (auto-continue vLLM-only, 3 sites), `hfDiscovery` (template probing vLLM-only), `vllmMetrics` (metrics source), `dashboard` (render paths), `serverSettingsView`, `KNOWN_SERVER_TYPES`, webview dropdown. Adding one backend is a scavenger hunt across the whole request path, and every missed branch is silent wrong behavior, not a compile error.
 
@@ -378,13 +365,11 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 **Costs:** touches 13 files, behavior-preserving refactor. The wire tripwires (`chatTransport`, `vllmClient`, `vllmStream` tests) are the safety net.
 
-**Priority:** P2 once a backend is scheduled, P4 while the set is frozen at five.
-**Effort:** Medium. Mechanical once the descriptor shape is agreed.
+**Priority:** P2 once a backend is scheduled, P4 while the set is frozen at five. **Effort:** Medium. Mechanical once the descriptor shape is agreed.
 
 ## 🛤️ Migration rails for config migrations
 
-**Category:** Architecture (correctness insurance for the next breaking change)
-**Status:** Open, trigger-driven. Extract when the next migration is written, not before.
+**Category:** Architecture (correctness insurance for the next breaking change) **Status:** Open, trigger-driven. Extract when the next migration is written, not before.
 
 **Problem:** the migration machinery is hand-rolled per migration. THREE exist today (`registryMigration`, `serverRegistryMigration`, `outputLengthMigration`), each re-deriving: marker key naming, the "empty read must NOT set the done marker" rule (that was a real bug class, fixed in review as CR-10), the write-order constraint (registry migration must run before output-length because the latter addresses `{ id, server }` refs that only exist after the former; currently enforced by a comment in `extension.ts`), and the half-migration abort semantics (no marker on write failure).
 
@@ -396,8 +381,7 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 ## 🧯 Typed error taxonomy on the request path
 
-**Category:** Architecture (silent-failure class prevention)
-**Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text.
+**Category:** Architecture (silent-failure class prevention) **Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text.
 
 **Problem:** error classification across the request path is string archaeology. `postStream.isGracefulTermination` matches the `TypeError: terminated` message text; review finding CR-3 (2026-09-03) existed precisely because a re-wrap broke that substring match and normal VS Code cancels silently stopped being classified as graceful. `fetchRetry` (never retry aborts/timeouts) and Connection Diagnostics classify the same errors through separate prose inspection. The contract between transport and classifiers is invisible and enforced by nothing.
 

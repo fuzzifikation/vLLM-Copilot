@@ -73,20 +73,7 @@ Two consequences for vLLM-Copilot users:
 
 ## Personalities work there too
 
-The Agents window runs the **Copilot harness**, which ships its own system prompt
-(Microsoft renames its boilerplate without notice, most recently "Copilot CLI
-runtime" → "Copilot SDK" in 2026-11; it is a different text from the **Local
-harness** prompt, reachable only by selecting **Local** in the Session Target picker). Your
-configured **personality preset** applies there as well: the model gets your
-persona's voice, the safety block is replaced by the user-owned security protocol
-(risks are surfaced to you, you decide), and the "Co-authored-by: Copilot" commit
-trailer instruction is removed. **Default** (no personality) leaves that prompt
-untouched, as always. Rules that anchor this prompt carry `"scope": "copilot"`;
-those bound to wording specific to the current prompt also carry `"wording": "sdk"`.
-When Microsoft renames the prompt, the affected rules are re-anchored
-rather than kept alongside the old text, so an Agents window older than the
-current wording runs with vanilla identity until the extension catches up.
-See [Two harnesses, two prompts](./manual.md#two-harnesses-two-prompts) in the Manual for the replacement mechanics.
+The Agents window runs the **Copilot harness**, which ships its own system prompt (Microsoft renames its boilerplate without notice, most recently "Copilot CLI runtime" → "Copilot SDK" in 2026-11; it is a different text from the **Local harness** prompt, reachable only by selecting **Local** in the Session Target picker). Your configured **personality preset** applies there as well: the model gets your persona's voice, the safety block is replaced by the user-owned security protocol (risks are surfaced to you, you decide), and the "Co-authored-by: Copilot" commit trailer instruction is removed. **Default** (no personality) leaves that prompt untouched, as always. Rules that anchor this prompt carry `"scope": "copilot"`; those bound to wording specific to the current prompt also carry `"wording": "sdk"`. When Microsoft renames the prompt, the affected rules are re-anchored rather than kept alongside the old text, so an Agents window older than the current wording runs with vanilla identity until the extension catches up. See [Two harnesses, two prompts](./manual.md#two-harnesses-two-prompts) in the Manual for the replacement mechanics.
 
 ## Fine print
 

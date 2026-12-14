@@ -3,7 +3,7 @@ name: static-review
 description: "Deterministic multi-language code review for Node/TS/JS, Rust, and C++. Auto-detects the repo stack, bootstraps missing free open-source analyzers without touching project manifests, runs them read-only, and returns verified file:line findings."
 ---
 
-<!-- vendored from fuzzifikation/agents @ acc9f08, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync.ps1 -->
+<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Static review
 
@@ -12,10 +12,10 @@ Free open-source analyzers make the accusations; you run them read-only, check e
 ## Hard rules
 
 * Read-only review (WP24): edit no repo source file and no manifest (`package.json`, `Cargo.toml`, `CMakeLists.txt`, lockfiles). A finding is a proposal; the owner rules on it.
-* Install and build scratch under `.tools/review/`: that tree is yours, the project's dependency graph is not. `cargo install` is the one exception, because cargo executes a subcommand only from its own home (`~/.cargo/bin`); keep that build output out of the tree with `CARGO_TARGET_DIR=.tools/review/target`.
+* Install and build scratch under `.tools/review/`: that tree is yours, the project's dependency graph is not. If `.tools/` is not in `.gitignore`, warn the owner so scratch installs never enter git. Global or OS-level installs (`cargo install`, `winget`, `apt-get`, `brew`, `pip install`, `go install`) mutate the machine outside the repo and require the owner's explicit yes before running (WP48); if refused, skip the tool and print the command.
 * Verify every reported `file:line` against the actual bytes before publishing it (WP22). A finding with a wrong citation is disqualified.
-* Never pretend a missing tool ran (WP43). When an install fails or the machine lacks privileges, mark that tool skipped and print the exact command that failed.
-* Do not add a dependency to a project manifest to make analysis possible. Global and `.tools/review/` installs only.
+* Never pretend a missing tool ran (WP43). When an install fails, is declined, or lacks privileges, mark that tool skipped and print the exact command that failed.
+* Do not add a dependency to a project manifest to make analysis possible. `.tools/review/` (or owner-approved global) installs only.
 
 ## Step 1: detect the stack
 
@@ -41,7 +41,7 @@ Typecheck with the project's own compiler when `tsconfig.json` exists: `node nod
 | `oxlint` | bug-shaped lint rules, fast enough to run whole-tree |
 | `dependency-cruiser` | import cycles, orphan modules |
 
-Bootstrap: `npm install --prefix .tools/review --no-save knip oxlint dependency-cruiser`. Invoke each package's own `bin` entry with `node .tools/review/node_modules/<pkg>/<bin>`; read that `bin` field out of the package's `package.json` instead of guessing it. `oxlint` resolves to a native executable, so run that file directly. Never `npx.cmd` on Windows: `spawnSync` rejects it with `EINVAL` (`tooling-gotchas.instructions.md` 15).
+Bootstrap: `npm install --prefix .tools/review --no-save knip oxlint dependency-cruiser`. Invoke each package's own `bin` entry with `node .tools/review/node_modules/<pkg>/<bin>`; read that `bin` field out of the package's `package.json` instead of guessing it. `oxlint` resolves to a native executable, so run that file directly. Never `npx.cmd` on Windows: `spawnSync` rejects it with `EINVAL` (TG16).
 
 ### Rust
 
@@ -53,7 +53,7 @@ Bootstrap: `npm install --prefix .tools/review --no-save knip oxlint dependency-
 | cargo-deny | advisories, licenses, duplicate versions | `cargo deny check` |
 | miri | undefined behavior in `unsafe` | `cargo miri test`, only when the crate contains `unsafe` blocks and the toolchain already has nightly plus miri |
 
-Bootstrap: `rustup component add clippy`, then `cargo install --locked cargo-machete cargo-modules cargo-deny`. Install no toolchain: when `rustup toolchain list` has no nightly carrying miri, skip miri and name what is missing.
+Bootstrap (ask first, since `rustup` and `cargo install` mutate `~/.cargo/bin`): `rustup component add clippy`, then `CARGO_TARGET_DIR=.tools/review/target cargo install --locked cargo-machete cargo-modules cargo-deny`. Install no toolchain: when `rustup toolchain list` has no nightly carrying miri, skip miri and name what is missing.
 
 ### C++
 
@@ -67,7 +67,7 @@ Resolve the compilation database first. Use a `compile_commands.json` you find i
 
 Start clang-tidy on the files under review; a whole-tree pass over a large CMake target burns hours. Say whether an ASan or UBSan test run is available from the project's own build files or CI, and name the command instead of inventing one.
 
-Bootstrap a missing `clang-tidy` or `cppcheck` through the OS package manager when one exists: `winget install LLVM.LLVM` and `winget install Cppcheck.Cppcheck` on Windows, `apt-get install -y clang-tidy cppcheck` on Debian and Ubuntu, `brew install clang-tidy cppcheck` on macOS. Package managers need privileges they may not have; when the manager is absent or the install is refused, skip the tool and print the exact command.
+Bootstrap a missing `clang-tidy` or `cppcheck` through the OS package manager only after the owner approves (WP48): `winget install LLVM.LLVM` and `winget install Cppcheck.Cppcheck` on Windows, `apt-get install -y clang-tidy cppcheck` on Debian and Ubuntu, `brew install clang-tidy cppcheck` on macOS. When declined, absent, or refused by privileges, skip the tool and print the exact command.
 
 ### Cross-language extras
 

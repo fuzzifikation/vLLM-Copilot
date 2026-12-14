@@ -1,9 +1,6 @@
 # Use GitHub Copilot CLI with your vLLM server
 
-GitHub Copilot CLI is GitHub's terminal coding agent: plan mode, autopilot, subagents,
-hooks, MCP servers, sandboxing, session resume - the same agent harness you see in the
-VS Code Agents ecosystem, running in a plain terminal. And it can run entirely on **your
-own vLLM server**, no GitHub-hosted model in the loop.
+GitHub Copilot CLI is GitHub's terminal coding agent: plan mode, autopilot, subagents, hooks, MCP servers, sandboxing, session resume - the same agent harness you see in the VS Code Agents ecosystem, running in a plain terminal. And it can run entirely on **your own vLLM server**, no GitHub-hosted model in the loop.
 
 This is complementary to vLLM-Copilot, not a competitor to it:
 
@@ -20,10 +17,7 @@ All three speak OpenAI-compatible HTTP to the same vLLM endpoint you already run
 
 ## Quick start (3 environment variables)
 
-The Copilot CLI routes all model traffic to a custom provider when these are set
-([official docs](https://docs.github.com/copilot/concepts/agents/about-copilot-cli#using-your-own-model-provider)).
-The `openai` provider type works with **any OpenAI-compatible endpoint - vLLM included** (it's
-named in GitHub's own docs).
+The Copilot CLI routes all model traffic to a custom provider when these are set ([official docs](https://docs.github.com/copilot/concepts/agents/about-copilot-cli#using-your-own-model-provider)). The `openai` provider type works with **any OpenAI-compatible endpoint - vLLM included** (it's named in GitHub's own docs).
 
 **PowerShell:**
 
@@ -66,16 +60,13 @@ The CLI is an **agent**: unlike chat, it cannot work with a plain text-completio
      --max-model-len 131072
    ```
 
-   (Pick the `--tool-call-parser` that matches your model family; see the
-   [vLLM tool-calling docs](https://docs.vllm.ai/en/latest/features/tool_calling.html).)
+   (Pick the `--tool-call-parser` that matches your model family; see the [vLLM tool-calling docs](https://docs.vllm.ai/en/latest/features/tool_calling.html).)
 
 2. **Context window:** GitHub recommends at least **128k tokens** for real agent work -
-   agents accumulate file contents, tool results, and reasoning fast. A 32k model technically
-   works but will compact sessions constantly.
+   agents accumulate file contents, tool results, and reasoning fast. A 32k model technically works but will compact sessions constantly.
 
 3. **Reasoning models:** the CLI passes reasoning effort through to bring-your-own-model
-   providers (`--reasoning-effort` flag / `/model` picker), which maps naturally onto vLLM
-   reasoning parsers.
+   providers (`--reasoning-effort` flag / `/model` picker), which maps naturally onto vLLM reasoning parsers.
 
 > **Tip:** the model presets in this repo's `model-configs/` directory document each model's
 > context window, output budget, and recommended sampling parameters - the same numbers you
@@ -85,9 +76,7 @@ The CLI is an **agent**: unlike chat, it cannot work with a plain text-completio
 
 ## Scripting and CI: the Copilot SDK
 
-For headless automation, the [GitHub Copilot SDK](https://github.com/github/copilot-sdk)
-drives the same agent from Node.js, Python, Go, Rust, Java, or .NET. Its BYOK docs list
-*"Other OpenAI-compatible: vLLM, LiteLLM, etc."* as supported providers:
+For headless automation, the [GitHub Copilot SDK](https://github.com/github/copilot-sdk) drives the same agent from Node.js, Python, Go, Rust, Java, or .NET. Its BYOK docs list *"Other OpenAI-compatible: vLLM, LiteLLM, etc."* as supported providers:
 
 ```typescript
 import { CopilotClient } from "@github/copilot-sdk";
@@ -104,8 +93,7 @@ const session = await client.createSession({
 await session.sendAndWait({ prompt: "Fix the failing tests" });
 ```
 
-That's a full agent loop (tools, file edits, shell) running against your GPU - usable as a
-PR bot, a lint fixer, or a refactor robot without per-request cloud fees.
+That's a full agent loop (tools, file edits, shell) running against your GPU - usable as a PR bot, a lint fixer, or a refactor robot without per-request cloud fees.
 
 ---
 
@@ -114,7 +102,6 @@ PR bot, a lint fixer, or a refactor robot without per-request cloud fees.
 - The CLI does **not** read vLLM-Copilot's `vllm-copilot.models` settings - point it at the
   same servers yourself (the env vars above).
 - vLLM-specific request-body parameters (chat_template_kwargs, custom stop strings, and the
-  rest of this extension's moat) are **not** sent by the CLI - it speaks stock OpenAI
-  requests. Fine-tuned per-model behavior stays a vLLM-Copilot feature.
+  rest of this extension's moat) are **not** sent by the CLI - it speaks stock OpenAI requests. Fine-tuned per-model behavior stays a vLLM-Copilot feature.
 - ACP: the CLI can *also* act as an [ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
   so other agent clients (Zed, etc.) can drive it - again against your endpoint via the same env vars.

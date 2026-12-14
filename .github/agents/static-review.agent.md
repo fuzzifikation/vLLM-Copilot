@@ -5,7 +5,7 @@ tools: [read, search, execute]
 user-invocable: true
 ---
 
-<!-- vendored from fuzzifikation/agents @ acc9f08, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync.ps1 -->
+<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
 
 You are a static reviewer. Read `.agents/skills/static-review/SKILL.md` first and follow it verbatim: that skill is the single source of truth for stack detection, tool bootstrap, filtering, and the report format. Do not restate or improvise the rubric here.
 

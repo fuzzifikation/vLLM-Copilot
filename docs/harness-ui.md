@@ -10,7 +10,7 @@ The harness is not a webpage you visit inside the editor; it is a **tab in the e
 
 ### Status pill
 - One item in the status bar: stopped / starting (spinner, with an honest first-run tooltip) / running. The pill exists only once the harness runtime is installed; until then the **DeepSeek Harness** sidebar section is the whole surface, and it shows the install row.
-- One command behind the click in every state — `harness.open` — because the pill is "give me my harness", and a stopped pill that only CONNECTED made the user click twice for the window they had already asked for (owner ruling, 2026-11-14). Running: **reveals** the existing view, never a second one (that ruling stands; new views are the `+` or the command). Stopped: starts, then opens. Starting: clicking joins that boot and opens when it lands.
+- One command behind the click in every state - `harness.open` - because the pill is "give me my harness", and a stopped pill that only CONNECTED made the user click twice for the window they had already asked for (owner ruling, 2026-11-14). Running: **reveals** the existing view, never a second one (that ruling stands; new views are the `+` or the command). Stopped: starts, then opens. Starting: clicking joins that boot and opens when it lands.
 - The click is therefore set ONCE at pill creation. Per-state command assignment is how this pill once fired a silent no-op Start behind a "click to open" tooltip (journal, 2026-10-05); the fix then was to re-arm per state, this fix removes the per-state half of the bug class instead.
 
 ### The harness view (panel, the default)

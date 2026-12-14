@@ -36,7 +36,7 @@ Ready-to-use model configurations shipped with the extension. **Add or Reconfigu
 | `InclusionAI-Ling-3.0-tiny.json` | Ling-3.0-tiny (InclusionAI) | `high`, `none` | ❌ | ✅ |
 | `Mistral-Large-4.json` | Mistral Large 4 (Mistral AI) | `high`, `medium`, `low` | ✅ | ✅ (always on) |
 | `Mistral-Small-4.json` | Mistral Small 4 (Mistral AI) | `high`, `none` | ✅ | ✅ |
-| `Poolside-Laguna-XS-M.json` | Laguna XS.2 / M.1 / XS-2.1 (Poolside — no `preserve_thinking` on these) | `high`, `none` | ❌ | ✅ |
+| `Poolside-Laguna-XS-M.json` | Laguna XS.2 / M.1 / XS-2.1 (Poolside - no `preserve_thinking` on these) | `high`, `none` | ❌ | ✅ |
 | `StepFun-Step-3.5-Flash.json` | Step 3.5 Flash (StepFun) | Agent, Chat-Fast | ❌ | ✅ (always on) |
 | `Qwen-Qwen4-35B-A3B.json` | Qwen4-35B-A3B (Qwen) | `xhigh`, `high`, `low`, `none` | ✅ (image + video) | ✅ (effort in `chat_template_kwargs`) |
 | `Amazon-FMR-Ergo.json` | Ergo (Amazon FMR) | `high`, `none` | ❌ (template rejects images) | ✅ (binary switch only) |

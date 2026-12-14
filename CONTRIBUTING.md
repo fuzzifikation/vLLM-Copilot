@@ -13,7 +13,7 @@ code .             # Launch VS Code, F5 to debug
 
 ## Project Structure
 
-See the architecture section in [`AGENTS.md`](AGENTS.md) — it's there for a reason.
+See the architecture section in [`AGENTS.md`](AGENTS.md) - it's there for a reason.
 
 ## Key Rules
 
@@ -26,28 +26,25 @@ See the architecture section in [`AGENTS.md`](AGENTS.md) — it's there for a re
 
 ## License compliance
 
-This repository is licensed under the [Business Source License 1.1](LICENSE) — see the header for the Additional Use Grant (unmodified production use is free; adapted builds in production need a commercial license). Contributions are accepted under the same license; each release converts to MIT four years after first public distribution. The compiled extension shipped to the Marketplace is separately MIT-licensed.
+This repository is licensed under the [Business Source License 1.1](LICENSE) - see the header for the Additional Use Grant (unmodified production use is free; adapted builds in production need a commercial license). Contributions are accepted under the same license; each release converts to MIT four years after first public distribution. The compiled extension shipped to the Marketplace is separately MIT-licensed.
 
-All production (shipped) dependencies must carry permissive open-source licenses
-(MIT, ISC, BSD-2/3-Clause, Apache-2.0). Compliance is enforced in the build:
+All production (shipped) dependencies must carry permissive open-source licenses (MIT, ISC, BSD-2/3-Clause, Apache-2.0). Compliance is enforced in the build:
 
 - `npm run license:check`: fails the build if any *runtime* dependency has a
-  license outside the approved allowlist (copyleft like GPL/AGPL/LGPL and
-  unknown licenses are rejected). Runs automatically as part of `npm run build`.
+  license outside the approved allowlist (copyleft like GPL/AGPL/LGPL and unknown licenses are rejected). Runs automatically as part of `npm run build`.
 - `npm run license:notices`: regenerates `THIRD-PARTY-NOTICES.txt` (required by
-  the VS Code Marketplace for redistributed OSS). Run it whenever dependencies
-  change and commit the result.
+  the VS Code Marketplace for redistributed OSS). Run it whenever dependencies change and commit the result.
 - `THIRD-PARTY-NOTICES.txt` is included in the packaged VSIX.
 
 ## Pull Requests
 
 - One feature or fix per PR. No drive-by refactors.
-- Compile and tests must pass: `npm run compile && npm test`
-- Describe **what changed** and **why** — not what you were thinking about while doing it.
+- The build must pass: `npm run build` (compile, tests, packaging, license rails). It is the only build that matters.
+- Describe **what changed** and **why** - not what you were thinking about while doing it.
 
 ## Reporting Issues
 
 - Include the extension version and VS Code version.
 - Include relevant logs (`Ctrl+Shift+P` → Open Log File).
-- Use `Diagnose Connection` for network/TLS issues — include the output.
-- Check `docs/code-review.md` first — it might already be documented.
+- Use `Diagnose Connection` for network/TLS issues - include the output.
+- Check `docs/code-review.md` first - it might already be documented.

@@ -1,7 +1,6 @@
 # Copilot Integration Reference
 
-Hard-won knowledge about how GitHub Copilot interacts with our `LanguageModelChatProvider`.
-Derived from investigating the Copilot extension's `package.json` and the VS Code proposed API.
+Hard-won knowledge about how GitHub Copilot interacts with our `LanguageModelChatProvider`. Derived from investigating the Copilot extension's `package.json` and the VS Code proposed API.
 
 ---
 
@@ -9,8 +8,7 @@ Derived from investigating the Copilot extension's `package.json` and the VS Cod
 
 - **Messages** - all messages the caller assembled (no pre-filtering by VS Code)
 - **Historical thinking** - current hosts can include assistant `LanguageModelThinkingPart`
-  content in those messages; the extension forwards it as vLLM's structured `reasoning`
-  field without keeping a private transcript
+  content in those messages; the extension forwards it as vLLM's structured `reasoning` field without keeping a private transcript
 - **`options.tools`** - available tools for the model to call
 - **`options.toolMode`** - `Auto` (model decides) or `Required` (must use a tool)
 - **`options.modelConfiguration`** - resolved values from our `configurationSchema` (if we declare one)
@@ -106,25 +104,24 @@ Historical thinking-preservation evidence is recorded in `docs/`; the upstream-b
 
 ### Where the conversation text actually is
 
-The session *index* is a few MB. The *text* — every prompt and reply — is in one global file:
+The session *index* is a few MB. The *text* - every prompt and reply - is in one global file:
 
 | Location | Windows path | What's stored |
 |----------|--------------|---------------|
-| **Session index (global)** | `%APPDATA%/Code/User/globalStorage/state.vscdb` | `chat.ChatSessionStore.index` — panel/empty-window sessions |
+| **Session index (global)** | `%APPDATA%/Code/User/globalStorage/state.vscdb` | `chat.ChatSessionStore.index` - panel/empty-window sessions |
 | **Session index (workspace)** | `%APPDATA%/Code/User/workspaceStorage/{hash}/state.vscdb` | Same key, scoped to one workspace |
-| **Conversation text (global)** | `%APPDATA%/Code/User/globalStorage/github.copilot-chat/session-store.db` | `turns.user_message` / `turns.assistant_response` — **the actual prompts and replies** |
+| **Conversation text (global)** | `%APPDATA%/Code/User/globalStorage/github.copilot-chat/session-store.db` | `turns.user_message` / `turns.assistant_response` - **the actual prompts and replies** |
 | **Full-text index** | same file, table `search_index` | fts5 copy of the same text, keyed by `session_id UNINDEXED` |
 | **Transcripts (workspace)** | `workspaceStorage/{hash}/GitHub.copilot-chat/transcripts/*.jsonl` | Full session transcripts |
 | **Chat sessions (workspace)** | `workspaceStorage/{hash}/chatSessions/*.json` | Per-session chat files |
 | **Inline chat (workspace)** | `workspaceStorage/{hash}/chatEditingSessions/` | Inline chat / edit history |
 | **Tool output (workspace)** | `workspaceStorage/{hash}/GitHub.copilot-chat/chat-session-resources/` | Blobs referenced by `session_files.file_path` |
 | **Debug logs (workspace)** | `workspaceStorage/{hash}/GitHub.copilot-chat/debug-logs/` | Session ids, tool names, spans |
-| **Memory, user (global)** | `globalStorage/github.copilot-chat/memory-tool/memories/` | `preferences.md` — read by **every** workspace |
+| **Memory, user (global)** | `globalStorage/github.copilot-chat/memory-tool/memories/` | `preferences.md` - read by **every** workspace |
 | **Memory, repo (workspace)** | `workspaceStorage/{hash}/GitHub.copilot-chat/memory-tool/memories/repo/*.md` | Notes Copilot wrote *from* that repo's sessions |
 | **Empty-window chats** | `globalStorage/emptyWindowChatSessions/*.jsonl` | Sessions created in windows with no folder open |
 
-macOS: `~/Library/Application Support/Code/User/...`
-Linux: `~/.config/Code/User/...`
+macOS: `~/Library/Application Support/Code/User/...` Linux: `~/.config/Code/User/...`
 
 The `{hash}` is derived from the workspace folder path. The mapping lives in `workspace.json`:
 ```json
@@ -146,7 +143,7 @@ CREATE VIRTUAL TABLE search_index USING fts5(content, session_id UNINDEXED, sour
 
 Three facts the wipe depends on:
 
-1. **No foreign keys are declared** (`REFERENCES` is documentation, not enforcement — `PRAGMA foreign_keys` is off), so nothing cascades. Every child table needs an explicit `DELETE`.
+1. **No foreign keys are declared** (`REFERENCES` is documentation, not enforcement - `PRAGMA foreign_keys` is off), so nothing cascades. Every child table needs an explicit `DELETE`.
 2. **`search_index` has no triggers.** Copilot maintains it in application code. A `DELETE FROM turns` leaves the text greppable via `SELECT * FROM search_index WHERE search_index MATCH 'anything'`.
 3. **`sessions.cwd` is a folder path, not a workspace-storage id** (`g:\vLLM-Copilot`), so the picker resolves `workspace.json` → folder → `cwd`. On Windows, both sides fold separators and case through `normalizeCwd()`; POSIX preserves backslashes and case so distinct folders cannot collide. A **multi-root** workspace checks every root, matches each resolvable root, and counts equivalent normalized paths only once. An unresolvable root is never guessed into a catalog `cwd` and makes scoped cleanup incomplete. Remote workspaces (`vscode-remote://…`) have no local path to reconstruct, so they stay listed for their on-disk residue but are never matched against `cwd`.
 
@@ -160,7 +157,7 @@ The catalog-only, global and whole-machine picker entries are deliberately disti
 |---|---|
 | **All global sessions** | the global `state.vscdb` index, `emptyWindowChatSessions/`, and catalog rows with `cwd IS NULL` |
 | **Unattributed catalog sessions** | rows with a non-null `cwd` that matches no readable workspace folder; explicitly selected catalog rows only, with no workspace files or repo memory inferred |
-| **EVERY conversation on this machine** | the whole catalog — every session in every project, plus orphaned child rows |
+| **EVERY conversation on this machine** | the whole catalog - every session in every project, plus orphaned child rows |
 | **Maintain Copilot catalog** | rebuild the search index, VACUUM, and truncate the WAL; no conversations, orphaned rows or workspace files deleted |
 
 If only unattributed rows remain, the picker still opens so this scoped choice and the whole-catalog option are available. If child rows have lost their session parent, their workspace is unknowable: scoped cleanup leaves them and warns, while the confirmed whole-catalog option stays available even when only orphaned rows remain. Maintenance never removes those rows; it remains available to retry a failed compaction when no sessions remain, and must be selected on its own. Memory options also remain available when only repo or global user memory is left. A selected workspace with even one unresolvable root is warned before deletion and reported incomplete afterwards; its resolvable roots can still be cleaned, but no catalog rows are guessed for the others.
@@ -180,7 +177,7 @@ VS Code ships **`workbench.action.chat.clearHistory`** ("Delete All Local Worksp
 It cannot be delegated to for a multi-workspace selection, for two independent reasons found in the 1.139.1 source:
 
 - `getIndexStorageScope()` reads `workspaceContextService.getWorkspace()` with no argument, and `clearAllSessions()` takes no target. The store is bound to the current window; `internalDeleteSession(id)` early-returns for an id that is not in the current workspace's index.
-- Its confirm dialog counts sessions from the `agentSessions` service (the global catalog) while the deletion runs against the workspace-bound `ChatSessionStore` — the number in the dialog and the rows removed come from different sources.
+- Its confirm dialog counts sessions from the `agentSessions` service (the global catalog) while the deletion runs against the workspace-bound `ChatSessionStore` - the number in the dialog and the rows removed come from different sources.
 
 Copilot also ships `github.copilot.chat.tools.memory.clearMemories` for memory. We do not delegate to it either, because its scope does not match a selection: it deletes **user-level** memory for *every* workspace on the machine and **repo** memory only for the workspace you are currently in. The Clean command therefore deletes memory itself, per selected workspace, and labels the global option's real blast radius.
 
