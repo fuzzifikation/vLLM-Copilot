@@ -646,7 +646,6 @@ export async function activateHarness(
 
   // One plugin-toggle notice at a time; back-to-back toggles all land in
   // the same restart, and a stack of identical cards is noise.
-  let profileEditNoticeOpen = false
   // Said once per window, not once per focus: see `editorWorkspaceFolder` below.
   let multiRootNoticed = false
   const bridge = new Bridge({
@@ -654,29 +653,6 @@ export async function activateHarness(
     extensionVersion: version,
     paths,
     log: logger,
-    onProfileEdit: (file) => {
-      // A plugin-page toggle: the manager persisted the change to the
-      // profile, but this dsh build cannot hot-apply it, and the GUI
-      // toast claims a failure that a restart will actually undo. Say so
-      // plainly and offer the restart that converges.
-      if (profileEditNoticeOpen) return
-      profileEditNoticeOpen = true
-      const adopted = bridge.supervisor.adopted
-      void vscode.window
-        .showInformationMessage(
-          `DeepSeek Harness: ${file} changed on disk. Plugin changes are saved but cannot hot-apply; ` +
-            (adopted
-              ? 'the window that started this harness can restart it.'
-              : 'restart now (in-flight turns are waited for).'),
-          ...(adopted ? [] : ['Restart harness now']),
-        )
-        .then((choice) => {
-          // vscode's Thenable has no finally; dismissal resolves with
-          // undefined and arms the next notice just the same.
-          profileEditNoticeOpen = false
-          if (choice === 'Restart harness now') scheduleRestart('a plugin toggle changed the profile')
-        })
-    },
     dshVersion: () => readBridgeSettings().dshVersion || readBundledPin(),
     registry: async () => {
       const config = await getConfig()
@@ -2082,12 +2058,8 @@ export async function activateHarness(
       paths,
       log: logger,
       isInstalled,
-      // Claim the write (so the generic profile watcher does not stack a
-      // second notice on ours) and offer the restart that actually applies
-      // the provider row: a patch file is not hot-applied, a restart is what
-      // converges - the same law the plugin-toggle notice follows.
-      onRowWritten: (file, content) => {
-        bridge.supervisor.recordOwnProfileWrite(file, content)
+      // Offer the restart that applies the new provider row.
+      onRowWritten: () => {
         const adopted = bridge.supervisor.adopted
         void vscode.window
           .showInformationMessage(

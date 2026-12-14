@@ -12,7 +12,7 @@
  * the reap path testable with a real live process instead of a mock.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { drainActiveRequests, isProcessAlive } from './ingest.js'
 
@@ -474,17 +474,6 @@ export interface SupervisorOptions {
   env?: Record<string, string> | (() => Record<string, string>)
   /** Process sweep for this home; injectable so tests never touch the process table. */
   sweep?: (dshHome: string) => void | Promise<void>
-  /**
-   * The profile directory to watch while the harness is live, and the
-   * callback fired when one of its plugin-toggle files changes on disk from
-   * somewhere else. The plugin manager persists toggles to the profile but
-   * cannot hot-apply them (docs/harness-upstream-issues.md), so the manager's write
-   * is the moment the user deserves to hear "restart to apply". Only armed
-   * by the window that SPAWNS the harness: a borrowing window neither owns
-   * the restart nor the restart's own patch-layer writes.
-   */
-  profileDir?: string
-  onProfileEdit?: (file: string) => void
 }
 
 export class Supervisor {
@@ -499,15 +488,6 @@ export class Supervisor {
   private stopping = false
   private adoptedPid: number | undefined
   private tail = ''
-  private profileWatcher: FSWatcher | undefined
-  private profileEditTimers = new Map<string, NodeJS.Timeout>()
-  /**
-   * Exact contents of the last profile files WE wrote, by basename. The
-   * bridge regenerates the patch layer on every prepare, and the watcher
-   * must not present our own regeneration as a change the user should
-   * restart for; a byte-equal file is not an event.
-   */
-  private ownProfileWrites = new Map<string, string>()
 
   constructor(private readonly opts: SupervisorOptions) {}
 
@@ -550,72 +530,16 @@ export class Supervisor {
    * is closing while another window is still listed: the harness is shared, and
    * shutting one window is not a shutdown order for somebody else's agent.
    *
-   * Everything this window owned around the process goes: the profile watch (a
-   * watcher on a window that is gone would notify nobody) and the state that
+   * Everything this window owned around the process goes: the state that
    * makes `running`/`adopted` claim a process this supervisor no longer answers
    * for. `stopping` is set so a later exit of a spawned child is a deliberate
    * handover, never the "exited on its own" alarm at a window that already left.
    */
   release(): void {
-    this.closeProfileWatcher()
     this.stopping = true
     this.child = undefined
     this.adoptedPid = undefined
     this.url = undefined
-  }
-
-  /** Claim a profile-file write as our own, so the watcher stays silent for it. */
-  recordOwnProfileWrite(file: string, content: string): void {
-    this.ownProfileWrites.set(path.basename(file), content)
-  }
-
-  /**
-   * The two files a plugin toggle rewrites: enablement lands in the
-   * manifest's bundle list, disables and overrides in the patch layer
-   * (coexisting with the generated block, which the manager preserves
-   * comment-for-comment).
-   */
-  private static readonly WATCHED_PROFILE_FILES = new Set(['cordis.patch.yml', 'package.json'])
-
-  private armProfileWatcher(): void {
-    const o = this.opts
-    if (!o.profileDir || !o.onProfileEdit) return
-    const dir = o.profileDir
-    try {
-      this.profileWatcher = watch(dir, (_event, name) => {
-        if (typeof name !== 'string' || !Supervisor.WATCHED_PROFILE_FILES.has(name)) return
-        // Windows delivers each rename as several events; one settle window
-        // per file, and the byte compare decides whether it was anyone's
-        // business at all.
-        const pending = this.profileEditTimers.get(name)
-        if (pending) clearTimeout(pending)
-        const timer = setTimeout(() => {
-          this.profileEditTimers.delete(name)
-          let content: string
-          try {
-            content = readFileSync(path.join(dir, name), 'utf8')
-          } catch {
-            return
-          }
-          if (this.ownProfileWrites.get(name) === content) return
-          this.ownProfileWrites.set(name, content)
-          o.onProfileEdit?.(name)
-        }, 600)
-        timer.unref?.()
-        this.profileEditTimers.set(name, timer)
-      })
-      this.profileWatcher.unref?.()
-    } catch (err) {
-      // A missing watch only costs the courtesy notice, never the harness.
-      o.log.warn(`profile edit watch unavailable: ${String(err)}`)
-    }
-  }
-
-  private closeProfileWatcher(): void {
-    this.profileWatcher?.close()
-    this.profileWatcher = undefined
-    for (const timer of this.profileEditTimers.values()) clearTimeout(timer)
-    this.profileEditTimers.clear()
   }
 
   /**
@@ -800,13 +724,9 @@ export class Supervisor {
     // Second half of the record: the URL only exists once dsh announces it, and
     // it is what lets the next window adopt this harness instead of replacing it.
     writePidRecord(o.pidFile, { pid: child.pid, startedAt: new Date().toISOString(), profile: o.profile, dshVersion, url })
-    // Live now: plugin toggles from here on persist without applying, so the
-    // owner window watches for them until this process is gone.
-    this.armProfileWatcher()
     // A process that dies right after announcing itself must be reported, not
     // shown as a healthy status bar.
     void exited.then((info) => {
-      this.closeProfileWatcher()
       if (this.stopping || info.code === 0) return
       // Another window's Stop clears (or replaces) the pid record while our
       // child dies: that exit is deliberate, and screaming "exited on its

@@ -1701,38 +1701,6 @@ describe('supervisor lifecycle around window close', () => {
     await supervisor.stop()
   })
 
-  it('announces a plugin-toggle write to the profile but never its own regeneration', async () => {
-    // The plugin manager persists a toggle but cannot hot-apply it
-    // (docs/harness-upstream-issues.md); the spawning window watches for that write
-    // and offers the restart that converges, while the bridge's own
-    // patch-layer regeneration stays silent.
-    writeFileSync(
-      join(dir, 'watch-launcher.js'),
-      "console.log('dsh web: http://127.0.0.1:59997/?token=fake')\nsetInterval(() => {}, 1000)\n",
-    )
-    const profileDir = join(dir, 'profile')
-    mkdirSync(profileDir, { recursive: true })
-    const patchPath = join(profileDir, 'cordis.patch.yml')
-    writeFileSync(patchPath, '[]\n')
-    const edits = []
-    const supervisor = fakeSupervisor({
-      binPath: join(dir, 'watch-launcher.js'),
-      sweep: () => {},
-      profileDir,
-      onProfileEdit: (file) => edits.push(file),
-    })
-    await supervisor.start()
-    // A write we claimed as our own: not an event.
-    supervisor.recordOwnProfileWrite(patchPath, '# ours\n')
-    writeFileSync(patchPath, '# ours\n')
-    // A write from anywhere else: one event, named by the file.
-    writeFileSync(patchPath, "[]\n- id: '@some/bundle'\n  disabled: true\n")
-    const deadline = Date.now() + 8000
-    while (edits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
-    await supervisor.stop()
-    expect(edits).toEqual(['cordis.patch.yml'])
-  })
-
   it('a fresh spawn clears the active-request ghosts the dead harness left behind', async () => {
     // Records carry the writer's pid in the file name; the writer is gone,
     // so the "N requests running" pill and the next drain are haunting a

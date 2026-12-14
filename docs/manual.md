@@ -207,7 +207,7 @@ The whale pill in the status bar is the short route to a harness view once somet
 | Uninstall Harness | `vllm-copilot.harness.uninstall` | Deletes the harness runtime, after confirming, and only inside this extension's own storage folder. A running harness stops first even when another window started it (its own confirmation); a delete stopped short reports what is actually left, and an emptied folder is cleared by the next editor start |
 | Start Harness | `vllm-copilot.harness.start` | Boots `dsh web` under a dedicated `DSH_HOME`, adopting a harness another window already started |
 | Stop Harness | `vllm-copilot.harness.stop` | Stops it and clears the pid record |
-| Restart Harness (drains in-flight requests) | `vllm-copilot.harness.restart` | Waits up to `vllm-copilot.harness.drainTimeoutSeconds` for in-flight requests, then restarts the harness anyway; with no usable model configured it offers setup instead of restarting. This is what applies a plugin toggle made inside the harness GUI, which dsh cannot hot-apply |
+| Restart Harness (drains in-flight requests) | `vllm-copilot.harness.restart` | Waits up to `vllm-copilot.harness.drainTimeoutSeconds` for in-flight requests, then restarts the harness anyway; with no usable model configured it offers setup instead of restarting |
 | Open Harness | `vllm-copilot.harness.open` | Installs a missing harness, starts a stopped one, and shows the harness in an editor tab |
 | Open Another Harness View | `vllm-copilot.harness.openNewView` | A second complete harness GUI on the same harness, its own session selection |
 | Show Harness Logs | `vllm-copilot.harness.showLogs` | Opens the **DeepSeek Harness** output channel |

@@ -406,7 +406,6 @@ vi.mock('../../src/vscode/harness/supervisor.js', async (importOriginal) => {
       edges.running = false
       edges.adopted = false
     }
-    recordOwnProfileWrite() {}
     release() {
       edges.running = false
       edges.adopted = false

@@ -106,12 +106,6 @@ export interface BridgeDeps {
    */
   editorWorkspaceFolder?: () => string | undefined
   /**
-   * The plugin manager rewrote a profile file while the harness runs.
-   * The toggle persisted, but this dsh build cannot hot-apply it; the
-   * extension turns this into a "restart to apply" notice.
-   */
-  onProfileEdit?: (file: string) => void
-  /**
    * Editor control channel (loopback URL + bearer token), read when the overlay
    * is built and at every spawn for the child's `VLLMC_EDITOR_URL`/`VLLMC_EDITOR_TOKEN`
    * environment. NOTHING of it is written into the profile any more: the window
@@ -224,8 +218,6 @@ export class Bridge {
       dshVersion: deps.dshVersion,
       log: deps.log,
       onUnexpectedExit: (info) => deps.onUnexpectedExit?.(info),
-      profileDir: deps.paths.profile,
-      onProfileEdit: (file) => this.deps.onProfileEdit?.(file),
       env: (): Record<string, string> => {
         const ep = deps.controlEndpoint?.()
         return ep ? { VLLMC_EDITOR_URL: ep.url, VLLMC_EDITOR_TOKEN: ep.token } : {}
@@ -522,9 +514,6 @@ export class Bridge {
       // (the plugin manager writes into the same file), and those may carry config.
       writeFileSync(`${patchFile}.tmp`, merged, { mode: 0o600 })
       renameSync(`${patchFile}.tmp`, patchFile)
-      // Our own regeneration is not a change to restart for; the watcher
-      // must recognize the bytes.
-      this.supervisor.recordOwnProfileWrite(patchFile, merged)
     }
     // The pre-patch-layer artifact: stale text with a stale token, and the one
     // file someone could still hand to --patch to undo this fix by accident.
