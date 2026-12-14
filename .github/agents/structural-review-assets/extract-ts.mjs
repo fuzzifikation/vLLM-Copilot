@@ -21,7 +21,7 @@
 // fallback: `npm i --prefix .tools/structural typescript` then rerun.
 
 import { createRequire } from 'node:module';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -53,6 +53,8 @@ if (!ts) throw new Error("typescript not resolvable from the project or .tools/s
 const norm = (f) => f.split(path.sep).join('/').replaceAll('\\', '/');
 const rel = (f) => norm(path.relative(process.cwd(), f));
 const isProd = (f) => SRC_PREFIXES.some((p) => f.startsWith(p));
+// Deterministic comparator: codepoint order, locale-independent output.
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function parsedConfig(p) {
   return ts.getParsedCommandLineOfConfigFile(p, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
@@ -94,7 +96,7 @@ function funcNameOf(decl) {
   }
   return null;
 }
-const files = program.getSourceFiles().filter(prodFile).sort((a, b) => rel(a.fileName).localeCompare(rel(b.fileName)));
+const files = program.getSourceFiles().filter(prodFile).sort((a, b) => cmp(rel(a.fileName), rel(b.fileName)));
 for (const sf of files) {
   const visit = (n) => { const nm = funcNameOf(n); if (nm) addNode(sf, nm, n); ts.forEachChild(n, visit); };
   visit(sf);
@@ -170,12 +172,10 @@ for (const sf of files) {
           stats.call++;
           if (nodes.get(src).file === nodes.get(target).file) stats.callSame++;
         } else if (!target) {
-          stats.unresolved++;
           const name = n.expression && ts.isIdentifier(n.expression) ? n.expression.text : null;
-          if (name && byName.get(name)?.length === 1) {
-            const t = byName.get(name)[0];
-            if (t !== src) { addCall(src, t); stats.call++; }
-          }
+          const t = name && byName.get(name)?.length === 1 ? byName.get(name)[0] : null;
+          if (t && t !== src) { addCall(src, t); stats.call++; }
+          else stats.unresolved++;
         }
       }
     } else if (
@@ -212,6 +212,10 @@ for (const sf of files) {
 
 // ---------- blind spot 1: message-passing pairs (webview etc.), weight 0.5 ----------
 if (WEBVIEW_DIR) {
+  if (!existsSync(WEBVIEW_DIR)) {
+    console.error(`webview dir ${WEBVIEW_DIR} does not exist - fix --webview-dir or drop the flag`);
+    process.exit(1);
+  }
   // matches `case 't'`, `type: 't'`, `type = 't'`, `type == 't'`, `type === 't'`
   // (the common postMessage literal shape `{ type: 't' }` needs the bare-colon arm)
   const TYPE_RE = /(?:case\s+|type\s*:?={0,2}\s*)['"]([\w./-]+)['"]/g;
@@ -315,15 +319,15 @@ for (const [k, w] of callDir) {
   const [from, to] = k.split('\u0000');
   callList.push({ from, to, w });
 }
-callList.sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+callList.sort((a, b) => cmp(a.from, b.from) || cmp(a.to, b.to));
 const patchList = [];
 for (const [k, w] of patchU) {
   const [a, b] = k.split('\u0000');
   patchList.push({ a, b, w });
 }
-patchList.sort((a, b) => a.a.localeCompare(b.a) || a.b.localeCompare(b.b));
-const nodeList = [...nodes.values()].sort((x, y) => x.id.localeCompare(y.id));
-fileMeta.sort((a, b) => a.path.localeCompare(b.path));
+patchList.sort((a, b) => cmp(a.a, b.a) || cmp(a.b, b.b));
+const nodeList = [...nodes.values()].sort((x, y) => cmp(x.id, y.id));
+fileMeta.sort((a, b) => cmp(a.path, b.path));
 const graph = {
   meta: {
     extractor: 'extract-ts', tsVersion: ts.version, project: path.basename(path.resolve('.')),

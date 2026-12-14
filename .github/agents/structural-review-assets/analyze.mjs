@@ -54,6 +54,8 @@ const MIN_SHARE = parseFloat(argVal('min-share', '0.6'));
 const MIN_WEIGHT = parseFloat(argVal('min-weight', '2'));
 const MIN_TOOL_CONSUMERS = parseInt(argVal('min-tool-consumers', '4'), 10);
 const TOP = parseInt(argVal('top', '40'), 10);
+// Deterministic comparator: codepoint order, locale-independent output.
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const { readFileSync, existsSync } = await import('node:fs');
 const graph = JSON.parse(readFileSync(GRAPH, 'utf8'));
@@ -117,7 +119,7 @@ for (const [k, w] of edgeW) {
 // ---------- TOOLS profile ----------
 const toolsStats = [];
 const toolsSet = new Set();
-for (const [path, meta] of [...fileMeta].sort((a, b) => a[0].localeCompare(b[0]))) {
+for (const [path, meta] of [...fileMeta].sort((a, b) => cmp(a[0], b[0]))) {
   if (!TOOLS_DIRS.some((d) => path.startsWith(d))) continue;
   const fns = graph.nodes.filter((n) => n.file === path).length;
   if (fns < 3) continue;
@@ -136,7 +138,7 @@ for (const [path, meta] of [...fileMeta].sort((a, b) => a[0].localeCompare(b[0])
 // ---------- MOVE_GAIN ----------
 const gains = [];
 let toolsSkipped = 0;
-for (const [key, n] of [...nodes].sort((a, b) => a[0].localeCompare(b[0]))) {
+for (const [key, n] of [...nodes].sort((a, b) => cmp(a[0], b[0]))) {
   let home = 0;
   const ext = new Map();
   for (const [k, w] of edgeW) {
@@ -148,7 +150,7 @@ for (const [key, n] of [...nodes].sort((a, b) => a[0].localeCompare(b[0]))) {
   }
   const total = home + [...ext.values()].reduce((s, v) => s + v, 0);
   if (total < MIN_WEIGHT || ext.size === 0) continue;
-  const [tf, tw] = [...ext.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0];
+  const [tf, tw] = [...ext.entries()].sort((x, y) => y[1] - x[1] || cmp(x[0], y[0]))[0];
   let realToTarget = 0;
   for (const [k, c] of callPair) {
     const [a, b] = k.split('\u0000');
@@ -160,7 +162,7 @@ for (const [key, n] of [...nodes].sort((a, b) => a[0].localeCompare(b[0]))) {
     gains.push({ n, home, tf, tw, total, extFiles: ext.size, toolsHome: toolsSet.has(n.file) });
   }
 }
-gains.sort((a, b) => (b.tw / b.total) - (a.tw / a.total) || a.n.id.localeCompare(b.n.id));
+gains.sort((a, b) => (b.tw / b.total) - (a.tw / a.total) || cmp(a.n.id, b.n.id));
 
 // ---------- CALLER CENSUS (Judgment 1 evidence) ----------
 // Distinct incoming call edges per node, from REAL calls only. Patch edges
@@ -252,7 +254,7 @@ for (const root of allKeys) {
   }
 }
 const crossSccs = sccs.filter((c) => new Set(c.map((k) => fileOf.get(k))).size > 1)
-  .sort((a, b) => a[0].localeCompare(b[0]));
+  .sort((a, b) => cmp(a[0], b[0]));
 
 // ---------- MODULARITY + deterministic greedy reference ----------
 function modularity(communityOf) {
@@ -318,7 +320,7 @@ for (const f of [...fnCount.keys()].sort()) {
   const vol = 2 * internal + cut;
   if (vol > 0) cond.push({ f, phi: cut / vol, internal, cut, fns: fnCount.get(f) });
 }
-cond.sort((a, b) => b.phi - a.phi || a.f.localeCompare(b.f));
+cond.sort((a, b) => b.phi - a.phi || cmp(a.f, b.f));
 
 // ---------- module-level cycles + orphans (dep-cruiser-lite, call direction) ----------
 const modDir = new Map();

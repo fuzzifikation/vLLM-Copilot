@@ -4,11 +4,11 @@ description: "Field-tested shell, Node, git and packaging traps where the tool f
 applyTo: "**"
 ---
 
-<!-- vendored from fuzzifikation/agents @ af27812, synced 2026-11-10. Do not edit here: edit upstream and re-run bin/sync.ps1 -->
+<!-- vendored from fuzzifikation/agents @ acc9f08, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync.ps1 -->
 
 # Tooling Gotchas: Silent Liars
 
-Each rule is a scar: measured, not guessed. The shared shape is a tool that fails **silently** and produces output that reads like success. Where a rule overlaps a Working Principle, the WP number is cited and that file owns the law. Nothing here is project-specific; a project adds its own traps to its own `copilot-instructions.md`.
+Each rule is a scar: measured, not guessed. The shared shape is a tool that fails **silently** and produces output that reads like success. Where a rule overlaps a Working Principle, the WP number is cited and that file owns the law. Nothing here is project-specific; a project adds its own traps to its own `AGENTS.md`.
 
 ## 1 Shells (PowerShell first, POSIX alike)
 
