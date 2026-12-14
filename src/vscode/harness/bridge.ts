@@ -472,12 +472,9 @@ export class Bridge {
    * phoning home.
    *
    * The rows are merged into the profile's own patch layer between markers.
-   * They are never passed as --patch at boot: an include created with a
-   * patches config is not recorded as the root Include entry, and every live
-   * profile reload (every plugin toggle) then fails with "profile reload
-   * requires the root Include entry" (docs/harness-upstream-issues.md). The patch
-   * layer is also where the plugin manager writes, so the merge preserves
-   * every row the user's toggles created outside the generated block.
+   * The patch layer is also where the plugin manager and config editor write,
+   * so the merge preserves every user- and manager-written row verbatim outside
+   * the generated block.
    */
   private async buildOverlay(runtime: DshRuntime): Promise<OverlayModule & { disabled: number }> {
     const overlay = await loadOverlay(this.deps.extensionRoot)
@@ -515,9 +512,6 @@ export class Bridge {
       writeFileSync(`${patchFile}.tmp`, merged, { mode: 0o600 })
       renameSync(`${patchFile}.tmp`, patchFile)
     }
-    // The pre-patch-layer artifact: stale text with a stale token, and the one
-    // file someone could still hand to --patch to undo this fix by accident.
-    rmSync(this.deps.paths.overlay, { force: true })
     // The label, not the id: our generated config ids embed hostnames, and logs
     // print wire ids and display names only.
     this.deps.log.info(

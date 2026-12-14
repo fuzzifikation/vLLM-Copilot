@@ -39,7 +39,6 @@ import { isDshRuntimeInstalled } from '../harness/runtime.js';
 import { countFiles, formatBytes } from '../harness/disk.js';
 import {
   scanHarnessAttachments,
-  scanHarnessRecordings,
   scanHarnessSessions,
   scanHarnessTemp,
 } from '../harness/sessionStore.js';
@@ -197,9 +196,6 @@ export function buildPrivacyDataReport(opts: PrivacyDataReportOptions): string {
   const paths = bridgePaths(opts.storageDir);
   const homeDir = opts.homeDir ?? homedir();
   const siblings = opts.siblingStorageDirs ?? discoverSiblingStorageDirs(opts.storageDir, homeDir);
-  const workspaceRecording = opts.workspaceRoot
-    ? path.join(opts.workspaceRoot, VLLM_DIR, HARNESS_RECORDING_FILENAME)
-    : undefined;
   const out: string[] = [];
 
   out.push(
@@ -255,14 +251,12 @@ export function buildPrivacyDataReport(opts: PrivacyDataReportOptions): string {
   } else {
     const sessions = scanHarnessSessions(paths.root);
     const attachments = scanHarnessAttachments(paths.root);
-    const recordings = scanHarnessRecordings(paths.root, workspaceRecording);
     const temp = scanHarnessTemp(paths.root, opts.tempRoot);
     const orphanBytes = sessions.orphanCaches.reduce((sum, cache) => sum + cache.bytes, 0);
     out.push(
       `- **Sessions**: ${sessions.sessionCount} transcript(s), ${sessions.subagentRunCount} of them subagent runs, in ${sessions.groups.length} project folder(s) — ${formatBytes(sessions.totalBytes)}`,
       `- **Orphan projection caches**: ${sessions.orphanCaches.length} file(s), ${formatBytes(orphanBytes)} — cached titles of sessions whose transcripts are already gone`,
       `- **Attachments**: ${attachments.fileCount} file(s), ${formatBytes(attachments.bytes)} — pasted images and uploaded files`,
-      `- **Legacy recordings in \`${path.basename(paths.vllmc)}/\`**: ${recordings.legacyFiles.length} file(s), ${formatBytes(recordings.legacyFiles.reduce((sum, file) => sum + file.bytes, 0))}`,
       `- **OS temp scratch** (\`${temp.tempRoot}\`): ${temp.totalCount} item(s), ${formatBytes(temp.totalBytes)} — ${temp.workspaceChanges.length} workspace-change snapshot(s), ${temp.subprocessLogs.length} dead-process log dir(s), ${temp.orphanSpills.length} orphaned spill dir(s)`,
       '',
       `\`dsh.pid\`, \`snapshot.json\`, \`cordis.patch.yml\` and \`.credentials.yaml\` live inside this`,

@@ -593,13 +593,8 @@ export class Supervisor {
     } catch {
       /* no active directory yet: nothing to inherit */
     }
-    // No --patch here, ever: upstream, ANY patch content at boot (this flag,
-    // rows in the profile patch layer, even a bundle's own patch) leaves the
-    // profile's root Include entry unregistered for the life of the process,
-    // and every plugin toggle then dies with "profile reload requires the
-    // root Include entry" (docs/harness-upstream-issues.md entry 6). Dropping the
-    // flag is one poison source less; the generated rows reach the harness
-    // through the profile's own patch layer instead, written by prepare.
+    // Generated rows live in the profile's own cordis.patch.yml between
+    // sentinel comments, so the harness boots with --profile and no --patch.
     const child = spawn(
       node,
       [o.binPath, '--profile', o.profile, '--no-open', '--port', '0'],

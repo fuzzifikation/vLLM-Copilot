@@ -505,7 +505,6 @@ describe('the data map', () => {
     cacheRow(paths.root, 'session-gone', { title: { val: TITLE_CANARY } })
     put(path.join(paths.root, 'attachments', 'v1', 'objects', 'ab', 'abcdef'), 'y'.repeat(100))
     put(path.join(paths.root, 'cache', 'attachments', 'thumb.png'), 'y'.repeat(20))
-    put(path.join(paths.vllmc, 'system-messages-999.json'), PROMPT_CANARY)
     mkdirSync(path.dirname(paths.pid), { recursive: true })
     writeFileSync(paths.pid, JSON.stringify({ pid: DEAD_PID, url: HOST_CANARY }))
 

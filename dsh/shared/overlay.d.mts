@@ -52,5 +52,5 @@ export declare const EDITOR_TOOLS_CHILD_ID: string
 export declare function rowIds(dumpText: string): Set<string>
 export declare function rowConfigLines(dumpText: string, rowId: string): string[]
 export declare function editorToolsChildLines(): string[]
-export declare function stripMcpChildLines(cfgLines: string[]): string[]
+export declare function stripManagedChildLines(cfgLines: string[]): string[]
 export declare function buildOverlay(dumpText: string, input: OverlayInput): OverlayResult

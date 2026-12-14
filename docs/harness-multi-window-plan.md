@@ -33,7 +33,7 @@ One `dsh` process per install (unchanged from before this file), plus:
 | `dsh/plugin/editor-tools.js` | The tool child: preset child `vllmc-editor-tools` (`name: 'dsh-adapter-vllmc/editor-tools'`), no config, no URL, no token. Lists tools from the focused window, registers `mcp__vllmc_editor__*`, and re-resolves the endpoint per call from the calling session's working directory. |
 | `dsh/plugin/editor-open.js` | Routes a validated file open by the cwd it resolved the path against, so a click follows the session's window. |
 | `editor-registry` + `registerEditorWindow` in `supervisor.ts` | The two halves of the book: writer in the window, reader in the harness. They agree on one path, `$DSH_HOME/vllmc/editors`. |
-| `bridge.ts`, `overlay.mjs` | `buildOverlay` takes a boolean (`mountEditorTools`), never an endpoint, and strips the retired `vllmc-editor-mcp` child with its `url` and `authorization` lines on every regenerate. |
+| `bridge.ts`, `overlay.mjs` | `buildOverlay` takes a boolean (`mountEditorTools`), never an endpoint, and restates the managed preset children (`vllmc-editor-tools`, `vllmc-copilot-instructions`) cleanly on every regenerate. |
 | Dispose in `harness.ts` | A window lets go of the harness while another live entry remains and stops it only when it is the last one out. |
 
 What that removes: `VLLMC_STORAGE_ROOT`, per-window `vllmc/windows/<token>/` state, per-window pid records and outboxes, the `!!js` endpoint expressions, the multi-slot session-janitor scan, and the home-wide orphan sweep rewrite. Adoption stays, so `workspace-handoff.js` (law 16) stays: this file's step 4 planned to retire it, and that retirement would have been wrong.
@@ -44,7 +44,7 @@ What that removes: `VLLMC_STORAGE_ROOT`, per-window `vllmc/windows/<token>/` sta
 |---|---|
 | Downgrade guard | Shipped as planned, in a different place. `isOlderVersion` in `bridge.ts` compares this window's version against the `core-version.json` stamp and refuses to restage a newer core, telling the user to reload the stale window. |
 | Kill rights | Shipped, inverted. The per-window pid record never existed, so the safety comes from the phonebook instead: another live window means `release()`, none means `stop()`. |
-| No primary/secondary settings locking | Kept. `dsh-config-editor` and `dsh-credentials-local` already lock their writes and `armProfileWatcher` already tells every window to restart. One harness makes the question moot. |
+| No primary/secondary settings locking | Kept. `dsh-config-editor` and `dsh-credentials-local` already lock their writes. One harness makes the question moot. |
 | No fingerprint-keyed profiles | Kept for the same reason the plan gave: a new profile directory on every update wipes the user's dsh plugins and settings. |
 | Ephemeral embed proxy port | Shipped. `vllm-copilot.harness.embedPort` defaults to `0`, so each window gets its own proxy and no two windows fight over `43171`. |
 | V tooltip explanation, DSH pill `tok/s` | Shipped as planned. |

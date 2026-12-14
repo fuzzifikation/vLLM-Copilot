@@ -30,8 +30,6 @@ export const SNAPSHOT_FILE = 'snapshot.json'
  * trusting one burned-in address (`dsh/plugin/editor-registry.js` reads it).
  */
 export const EDITORS_DIR = 'editors'
-/** Legacy: superseded by the profile patch layer; removed again on every prepare. */
-export const OVERLAY_FILE = 'overlay.yml'
 export const PID_FILE = 'dsh.pid'
 export const OUTBOX_DIR = 'usage-outbox'
 export const ACTIVE_DIR = 'active'
@@ -47,7 +45,6 @@ export interface BridgePaths {
   root: string
   vllmc: string
   snapshot: string
-  overlay: string
   pid: string
   /** Where every open window publishes its editor endpoint (see EDITORS_DIR). */
   editorsDir: string
@@ -80,7 +77,6 @@ export function bridgePaths(dataDir: string): BridgePaths {
     root,
     vllmc,
     snapshot: path.join(vllmc, SNAPSHOT_FILE),
-    overlay: path.join(vllmc, OVERLAY_FILE),
     pid: path.join(vllmc, PID_FILE),
     editorsDir: path.join(vllmc, EDITORS_DIR),
     outbox: path.join(vllmc, OUTBOX_DIR),

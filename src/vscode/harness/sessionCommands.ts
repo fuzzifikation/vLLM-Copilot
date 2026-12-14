@@ -40,7 +40,6 @@
 import * as vscode from 'vscode'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import path from 'node:path'
 import {
   cleanHarnessTemp,
   deleteHarnessAttachments,
@@ -177,7 +176,7 @@ async function runCleanSessions(janitor: Janitor): Promise<void> {
   const scan = await withProgress('Scanning DeepSeek Harness sessions…', async () => ({
     inventory: scanHarnessSessions(paths.root),
     temp: scanHarnessTemp(paths.root, janitor.tempRoot),
-    recordings: scanHarnessRecordings(paths.root, recordingPath),
+    recordings: scanHarnessRecordings(recordingPath),
     attachments: scanHarnessAttachments(paths.root),
   }))
   // Counts and byte sizes only: a scan summary that repeated dsh's cached titles
@@ -289,7 +288,7 @@ function execute(
   }
   if (selection.orphanCaches) run.caches = purgeOrphanSessionCaches(paths.root)
   if (selection.temp) run.temp = cleanHarnessTemp(paths.root, janitor.tempRoot)
-  if (selection.recordings) run.recordings = deleteHarnessRecordings(paths.root, recordingPath)
+  if (selection.recordings) run.recordings = deleteHarnessRecordings(recordingPath)
   if (selection.attachments) run.attachments = deleteHarnessAttachments(paths.root)
   return run
 }
@@ -440,19 +439,11 @@ function pickList(scan: Leftovers): SessionPick[] {
       temp: true,
     })
   }
-  if (recordings.totalCount > 0) {
-    const parts = [
-      recordings.workspaceFile
-        ? `.vllm/${HARNESS_RECORDING_FILENAME}${recordings.workspaceFile.locked ? ' (locked)' : ''}`
-        : null,
-      recordings.legacyFiles.length > 0
-        ? `${recordings.legacyFiles.length} legacy recording(s) in harness storage`
-        : null,
-    ].filter((part): part is string => part !== null)
+  if (recordings.workspaceFile) {
     optional.push({
-      label: '$(output) Harness prompt recording(s)',
-      description: `${parts.join(' + ')}, ${formatBytes(recordings.totalBytes)}`,
-      detail: 'Harness recordings only — Copilot\'s .vllm/system-messages.json is untouched',
+      label: '$(output) Harness prompt recording',
+      description: `.vllm/${HARNESS_RECORDING_FILENAME}${recordings.workspaceFile.locked ? ' (locked)' : ''}, ${formatBytes(recordings.totalBytes)}`,
+      detail: 'Harness recording only — Copilot\'s .vllm/system-messages.json is untouched',
       recordings: true,
     })
   }
@@ -521,12 +512,6 @@ async function confirm(
   if (selection.recordings) {
     const workspaceFile = recordings.workspaceFile
     if (workspaceFile) lines.push(`Harness prompt recording: ${workspaceFile.path} (${formatBytes(workspaceFile.bytes)}).${workspaceFile.locked ? ' REFUSED unless its .lock file goes first.' : ''}`)
-    if (recordings.legacyFiles.length > 0) {
-      const legacyDir = path.dirname(recordings.legacyFiles[0].path)
-      const named = recordings.legacyFiles.slice(0, 3).map(file => `${file.name} (${formatBytes(file.bytes)})`)
-      const rest = recordings.legacyFiles.length - named.length
-      lines.push(`Legacy harness recordings: ${recordings.legacyFiles.length} file(s), ${formatBytes(recordings.legacyFiles.reduce((sum, file) => sum + file.bytes, 0))} in ${legacyDir}${named.length ? ` — ${named.join(', ')}` : ''}${rest > 0 ? `, and ${rest} more` : ''}.`)
-    }
     if (workspaceFile && readCaptureConsent(paths.captureFlag).enabled) {
       lines.push('Heads-up: harness prompt recording is currently ON — the next harness request will create a new .vllm/dsh-system-messages.json until you toggle it off.')
     }

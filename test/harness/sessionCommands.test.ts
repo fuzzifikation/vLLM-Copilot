@@ -157,13 +157,12 @@ function put(file: string, bytes = 10): string {
   return file
 }
 
-/** Harness recordings: ours in `.vllm`, Copilot's beside it, a legacy one in the home. */
-function seedRecordings({ locked = false }: { locked?: boolean } = {}): { harness: string; legacy: string } {
+/** Harness recording in `.vllm` and Copilot's beside it. */
+function seedRecordings({ locked = false }: { locked?: boolean } = {}): { harness: string } {
   const harness = put(recordingFile, 4)
   put(copilotFile, 21)
-  const legacy = put(path.join(paths.vllmc, 'system-messages-999.json'), 6)
   if (locked) put(path.join(path.dirname(recordingFile), '.dsh-system-messages.json.lock'), 4)
-  return { harness, legacy }
+  return { harness }
 }
 
 /** A store full of blocks the sessions reference by content hash. */
@@ -295,7 +294,7 @@ describe('Clean Sessions over sessions and every leftover', () => {
     scratch: string
     subprocess: string
     acl: string
-    recordings: { harness: string; legacy: string }
+    recordings: { harness: string }
   } {
     writeRegistry(['session-one', 'session-run'], ['session-gone'])
     const sessions = [sessionDir('session-one', 300), sessionDir('session-run', 200)]
@@ -313,6 +312,7 @@ describe('Clean Sessions over sessions and every leftover', () => {
     const recordings = seedRecordings()
     seedAttachments()
     // Recording is ON, so the modal owes the user the "it comes back" heads-up.
+    mkdirSync(path.dirname(paths.captureFlag), { recursive: true })
     writeFileSync(paths.captureFlag, 'on')
     return { sessions, caches, spill, scratch, subprocess, acl, recordings }
   }
@@ -334,7 +334,7 @@ describe('Clean Sessions over sessions and every leftover', () => {
     expect(rows('temp').description).toContain('1 dead-process log dir(s)')
     expect(rows('temp').detail).toContain(tempRoot)
     expect(rows('recordings').description).toContain('.vllm/dsh-system-messages.json')
-    expect(rows('recordings').description).toContain('1 legacy recording(s) in harness storage')
+    expect(rows('recordings').description).toContain('.vllm/dsh-system-messages.json')
     expect(rows('orphanCaches').description).toContain('plaintext snippets left by already-deleted sessions')
     expect(rows('attachments').description).toContain('only deleted when 0 sessions remain')
 
@@ -360,9 +360,8 @@ describe('Clean Sessions over sessions and every leftover', () => {
     expect(existsSync(seeded.spill)).toBe(false)
     expect(existsSync(path.join(tempRoot, 'dsh-spill-aaaa11'))).toBe(true)
     expect(existsSync(seeded.acl)).toBe(true)
-    // Recordings: ours and the legacy one, never Copilot's file.
+    // Recording: ours, never Copilot's file.
     expect(existsSync(seeded.recordings.harness)).toBe(false)
-    expect(existsSync(seeded.recordings.legacy)).toBe(false)
     expect(readFileSync(copilotFile, 'utf8')).toBe(copilotBefore)
     // Attachments: with the last session gone the store goes, its parents stay.
     expect(existsSync(path.join(paths.root, 'attachments', 'v1', 'objects'))).toBe(false)
@@ -381,7 +380,7 @@ describe('Clean Sessions over sessions and every leftover', () => {
     expect(summary).toContain('1 spill dir(s)')
     expect(summary).toContain('Orphaned cache rows: 1 removed')
     expect(summary).toContain('OS temp: 2 item(s) removed')
-    expect(summary).toContain('Harness recordings: 2 file(s) removed')
+    expect(summary).toContain('Harness recordings: 1 file(s) removed')
     expect(summary).toContain('Attachments: 2 store dir(s) removed')
     expect(summary).toContain('Sidebar registry: 3 entr(ies) removed')
     expect(summary).toContain('Total freed:')
@@ -455,7 +454,7 @@ describe('Clean Sessions over leftovers that need no session delete', () => {
   })
 
   it('refuses a recording whose capture lock exists and leaves the file alone', async () => {
-    const { harness, legacy } = seedRecordings({ locked: true })
+    const { harness } = seedRecordings({ locked: true })
     const copilotBefore = readFileSync(copilotFile, 'utf8')
     register()
     quickPickResult = items => items.filter((item: any) => item.recordings)
@@ -466,8 +465,6 @@ describe('Clean Sessions over leftovers that need no session delete', () => {
 
     expect(quickPickItems.find((item: any) => item.recordings).description).toContain('(locked)')
     expect(existsSync(harness)).toBe(true)
-    // The lock refuses one file, not the category: the legacy recording still goes.
-    expect(existsSync(legacy)).toBe(false)
     expect(readFileSync(copilotFile, 'utf8')).toBe(copilotBefore)
     expect(infos.join('\n')).toContain('1 recording(s) refused (capture lock)')
     expect(logWarn.join('\n')).toContain('recording refused at')

@@ -26,8 +26,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const mock = vi.hoisted(() => {
-  /** The retired standalone bridge, looked up the way `harness.ts` looks it up. */
-  const OLD_BRIDGE_ID = 'System-Sciences.dsh-bridge'
   const rec = {
     pill: { shown: false, text: '', tooltip: '', command: '' },
     refreshes: 0,
@@ -43,8 +41,6 @@ const mock = vi.hoisted(() => {
     quickPicks: 0,
     progress: 0,
     executed: [],
-    /** Non-undefined while the retired bridge extension counts as installed. */
-    oldBridge: undefined,
     /** The vLLM-Copilot registry the harness reads: what `getConfig` answers. */
     registry: { servers: [], models: [] },
     /** Stands in for the Add or Reconfigure Server/Model wizard's outcome. */
@@ -270,7 +266,7 @@ const mock = vi.hoisted(() => {
       getCommands: async () => [],
     },
     extensions: {
-      getExtension: (id) => (id === OLD_BRIDGE_ID ? rec.oldBridge : undefined),
+      getExtension: () => undefined,
       all: [],
     },
     languages: {
@@ -318,7 +314,6 @@ const mock = vi.hoisted(() => {
     UIKind: { Desktop: 1, Web: 2 },
     __recorder: rec,
     __fire: fire,
-    __oldBridgeId: OLD_BRIDGE_ID,
   }
   return vscode
 })
@@ -456,7 +451,6 @@ const harnessCommands = JSON.parse(readFileSync(path.join(repo, 'package.json'),
   (entry) => entry.command.startsWith('vllm-copilot.harness.'),
 ).length
 
-const OLD_BRIDGE_ID = mock.__oldBridgeId
 /** What a completed install records in its stamp, read from the certified pin. */
 const pinned = JSON.parse(readFileSync(path.join(repo, 'dsh', 'dsh.json'), 'utf8')).pinned
 
@@ -527,14 +521,6 @@ const PITCH_ROWS = [
 function rows() {
   return recorder.treeProvider.getChildren().map((item) => String(item.label))
 }
-/** The migration notice `harness.ts` shows while the retired bridge is installed. */
-const MIGRATION_TITLE = 'The DeepSeek Harness Bridge has been replaced'
-const MIGRATION_DETAIL =
-  'DeepSeek Harness is built into vLLM-Copilot. Uninstall the separate DeepSeek Harness Bridge extension, then reload this window. Until then, the built-in harness cannot be installed or started. Existing bridge sessions and settings are not imported or deleted by this migration.'
-/** The one button, named for what it does: open the bridge's page, not uninstall it. */
-const OPEN_BRIDGE = 'Open Bridge Extension Page'
-/** Title, modality, detail and button as one object, so none of them can drift. */
-const MIGRATION = { message: MIGRATION_TITLE, options: { modal: true, detail: MIGRATION_DETAIL }, items: [OPEN_BRIDGE] }
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -704,79 +690,6 @@ describe('a window that activated before the harness existed', () => {
   })
 })
 
-describe('the retired bridge extension still installed', () => {
-  beforeEach(async () => {
-    recorder.oldBridge = { id: OLD_BRIDGE_ID, packageJSON: { version: '0.1.6' } }
-    await activateHarness(context)
-  })
-
-  afterEach(() => {
-    recorder.oldBridge = undefined
-  })
-
-  it('notices the migration as a modal the moment the window activates', () => {
-    // `beforeEach` activated the window and nothing cleared its notices, so this
-    // is what a bridge user meets on activation: a dialog, not a toast beside the
-    // tray, which is the notice users reported never seeing.
-    expect(recorder.warnings).toEqual([MIGRATION])
-  })
-
-  it('refuses Start before any prerequisite probe or progress card', async () => {
-    clearNotices()
-    await runCommand('vllm-copilot.harness.start')
-    expect(recorder.warnings).toEqual([MIGRATION])
-    expect(recorder.quickPicks).toBe(0)
-    expect(recorder.progress).toBe(0)
-    // Asked nothing, prepared nothing: no prerequisite probe (passing or not),
-    // no npm runtime, no launched process.
-    expect(edges.preflight).not.toHaveBeenCalled()
-    expect(edges.runtime).not.toHaveBeenCalled()
-    expect(edges.started).not.toHaveBeenCalled()
-    expect(recorder.errors).toEqual([])
-    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
-    expect(vi.getTimerCount()).toBe(0)
-    expect(recorder.pill.shown).toBe(false)
-  })
-
-  it('refuses Install or Update before the version picker', async () => {
-    clearNotices()
-    await runCommand('vllm-copilot.harness.installOrUpdate')
-    expect(recorder.warnings).toEqual([MIGRATION])
-    expect(recorder.quickPicks).toBe(0)
-    expect(recorder.progress).toBe(0)
-    expect(edges.preflight).not.toHaveBeenCalled()
-    expect(edges.runtime).not.toHaveBeenCalled()
-    expect(edges.started).not.toHaveBeenCalled()
-    expect(recorder.errors).toEqual([])
-    expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
-  })
-
-  it('opens the bridge extension page when its button is pressed, and nothing else', async () => {
-    clearNotices()
-    recorder.warningReply = OPEN_BRIDGE
-    await runCommand('vllm-copilot.harness.start')
-    expect(edges.preflight).not.toHaveBeenCalled()
-    expect(recorder.warnings).toEqual([MIGRATION])
-    await settle()
-    // `setContext` is the palette state every render writes. Past it, one command
-    // fires: the retired extension's own page, where the user presses Uninstall.
-    // No uninstall and no reload runs here, and never this extension's page, which
-    // the bridge declares a dependency on.
-    expect(recorder.executed.filter(([name]) => name !== 'setContext')).toEqual([['extension.open', OLD_BRIDGE_ID]])
-    expect(recorder.errors).toEqual([])
-  })
-
-  it('does nothing when the notice is dismissed', async () => {
-    clearNotices()
-    await runCommand('vllm-copilot.harness.start')
-    expect(recorder.warnings).toEqual([MIGRATION])
-    await settle()
-    expect(recorder.executed.filter(([name]) => name !== 'setContext')).toEqual([])
-    expect(edges.runtime).not.toHaveBeenCalled()
-    expect(edges.started).not.toHaveBeenCalled()
-  })
-})
-
 /** One configured server and one model on it: what the harness needs to exist. */
 const SERVER = { id: 'local', serverUrl: 'http://127.0.0.1:8001/v1' }
 const MODEL = { id: 'm1', server: 'local', displayName: 'Test Model' }
@@ -918,15 +831,6 @@ describe('a harness with nothing to run on', () => {
     expect(recorder.infos).toEqual([])
     expect(edges.preflight).toHaveBeenCalledTimes(1)
     expect(recorder.quickPicks).toBe(1)
-  })
-
-  it('answers the retired bridge first, model or no model', async () => {
-    clearNotices()
-    recorder.oldBridge = { id: OLD_BRIDGE_ID, packageJSON: { version: '0.1.6' } }
-    await runCommand('vllm-copilot.harness.installOrUpdate')
-    recorder.oldBridge = undefined
-    expect(recorder.warnings).toEqual([MIGRATION])
-    assertNoHarnessWork()
   })
 })
 

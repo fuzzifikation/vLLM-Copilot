@@ -907,19 +907,6 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
     "        name: '@deepseek-ai/dsh-persona'",
   ].join('\n')
 
-  /** The retired shape: one window's URL and bearer token burned into the profile. */
-  const legacyChild = [
-    '      - id: vllmc-editor-mcp',
-    "        name: '@deepseek-ai/dsh-mcp-client'",
-    '        config:',
-    '          transport: streamable-http',
-    '          serverName: vllmc_editor',
-    '          url: http://127.0.0.1:5599/mcp',
-    '          headers:',
-    '            authorization: Bearer tok-legacy-secret',
-    '          toolCallTimeoutMs: 600000',
-  ].join('\n')
-
   it('mounts our own editor tool child into every tool-bearing preset', () => {
     const { yml, presetMounts } = buildOverlay(dump, { model: 'm-1', mountEditorTools: true })
     expect(yml).toContain('- id: vllmc-editor-tools')
@@ -973,27 +960,8 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
   it('emits no mount without an editor window, so a headless prepare still boots', () => {
     const { yml, presetMounts, skipped } = buildOverlay(dump, { model: 'm-1' })
     expect(yml).not.toContain('vllmc-editor-tools')
-    expect(yml).not.toContain('dsh-mcp-client')
     expect(presetMounts).toEqual([])
     expect(skipped.some((s) => s.startsWith('editor tools not mounted'))).toBe(true)
-  })
-
-  it('strips the retired dsh-mcp-client child on a patch-layer round trip', () => {
-    // The generated rows live in the profile, so every later dump comes back
-    // carrying the retired mount — with the port and bearer token of whatever
-    // window generated it. Restating without stripping would mount a SECOND,
-    // dead editor tool surface beside ours and leave that stale token in a file
-    // the harness reloads.
-    const legacy = dump.replace('      - id: core-tools', `${legacyChild}\n      - id: core-tools`)
-    const once = buildOverlay(legacy, { model: 'm-1', mountEditorTools: true })
-    expect(once.yml).not.toContain('vllmc-editor-mcp')
-    expect(once.yml).not.toContain('dsh-mcp-client')
-    expect(once.yml).not.toContain('tok-legacy-secret')
-    expect(once.yml).not.toContain('5599')
-    expect((once.yml.match(/- id: vllmc-editor-tools/g) || []).length).toBe(3)
-    // The strip ate the child and nothing around it.
-    expect(once.yml).toContain('readOnly: false')
-    expect(once.yml).toContain('- id: core-tools')
   })
 
   it('restates the mount on its own output and stays a fixed point', () => {
@@ -1007,9 +975,6 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
     expect(twice).toContain('readOnly: false')
     expect(twice).toContain("name: '@deepseek-ai/dsh-persona'")
     expect(twice).toContain('thinkingLevel: high')
-    // and the retired row cannot sneak back through a stale layer
-    const stale = buildOverlay(`${once}\n${legacyChild.replace(/^ {6}- id:/m, '      - id:')}`, { model: 'm-1', mountEditorTools: true })
-    expect(stale.yml).not.toContain('tok-legacy-secret')
   })
 
   it('reads nothing at all from the retired mcpEndpoint spelling', () => {
@@ -1381,31 +1346,6 @@ describe('ensureAdapterInstalled', () => {
     const s = scaffold({ copyHasExtra: true })
     writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
     await expect(ensureAdapterInstalled(opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })))).resolves.toBeUndefined()
-  })
-
-  it('removes a legacy scoped @fuzzifikation/dsh-adapter-vllmc install before adding dsh-adapter-vllmc', async () => {
-    const s = scaffold({ copyHasExtra: true })
-    const legacy = join(s.modules, '@fuzzifikation', 'dsh-adapter-vllmc')
-    mkdirSync(legacy, { recursive: true })
-    writeFileSync(join(legacy, 'package.json'), JSON.stringify({ name: '@fuzzifikation/dsh-adapter-vllmc', version: '0.0.3' }))
-    const calls = []
-    await ensureAdapterInstalled(
-      opts(s, (o) => {
-        calls.push(o.args)
-        if (o.args.includes('add')) {
-          mkdirSync(s.copy, { recursive: true })
-          writeFileSync(join(s.copy, 'package.json'), readFileSync(join(s.vendor, 'package.json')))
-          writeFileSync(join(s.copy, 'index.js'), readFileSync(join(s.vendor, 'index.js')))
-          writeFileSync(join(s.copy, 'extra.js'), readFileSync(join(s.vendor, 'extra.js')))
-          mkdirSync(s.copyCore, { recursive: true })
-          writeFileSync(join(s.copyCore, 'package.json'), readFileSync(join(s.vendorCore, 'package.json')))
-        }
-        return { code: 0, stdout: '', stderr: '' }
-      }),
-    )
-    expect(calls.some((args) => args.includes('remove') && args.includes('@fuzzifikation/dsh-adapter-vllmc'))).toBe(true)
-    expect(calls.some((args) => args.includes('add'))).toBe(true)
-    expect(existsSync(legacy)).toBe(false)
   })
 })
 

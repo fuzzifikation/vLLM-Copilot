@@ -44,49 +44,6 @@ const RESTART_DEBOUNCE_MS = 1500
 const SHUTDOWN_DRAIN_BUDGET_MS = 5000
 
 /**
- * RETIRE LATER: the built-in harness replaces the standalone
- * `System-Sciences.dsh-bridge` extension. Uninstall that one and reload this
- * window before using this one. The two keep separate storage, and settings and
- * sessions are not migrated. One check, not a compatibility layer - delete it
- * once the old listing has died out.
- */
-const OLD_BRIDGE_ID = 'System-Sciences.dsh-bridge'
-const OLD_BRIDGE_TITLE = 'The DeepSeek Harness Bridge has been replaced'
-const OLD_BRIDGE_DETAIL =
-  'DeepSeek Harness is built into vLLM-Copilot. Uninstall the separate DeepSeek Harness Bridge extension, then reload this window. Until then, the built-in harness cannot be installed or started. Existing bridge sessions and settings are not imported or deleted by this migration.'
-const OLD_BRIDGE_ACTION = 'Open Bridge Extension Page'
-
-/** Is the retired standalone bridge extension still installed here? */
-function oldBridgeInstalled(): boolean {
-  return vscode.extensions.getExtension(OLD_BRIDGE_ID) !== undefined
-}
-
-/**
- * The notice that stands in for an install or a start while the old bridge lives
- * here. Modal, because the toast this replaces sat beside the tray and users
- * reported never seeing it. Nothing suppresses it and nothing remembers it: the
- * bridge's presence alone decides, so it returns on every activation and every
- * refused action until the bridge is gone. Dismissing it removes nothing and
- * reloads nothing, and the button opens the bridge's own page, where its
- * Uninstall lives: this extension is never the target, because the bridge
- * declares a dependency on it.
- */
-function announceOldBridge(): void {
-  void vscode.window
-    .showWarningMessage(OLD_BRIDGE_TITLE, { modal: true, detail: OLD_BRIDGE_DETAIL }, OLD_BRIDGE_ACTION)
-    .then(async (choice) => {
-      if (choice !== OLD_BRIDGE_ACTION) return
-      try {
-        await vscode.commands.executeCommand('extension.open', OLD_BRIDGE_ID)
-      } catch (err) {
-        log().warn(`old bridge: extension.open ${OLD_BRIDGE_ID} failed: ${(err as Error).message}`)
-        void vscode.window.showErrorMessage(
-          `DeepSeek Harness could not open the bridge's extension page. Open the Extensions view, search for ${OLD_BRIDGE_ID}, uninstall it, and reload the window.`,
-        )
-      }
-    })
-}
-/**
  * Bridge settings the harness reads at boot, so changing one means a restart.
  * Everything else (`drainTimeoutSeconds` is read per stop, `ingestIntervalSeconds`
  * just re-arms a timer) must never cut a live turn.
@@ -542,8 +499,6 @@ export async function activateHarness(
       // activation looks again.
     }
   }
-
-  if (oldBridgeInstalled()) announceOldBridge()
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90)
   // The pill's click means one thing in every state: give me the harness UI.
@@ -1170,12 +1125,6 @@ export async function activateHarness(
     // its URL, so a second click (the pill during a slow first start) waits for
     // that boot and opens it instead of re-running the gates behind it.
     if (starting) return starting
-    // The built-in harness replaces the standalone bridge: while that extension
-    // is installed this window starts nothing and says what to uninstall.
-    if (oldBridgeInstalled()) {
-      announceOldBridge()
-      return undefined
-    }
     // Nothing to run on is a setup step, not a failed download.
     if (!(await ensureConfiguredModel('start'))) return undefined
     // Prerequisites are named before any download starts. Without this gate a
@@ -1285,10 +1234,9 @@ export async function activateHarness(
       // the next edit owns whatever comes next.
       pendingRestart = undefined
       void (async () => {
-        // Re-taken after every await: Stop, Start, Restart, another window's
-        // adoption and the retired bridge's arrival are all possible inside one
-        // debounce, and each changes what this window may touch.
-        if (oldBridgeInstalled()) return
+        // Re-taken after every await: Stop, Start, Restart, and another
+        // window's adoption are all possible inside one debounce, and each
+        // changes what this window may touch.
         if (bridge.supervisor.adopted) {
           logger.info(`not restarting (${reason}): this window borrows the harness; the window that spawned it applies the change`)
           return
@@ -1412,12 +1360,6 @@ export async function activateHarness(
    * into one runtime tree is the exact corruption start-lock.ts exists for.
    */
   async function installOrUpdateHarness(): Promise<void> {
-    // The built-in harness replaces the standalone bridge: while that extension
-    // is installed this window installs nothing.
-    if (oldBridgeInstalled()) {
-      announceOldBridge()
-      return
-    }
     // The same setup step ahead of the version picker: choosing a dsh version is
     // a download decision, and there is nothing to download for yet.
     if (!(await ensureConfiguredModel('be installed'))) return
@@ -1963,13 +1905,6 @@ export async function activateHarness(
         render()
         return
       }
-      // A harness this window runs must pass the old-bridge rule too: it
-      // predates the bridge's arrival, and this window may not touch it
-      // while the retirement notice is owed.
-      if (oldBridgeInstalled()) {
-        announceOldBridge()
-        return
-      }
       // A start (or restart) already in flight owns the lifecycle right now;
       // guardedStart's own law, obeyed here: join it, never race it.
       if (starting) return
@@ -2109,13 +2044,13 @@ export async function activateHarness(
   syncInstalledState()
 
   let autoStartTimer: NodeJS.Timeout | undefined
-  if (isInstalled() && !oldBridgeInstalled()) {
+  if (isInstalled()) {
     const autoStartMode = vscode.workspace.getConfiguration('vllm-copilot.harness').get<string>('autoStart', 'off')
     if (autoStartMode === 'start' || autoStartMode === 'open') {
       autoStartTimer = setTimeout(() => {
         autoStartTimer = undefined
         void (async () => {
-          if (!isInstalled() || oldBridgeInstalled() || bridge.supervisor.running || starting) return
+          if (!isInstalled() || bridge.supervisor.running || starting) return
           try {
             const cfg = await getConfig()
             if (registryAdmission(cfg.servers, cfg.models).models.length === 0) {

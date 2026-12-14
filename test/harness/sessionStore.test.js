@@ -654,79 +654,62 @@ describe('harness prompt recordings', () => {
     writeFileSync(copilotFile, '["copilot keeps this"]')
     const wrongFolder = path.join(workspace, 'dsh-system-messages.json')
     writeFileSync(wrongFolder, 'not in .vllm')
-    const legacyDir = path.join(home, 'vllmc')
-    mkdirSync(legacyDir, { recursive: true })
-    writeFileSync(path.join(legacyDir, 'system-messages-12345.json'), 'legacy')
-    writeFileSync(path.join(legacyDir, 'system-messages.json'), 'no pid, no recording')
-    writeFileSync(path.join(legacyDir, 'snapshot.json'), '{}')
-    return { home, vllm, harnessFile, copilotFile, wrongFolder, legacyDir }
+    return { home, vllm, harnessFile, copilotFile, wrongFolder }
   }
 
-  it('reads the harness recordings and nothing that belongs to Copilot', () => {
-    const { home, harnessFile, copilotFile, wrongFolder, legacyDir } = recordingFixture()
-    const inventory = scanHarnessRecordings(home, harnessFile)
+  it('reads the harness recording and nothing that belongs to Copilot', () => {
+    const { harnessFile, copilotFile, wrongFolder } = recordingFixture()
+    const inventory = scanHarnessRecordings(harnessFile)
     expect(inventory.workspaceFile).toEqual({ path: harnessFile, bytes: 4, locked: false })
-    expect(inventory.legacyFiles.map(entry => entry.name)).toEqual(['system-messages-12345.json'])
-    expect(inventory.legacyFiles[0].path).toBe(path.join(legacyDir, 'system-messages-12345.json'))
-    expect(inventory.totalCount).toBe(2)
-    expect(inventory.totalBytes).toBe(10)
+    expect(inventory.totalCount).toBe(1)
+    expect(inventory.totalBytes).toBe(4)
     // The names this module will not read, however close they sit.
-    const claimed = [inventory.workspaceFile?.path, ...inventory.legacyFiles.map(entry => entry.path)]
-    expect(claimed).toEqual([harnessFile, path.join(legacyDir, 'system-messages-12345.json')])
-    const elsewhere = scanHarnessRecordings(home, wrongFolder)
+    const elsewhere = scanHarnessRecordings(wrongFolder)
     expect(elsewhere.workspaceFile).toBeUndefined()
-    expect(scanHarnessRecordings(home).workspaceFile).toBeUndefined()
+    expect(scanHarnessRecordings().workspaceFile).toBeUndefined()
     expect(existsSync(copilotFile)).toBe(true)
   })
 
-  it('deletes the harness recordings and leaves Copilot’s file exactly where it was', () => {
-    const { home, harnessFile, copilotFile, wrongFolder, legacyDir } = recordingFixture()
+  it('deletes the harness recording and leaves Copilot’s file exactly where it was', () => {
+    const { harnessFile, copilotFile, wrongFolder } = recordingFixture()
     const copilotBytes = readFileSync(copilotFile, 'utf8')
-    const report = deleteHarnessRecordings(home, harnessFile)
+    const report = deleteHarnessRecordings(harnessFile)
 
-    expect(report.removed.map(entry => path.basename(entry.path)).sort()).toEqual([
-      'dsh-system-messages.json',
-      'system-messages-12345.json',
-    ])
-    expect(report.freedBytes).toBe(10)
+    expect(report.removed.map(entry => path.basename(entry.path))).toEqual(['dsh-system-messages.json'])
+    expect(report.freedBytes).toBe(4)
     expect(report.refused).toEqual([])
     expect(report.errors).toEqual([])
     expect(existsSync(harnessFile)).toBe(false)
-    expect(existsSync(path.join(legacyDir, 'system-messages-12345.json'))).toBe(false)
     expect(readFileSync(copilotFile, 'utf8')).toBe(copilotBytes)
     expect(existsSync(wrongFolder)).toBe(true)
-    expect(existsSync(path.join(legacyDir, 'system-messages.json'))).toBe(true)
-    expect(existsSync(path.join(legacyDir, 'snapshot.json'))).toBe(true)
-    expect(deleteHarnessRecordings(home, harnessFile).removed).toEqual([])
+    expect(deleteHarnessRecordings(harnessFile).removed).toEqual([])
   })
 
-  it('refuses a recording whose capture lock exists, and still clears the legacy files', () => {
-    const { home, vllm, harnessFile, copilotFile, legacyDir } = recordingFixture()
+  it('refuses a recording whose capture lock exists', () => {
+    const { vllm, harnessFile, copilotFile } = recordingFixture()
     const lockFile = path.join(vllm, '.dsh-system-messages.json.lock')
     writeFileSync(lockFile, '4242')
 
-    expect(scanHarnessRecordings(home, harnessFile).workspaceFile.locked).toBe(true)
-    const report = deleteHarnessRecordings(home, harnessFile)
+    expect(scanHarnessRecordings(harnessFile).workspaceFile.locked).toBe(true)
+    const report = deleteHarnessRecordings(harnessFile)
     expect(report.refused).toEqual([{
       path: harnessFile,
       reason: 'capture lock file exists (another harness process may be writing; remove the lock file first if no harness is running)',
     }])
-    expect(report.removed.map(entry => path.basename(entry.path))).toEqual(['system-messages-12345.json'])
+    expect(report.removed).toEqual([])
     expect(existsSync(harnessFile)).toBe(true)
     expect(existsSync(lockFile)).toBe(true)
     expect(existsSync(copilotFile)).toBe(true)
-    expect(existsSync(path.join(legacyDir, 'system-messages-12345.json'))).toBe(false)
 
     // The lock is the whole refusal: remove it, and the same call takes the file.
     rmSync(lockFile, { force: true })
-    expect(deleteHarnessRecordings(home, harnessFile).removed.map(entry => entry.path)).toEqual([harnessFile])
+    expect(deleteHarnessRecordings(harnessFile).removed.map(entry => entry.path)).toEqual([harnessFile])
     expect(existsSync(harnessFile)).toBe(false)
   })
 
-  it('finds nothing in a home that never recorded', () => {
-    const home = makeTempDir('vllmc-sessions-norec-')
-    expect(scanHarnessRecordings(home)).toEqual({ legacyFiles: [], totalBytes: 0, totalCount: 0 })
-    expect(deleteHarnessRecordings(home)).toEqual({ removed: [], freedBytes: 0, refused: [], errors: [] })
+  it('finds nothing when no recording exists', () => {
+    expect(scanHarnessRecordings()).toEqual({ totalBytes: 0, totalCount: 0 })
+    expect(deleteHarnessRecordings()).toEqual({ removed: [], freedBytes: 0, refused: [], errors: [] })
   })
 })
 

@@ -186,21 +186,8 @@ export async function ensureAdapterInstalled(opts: {
   const stagedVersion = readStagedAdapterVersion(opts.adapterDir)
   const stamp = readStamp(opts.stampFile)
   const copies = profileCopies(opts.profileModules, opts.adapterDir, opts.coreDir)
-  const legacyDir = path.join(opts.profileModules, '@fuzzifikation', 'dsh-adapter-vllmc')
-  const legacyRegistered = hasLegacyAdapter(opts.profileModules)
-  if (!legacyRegistered && !existsSync(legacyDir) && stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
+  if (stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
   const run = opts.run ?? requireDsh
-  if (legacyRegistered || existsSync(legacyDir)) {
-    // Profiles installed before the package dropped its scope still list the
-    // old bundle name; remove it before installing `dsh-adapter-vllmc` so both
-    // bundles never activate together.
-    try {
-      await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], timeoutMs: 120_000, onLine: opts.onLine })
-    } catch {
-      /* already absent from the profile manifest */
-    }
-    if (existsSync(legacyDir)) rmSync(legacyDir, { recursive: true, force: true })
-  }
   for (const c of copies) {
     // Only ours: the guard refuses to delete anything not named for our pair.
     if (existsSync(c.copyDir)) rmSync(c.copyDir, { recursive: true, force: true })
@@ -217,16 +204,6 @@ export async function ensureAdapterInstalled(opts: {
 }
 
 const ADAPTER_PACKAGE = 'dsh-adapter-vllmc'
-const LEGACY_ADAPTER_PACKAGE = '@fuzzifikation/dsh-adapter-vllmc'
-
-function hasLegacyAdapter(profileModules: string): boolean {
-  try {
-    const raw = readFileSync(path.join(path.dirname(profileModules), 'package.json'), 'utf8')
-    return raw.includes(LEGACY_ADAPTER_PACKAGE)
-  } catch {
-    return false
-  }
-}
 
 /** Our two `file:` trees inside the profile's node_modules, beside their vendor sources. */
 function profileCopies(profileModules: string, adapterDir: string, coreDir: string): Array<{ vendorDir: string; copyDir: string }> {

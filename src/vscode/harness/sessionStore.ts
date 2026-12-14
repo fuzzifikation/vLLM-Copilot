@@ -58,7 +58,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { countFiles, deletableWithin, directorySize, resolvesInside } from './disk.js'
 import { isProcessAlive } from './ingest.js'
-import { VLLMC_DIR } from './paths.js'
 import { HARNESS_RECORDING_FILENAME } from './snapshot.js'
 
 /** dsh-owned layout inside `$DSH_HOME`, spelled here as a reader, not an owner. */
@@ -97,9 +96,6 @@ const WORKSPACE_CHANGES_CHILD = /^(?:objects|captures|index-[A-Za-z0-9]{6})$/
  */
 const SUBPROCESS_DIR = /^dsh-subprocess-[A-Za-z0-9]{6}$/
 const SUBPROCESS_LOG = /^dsh-subprocess-(\d+)-/
-
-/** Legacy: the harness recording the plugin used to name per pid inside `vllmc/`. */
-const LEGACY_RECORDING = /^system-messages-\d+\.json$/
 
 /** The folder a workspace harness recording must sit in (Copilot keeps its own file there). */
 const RECORDING_FOLDER = '.vllm'
@@ -1004,8 +1000,6 @@ export function cleanHarnessTemp(
 export interface HarnessRecordingInventory {
   /** This workspace's recording, when one was named and it is a real file. */
   workspaceFile?: { path: string; bytes: number; locked: boolean }
-  /** Legacy per-pid recordings the plugin used to leave inside the harness home. */
-  legacyFiles: Array<{ path: string; name: string; bytes: number }>
   totalBytes: number
   totalCount: number
 }
@@ -1020,20 +1014,18 @@ export interface HarnessRecordingDeleteReport {
 }
 
 /**
- * Read the HARNESS prompt recordings: this workspace's
- * `.vllm/dsh-system-messages.json`, and the legacy `system-messages-<pid>.json`
- * the plugin used to write inside `vllmc/`.
+ * Read the HARNESS prompt recording: this workspace's
+ * `.vllm/dsh-system-messages.json`.
  *
  * Harness files only, and strictly by name. Copilot keeps its OWN recording in
  * the very same `.vllm` folder as `system-messages.json`, and the two interfaces
  * never borrow each other's data: the filename must be the harness one AND the
  * folder must be `.vllm`, so a path the caller hands over that names anything
  * else is simply not in this inventory - not now, and not after a delete either.
- * @param home The harness home (`paths.root`), where the legacy files live.
  * @param workspaceRecordingFile This workspace's recording path, if one was ever named.
  */
-export function scanHarnessRecordings(home: string, workspaceRecordingFile?: string): HarnessRecordingInventory {
-  const inventory: HarnessRecordingInventory = { legacyFiles: [], totalBytes: 0, totalCount: 0 }
+export function scanHarnessRecordings(workspaceRecordingFile?: string): HarnessRecordingInventory {
+  const inventory: HarnessRecordingInventory = { totalBytes: 0, totalCount: 0 }
   if (
     workspaceRecordingFile
     && path.basename(workspaceRecordingFile) === HARNESS_RECORDING_FILENAME
@@ -1048,50 +1040,22 @@ export function scanHarnessRecordings(home: string, workspaceRecordingFile?: str
           // Capture lock convention (`dsh/plugin/capture.js`): dotted sibling beside target.
           locked: existsSync(path.join(path.dirname(workspaceRecordingFile), `.${path.basename(workspaceRecordingFile)}.lock`)),
         }
+        inventory.totalBytes = lstat.size
+        inventory.totalCount = 1
       }
     } catch {
       // Absent is the normal case: recording was never turned on in this folder.
     }
   }
-  const legacyDir = path.join(home, VLLMC_DIR)
-  let entries: Dirent[]
-  try {
-    entries = readdirSync(legacyDir, { withFileTypes: true })
-  } catch {
-    entries = []
-  }
-  for (const entry of entries) {
-    if (!entry.isFile() || !LEGACY_RECORDING.test(entry.name)) continue
-    const file = path.join(legacyDir, entry.name)
-    try {
-      const lstat = lstatSync(file)
-      if (lstat.isSymbolicLink() || !lstat.isFile()) continue
-      inventory.legacyFiles.push({ path: file, name: entry.name, bytes: lstat.size })
-    } catch {
-      // it went away between the listing and the stat
-    }
-  }
-  const files: Array<{ bytes: number }> = [
-    ...(inventory.workspaceFile ? [inventory.workspaceFile] : []),
-    ...inventory.legacyFiles,
-  ]
-  inventory.totalBytes = files.reduce((sum, file) => sum + file.bytes, 0)
-  inventory.totalCount = files.length
   return inventory
 }
 
 /** Unlink one recording - never truncate it, the user may have it open. */
-function unlinkRecording(file: string, report: HarnessRecordingDeleteReport, inside?: string): void {
+function unlinkRecording(file: string, report: HarnessRecordingDeleteReport): void {
   try {
     const lstat = lstatSync(file)
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       report.errors.push({ path: file, message: 'not a regular file; left alone' })
-      return
-    }
-    // The legacy files sit in a directory dsh also writes into, so a link or a
-    // junction planted there is answered before the unlink, not after.
-    if (inside !== undefined && !resolvesInside(file, inside)) {
-      report.errors.push({ path: file, message: `resolves outside ${inside}; left alone` })
       return
     }
     unlinkSync(file)
@@ -1103,20 +1067,18 @@ function unlinkRecording(file: string, report: HarnessRecordingDeleteReport, ins
 }
 
 /**
- * Delete the harness's prompt recordings, re-scanned here rather than trusted
+ * Delete the harness's prompt recording, re-scanned here rather than trusted
  * from a caller's inventory.
  *
  * A recording whose capture lock file exists is REFUSED: another dsh process may
  * be mid-write, its queue holds records not yet committed, and the file is the
  * user's own evidence of what the harness actually sent. Nothing here steals a
  * lock or deletes under one - removing the stale lock is a human decision, and
- * the refusal says so. Legacy files go only after they prove they are regular
- * files resolving inside the harness's own `vllmc` directory.
- * @param home The harness home (`paths.root`).
+ * the refusal says so.
  * @param workspaceRecordingFile This workspace's recording path, if one was ever named.
  */
-export function deleteHarnessRecordings(home: string, workspaceRecordingFile?: string): HarnessRecordingDeleteReport {
-  const inventory = scanHarnessRecordings(home, workspaceRecordingFile)
+export function deleteHarnessRecordings(workspaceRecordingFile?: string): HarnessRecordingDeleteReport {
+  const inventory = scanHarnessRecordings(workspaceRecordingFile)
   const report: HarnessRecordingDeleteReport = { removed: [], freedBytes: 0, refused: [], errors: [] }
   const workspaceFile = inventory.workspaceFile
   if (workspaceFile) {
@@ -1128,10 +1090,6 @@ export function deleteHarnessRecordings(home: string, workspaceRecordingFile?: s
     } else {
       unlinkRecording(workspaceFile.path, report)
     }
-  }
-  const legacyDir = path.join(home, VLLMC_DIR)
-  for (const file of inventory.legacyFiles) {
-    unlinkRecording(file.path, report, legacyDir)
   }
   return report
 }

@@ -35,7 +35,7 @@ export interface OverlayModule {
     effort?: string
     effortDropped?: string
   }
-  stripMcpChildLines(cfgLines: string[]): string[]
+  stripManagedChildLines(cfgLines: string[]): string[]
   mergePatchLayer(existing: string, overlayYml: string): string
   PATCH_LAYER_START: string
   PATCH_LAYER_END: string
