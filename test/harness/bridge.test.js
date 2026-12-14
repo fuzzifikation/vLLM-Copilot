@@ -1596,6 +1596,47 @@ describe('supervisor lifecycle around window close', () => {
     await new Promise((r) => setTimeout(r, 400))
   })
 
+  it('detaches with file-backed stdio so a released harness keeps logging without EPIPE', async () => {
+    // Regression: spawning with anonymous pipes or attached to the extension
+    // host killed dsh when its spawning window closed (either host teardown
+    // took the child tree down or the broken pipe crashed dsh on the next log).
+    writeFileSync(
+      join(dir, 'chatty-launcher.js'),
+      [
+        "console.log('dsh web: http://127.0.0.1:59996/?token=fake')",
+        'let n = 0',
+        "setInterval(() => { n++; console.log('tick-out-' + n); console.error('tick-err-' + n) }, 40)",
+      ].join('\n'),
+    )
+    const pidFile = join(dir, 'detached.pid')
+    const supervisor = fakeSupervisor({ binPath: join(dir, 'chatty-launcher.js'), pidFile, sweep: () => {} })
+    expect(await supervisor.start()).toContain('59996')
+    const record = readPidRecord(pidFile)
+    expect(record).toBeDefined()
+
+    const outLog = join(dir, 'harness.stdout.log')
+    const errLog = join(dir, 'harness.stderr.log')
+    expect(existsSync(outLog)).toBe(true)
+    expect(existsSync(errLog)).toBe(true)
+
+    supervisor.release()
+    const sizeBefore = readFileSync(outLog, 'utf8').length
+    await new Promise((r) => setTimeout(r, 220))
+    expect(isProcessAlive(record.pid)).toBe(true)
+    expect(readFileSync(outLog, 'utf8').length).toBeGreaterThan(sizeBefore)
+    expect(readFileSync(errLog, 'utf8')).toContain('tick-err-')
+
+    try {
+      process.kill(record.pid)
+    } catch {
+      /* already exited */
+    }
+    const deadline = Date.now() + 10_000
+    while (isProcessAlive(record.pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
+    expect(isProcessAlive(record.pid)).toBe(false)
+    await new Promise((r) => setTimeout(r, 400))
+  })
+
   it('mirrors every harness line at debug, with the announced URL already redacted', async () => {
     // The URL line is the harness UI's bearer token in plain text, and the
     // boot mirror runs at Debug - the level users are asked to turn on for

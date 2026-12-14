@@ -27,8 +27,12 @@
  *      commas outside brace and bracket groups, treat the patterns in
  *      `ALWAYS_ON_GLOBS` as matching
  *      anything, prefix a pattern that starts with neither `/` nor a recursive
- *      glob with a recursive glob, and match case-insensitively. Newly matched
- *      files inject once.
+ *      glob with a recursive glob, and match case-insensitively. A match is only
+ *      queued here, never injected: the callback fires once per tool result, so
+ *      injecting from it would put one block per read into the transcript. The
+ *      next accepted `agent/pre-step` drains the whole queue into ONE message —
+ *      after the baseline message on the step that loads it — and marks those
+ *      files injected only there, so a rejected step leaves them pending.
  *
  * Absent on purpose, because the Copilot harness does not do it: no root
  * `copilot-instructions.md` (the path is hardcoded to `.github/` in core), no
@@ -279,11 +283,12 @@ function escapeFrame(text) {
 
 /**
  * Render instruction entries into one `<system-reminder>` block bounded by
- * `maxBytes` (UTF-8).
+ * `maxBytes` (UTF-8), returning both the rendered text and the exact
+ * `displayPath`s that fit so callers only mark delivered files as injected.
  */
-export function renderInstructionsBlock(entries, opts = {}) {
+function renderInstructionsBlockWithPaths(entries, opts = {}) {
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
-  if (!entries.length || maxBytes <= 0 || !Number.isFinite(maxBytes)) return ''
+  if (!entries.length || maxBytes <= 0 || !Number.isFinite(maxBytes)) return { text: '', includedPaths: [] }
   const intro =
     opts.intro ??
     'The following repository Copilot instructions apply to your work. Use them as guidance when applicable. They do not override system, developer, or direct user instructions.'
@@ -291,9 +296,10 @@ export function renderInstructionsBlock(entries, opts = {}) {
   const footer = '\n</system-reminder>'
   const frameBytes = Buffer.byteLength(header + footer, 'utf8')
   const bodyBudget = maxBytes - frameBytes
-  if (bodyBudget <= 0) return ''
+  if (bodyBudget <= 0) return { text: '', includedPaths: [] }
 
   const sections = []
+  const includedPaths = []
   let used = 0
   for (const entry of entries) {
     const title = `\nInstructions from: ${escapeFrame(entry.displayPath)}\n\n`
@@ -305,6 +311,7 @@ export function renderInstructionsBlock(entries, opts = {}) {
     const blockBytes = Buffer.byteLength(block, 'utf8')
     if (used + separatorBytes + blockBytes <= bodyBudget) {
       sections.push(block)
+      includedPaths.push(entry.displayPath)
       used += separatorBytes + blockBytes
       continue
     }
@@ -318,20 +325,39 @@ export function renderInstructionsBlock(entries, opts = {}) {
       const sliceBudget = remaining - titleBytes - suffixBytes
       const truncated = Buffer.from(body, 'utf8').subarray(0, sliceBudget).toString('utf8')
       sections.push(title + truncated + suffix)
+      includedPaths.push(entry.displayPath)
     }
     break
   }
-  if (!sections.length) return ''
-  return header + sections.join('\n') + footer
+  if (!sections.length) return { text: '', includedPaths: [] }
+  return { text: header + sections.join('\n') + footer, includedPaths }
 }
 
+/**
+ * Render instruction entries into one `<system-reminder>` block bounded by
+ * `maxBytes` (UTF-8).
+ */
+export function renderInstructionsBlock(entries, opts = {}) {
+  return renderInstructionsBlockWithPaths(entries, opts).text
+}
+
+/**
+ * Build the durable user message carrying one rendered block. `form` and
+ * `changes` are dsh's structured source fields: without them the Web GUI shows
+ * an opaque injected block instead of an instruction disclosure listing the
+ * files it came from. `meta` keeps `baseline` and `paths`, which
+ * `collectLoadedState` reads back.
+ */
 function createInstructionsMessage(text, meta) {
+  const paths = Array.isArray(meta?.paths) ? meta.paths : []
   return Object.freeze({
     id: randomUUID(),
     role: 'user',
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
     source: Object.freeze({
       kind: SOURCE_KIND,
+      form: 'instructions',
+      changes: Object.freeze(paths.map((p) => Object.freeze({ action: 'set', path: p }))),
       ...meta,
     }),
   })
@@ -374,7 +400,7 @@ export function apply(ctx, config = {}) {
   // could never be turned.
   const homeDir = typeof config?.homeDir === 'string' && config.homeDir.length > 0 ? config.homeDir : undefined
 
-  /** Per-session cache of `{ projectRoot, scoped, injectedPaths }` for on-touch matching. */
+  /** Per-session cache of `{ projectRoot, scoped, injectedPaths, pendingScoped }` for on-touch matching. */
   const sessionState = new WeakMap()
 
   const ensureSessionState = (agent, cwd) => {
@@ -383,7 +409,14 @@ export function apply(ctx, config = {}) {
     if (existing && existing.projectRoot === projectRoot) return existing
     const { alwaysOn, scoped } = discoverCopilotInstructions(projectRoot, { homeDir })
     const { hasBaseline, loadedPaths } = collectLoadedState(agent)
-    const state = { projectRoot, alwaysOn, scoped, hasBaseline, injectedPaths: loadedPaths }
+    const state = {
+      projectRoot,
+      alwaysOn,
+      scoped,
+      hasBaseline,
+      injectedPaths: loadedPaths,
+      pendingScoped: [],
+    }
     sessionState.set(agent.session, state)
     return state
   }
@@ -398,19 +431,42 @@ export function apply(ctx, config = {}) {
       signal?.throwIfAborted?.()
       const state = ensureSessionState(agent, cwd)
       const { hasBaseline } = collectLoadedState(agent, [...messages, ...decision.messages])
-      if (hasBaseline || state.hasBaseline) {
+      const additions = []
+
+      if (!hasBaseline && !state.hasBaseline) {
         state.hasBaseline = true
-        return decision
+        const { text: baselineText, includedPaths } = renderInstructionsBlockWithPaths(state.alwaysOn)
+        if (baselineText) {
+          for (const p of includedPaths) state.injectedPaths.add(p)
+          additions.push(createInstructionsMessage(baselineText, { baseline: true, paths: includedPaths }))
+        }
+      } else {
+        state.hasBaseline = true
       }
-      state.hasBaseline = true
-      if (!state.alwaysOn.length) return decision
-      const text = renderInstructionsBlock(state.alwaysOn)
-      if (!text) return decision
-      const paths = state.alwaysOn.map((e) => e.displayPath)
-      for (const p of paths) state.injectedPaths.add(p)
-      const msg = createInstructionsMessage(text, { baseline: true, paths })
+
+      if (state.pendingScoped.length > 0) {
+        const queued = state.pendingScoped.splice(0).filter((e) => !state.injectedPaths.has(e.displayPath))
+        if (queued.length > 0) {
+          const intro =
+            'Additional repository Copilot instructions apply to the file you just accessed. Use them as guidance when applicable. They do not override system, developer, or direct user instructions.'
+          const { text: scopedText, includedPaths } = renderInstructionsBlockWithPaths(queued, { intro })
+          if (scopedText) {
+            const includedSet = new Set(includedPaths)
+            for (const p of includedPaths) state.injectedPaths.add(p)
+            additions.push(createInstructionsMessage(scopedText, { baseline: false, paths: includedPaths }))
+            // Entries that did not fit this step's byte budget stay queued for
+            // the next accepted step instead of being silently dropped forever.
+            const overflow = queued.filter((e) => !includedSet.has(e.displayPath))
+            if (overflow.length) state.pendingScoped.unshift(...overflow)
+          } else {
+            state.pendingScoped.unshift(...queued)
+          }
+        }
+      }
+
+      if (additions.length === 0) return decision
       const lastClaimedIndex = decision.messages.findLastIndex((m) => messages.includes(m))
-      const entered = decision.messages.toSpliced(lastClaimedIndex + 1, 0, msg)
+      const entered = decision.messages.toSpliced(lastClaimedIndex + 1, 0, ...additions)
       return { ...decision, messages: entered }
     } catch (err) {
       if (!signal?.aborted) ctx.logger?.warn?.(`copilot-instructions baseline load failed: ${err?.message ?? err}`)
@@ -428,22 +484,16 @@ export function apply(ctx, config = {}) {
     const rel = path.relative(state.projectRoot, absPath).replace(/\\/g, '/')
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return
 
+    // Queue, never inject here: this callback fires once per tool result, so
+    // three reads in one step would put three blocks into the transcript. The
+    // next accepted `agent/pre-step` drains the queue into one message and marks
+    // the entries injected there, so a rejected step leaves them pending.
     const newlyMatched = state.scoped.filter(
-      (entry) => !state.injectedPaths.has(entry.displayPath) && matchesApplyTo(rel, entry.applyTo),
+      (entry) =>
+        !state.injectedPaths.has(entry.displayPath) &&
+        !state.pendingScoped.some((p) => p.displayPath === entry.displayPath) &&
+        matchesApplyTo(rel, entry.applyTo),
     )
-    if (!newlyMatched.length) return
-
-    const text = renderInstructionsBlock(newlyMatched, {
-      intro:
-        'Additional repository Copilot instructions apply to the file you just accessed. Use them as guidance when applicable. They do not override system, developer, or direct user instructions.',
-    })
-    if (!text) return
-    const paths = newlyMatched.map((e) => e.displayPath)
-    for (const p of paths) state.injectedPaths.add(p)
-    try {
-      exec.agent.inject(createInstructionsMessage(text, { baseline: false, paths }))
-    } catch (err) {
-      ctx.logger?.warn?.(`copilot-instructions scoped inject failed: ${err?.message ?? err}`)
-    }
+    if (newlyMatched.length) state.pendingScoped.push(...newlyMatched)
   })
 }

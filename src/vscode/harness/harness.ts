@@ -2040,7 +2040,15 @@ export async function activateHarness(
   // When the user explicitly opts into `autoStart` ("start" or "open") on an
   // ALREADY-installed harness with a usable model, warm it up after a short
   // settle delay so it does not compete with workbench restore.
-  if (isInstalled()) void ingestPass()
+  if (isInstalled()) {
+    void ingestPass()
+    // Every open window of an installed harness belongs in the editor phonebook
+    // from activation: a second window that never ran Start/Open (for example
+    // working with DSH in an external browser, or opened before another window
+    // started DSH) must still be visible when the spawning window closes so the
+    // harness stays alive for it, and ready to answer editor tool calls.
+    void ensureControl().catch((err: Error) => logger.warn(`editor control channel did not start: ${err.message}`))
+  }
   syncInstalledState()
 
   let autoStartTimer: NodeJS.Timeout | undefined
@@ -2116,6 +2124,23 @@ export async function activateHarness(
         )
       } else if (bridge.supervisor.running || bridge.supervisor.adopted) {
         void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
+      } else {
+        // Last window out, and this window never spawned or explicitly adopted
+        // the harness (the spawning window closed earlier and handed off via
+        // `release()`). Probe the recorded URL first so a stale record naming a
+        // recycled pid never triggers a tree-kill on an unrelated process.
+        const live = readPidRecord(paths.pid)
+        if (live !== undefined && live.url && isProcessAlive(live.pid)) {
+          void probeHarness(live.url).then((reachable) => {
+            if (!reachable) return
+            try {
+              bridge.supervisor.adopt(live)
+            } catch {
+              return
+            }
+            void bridge.supervisor.stop({ drainMs: SHUTDOWN_DRAIN_BUDGET_MS })
+          })
+        }
       }
     },
   })

@@ -440,7 +440,7 @@ const { INSTALL_STAMP_FILE } = await import('../../src/vscode/harness/runtime.js
 // The real phonebook writer: the mock above keeps every other export, so a
 // "another window is still here" entry is written exactly the way the extension
 // writes it, and the disposal decision is taken from real bytes on disk.
-const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.js')
+const { registerEditorWindow, writePidRecord } = await import('../../src/vscode/harness/supervisor.js')
 const { activateHarness } = await import('../../src/vscode/harness/harness.js')
 
 const repo = path.resolve(import.meta.dirname, '..', '..')
@@ -1061,6 +1061,63 @@ describe('who may end the harness', () => {
     await settle()
     expect(existsSync(path.join(dir, 'other-win.json'))).toBe(true)
     expect(readFileSync(path.join(dir, 'other-win.json'), 'utf8')).toBe(before)
+  })
+
+  it('publishes into the phonebook on activation when already installed, without waiting for Start', async () => {
+    // A second VS Code window that never ran Start/Open (for example using DSH
+    // in an external browser, or opened before Window A started DSH) still needs
+    // a phonebook entry so Window A does not stop the shared harness on close.
+    setInstalled(true)
+    // Re-activate with the runtime already present on disk.
+    deactivate()
+    await settle()
+    context = {
+      extensionPath: repo,
+      extensionUri: { fsPath: repo },
+      extension: { packageJSON: JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')) },
+      globalStorageUri: { fsPath: storage },
+      subscriptions: [],
+    }
+    activateHarness(context, { getConfig: () => ({ servers: [], models: [] }), recordExternalRequests: () => {} })
+    await vi.waitFor(() => {
+      const dir = path.join(storage, 'dsh-home', 'vllmc', 'editors')
+      expect(existsSync(dir) && readdirSync(dir).length === 1).toBe(true)
+    })
+    const dir = path.join(storage, 'dsh-home', 'vllmc', 'editors')
+    const [file] = readdirSync(dir)
+    deactivate()
+    await settle()
+    expect(existsSync(path.join(dir, file))).toBe(false)
+  })
+
+  it('adopts and stops a handed-off harness when this window is the last one out', async () => {
+    // Window A spawned the harness and closed while this window was open (so
+    // Window A called release() instead of stop()). This window never spawned
+    // or explicitly adopted the harness, yet as the last window out it must
+    // still stop the live survivor named in the pid record — after probing its
+    // URL so a stale record naming a recycled pid is never killed.
+    const { createServer } = await import('node:http')
+    const server = createServer((_req, res) => res.end('ok'))
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address()
+    try {
+      const pidFile = path.join(storage, 'dsh-home', 'vllmc', 'dsh.pid')
+      mkdirSync(path.dirname(pidFile), { recursive: true })
+      writePidRecord(pidFile, {
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        profile: 'vllmc',
+        dshVersion: pinned,
+        url: `http://127.0.0.1:${port}/?token=handoff`,
+      })
+      deactivate()
+      await vi.waitFor(() => {
+        expect(edges.stopped).toHaveBeenCalledTimes(1)
+      })
+      expect(edges.released).not.toHaveBeenCalled()
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
   })
 
   it('cancels the restart a settings edit had queued the moment the user stops the harness', async () => {

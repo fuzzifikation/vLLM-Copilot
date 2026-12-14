@@ -12,8 +12,9 @@
  * the reap path testable with a real live process instead of a mock.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { drainActiveRequests, isProcessAlive } from './ingest.js'
 
 export interface SupervisorLog {
@@ -488,6 +489,7 @@ export class Supervisor {
   private stopping = false
   private adoptedPid: number | undefined
   private tail = ''
+  private stopTailing: (() => void) | undefined
 
   constructor(private readonly opts: SupervisorOptions) {}
 
@@ -537,6 +539,8 @@ export class Supervisor {
    */
   release(): void {
     this.stopping = true
+    this.stopTailing?.()
+    this.stopTailing = undefined
     this.child = undefined
     this.adoptedPid = undefined
     this.url = undefined
@@ -595,16 +599,43 @@ export class Supervisor {
     }
     // Generated rows live in the profile's own cordis.patch.yml between
     // sentinel comments, so the harness boots with --profile and no --patch.
-    const child = spawn(
-      node,
-      [o.binPath, '--profile', o.profile, '--no-open', '--port', '0'],
-      {
-        cwd: o.dshHome,
-        env: env as NodeJS.ProcessEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      },
-    )
+    //
+    // Detached + file-backed stdio: one shared harness serves every open editor
+    // window. Spawning with anonymous pipes or attached to the extension host
+    // kills the harness the moment its spawning window closes (either VS Code's
+    // host teardown takes the child tree with it, or the broken pipe hits EPIPE
+    // on the next log line). Redirecting to log files and detaching lets the
+    // process outlive the window that started it when `release()` hands it off.
+    this.stopTailing?.()
+    this.stopTailing = undefined
+    const stdoutLog = path.join(o.dshHome, 'harness.stdout.log')
+    const stderrLog = path.join(o.dshHome, 'harness.stderr.log')
+    const stdoutFd = openSync(stdoutLog, 'w')
+    let stderrFd: number
+    try {
+      stderrFd = openSync(stderrLog, 'w')
+    } catch (err) {
+      closeSync(stdoutFd)
+      throw err
+    }
+    let child: ChildProcess
+    try {
+      child = spawn(
+        node,
+        [o.binPath, '--profile', o.profile, '--no-open', '--port', '0'],
+        {
+          cwd: o.dshHome,
+          env: env as NodeJS.ProcessEnv,
+          stdio: ['ignore', stdoutFd, stderrFd],
+          detached: true,
+          windowsHide: true,
+        },
+      )
+    } finally {
+      closeSync(stdoutFd)
+      closeSync(stderrFd)
+    }
+    child.unref()
     this.child = child
     this.stopping = false
     this.adoptedPid = undefined
@@ -650,6 +681,7 @@ export class Supervisor {
       let timer: NodeJS.Timeout | undefined
       const win = (url: string): void => {
         clearTimeout(timer)
+        slowTailing()
         resolve(url)
       }
       const fail = (err: Error): void => {
@@ -675,34 +707,79 @@ export class Supervisor {
         }
         if (source === 'stderr' && /\b(error|Error:)\b/.test(line)) o.log.warn(line.trim())
       }
-      child.stdout?.setEncoding('utf8')
-      child.stderr?.setEncoding('utf8')
-      let stdoutBuffer = ''
-      child.stdout?.on('data', (chunk: string) => {
-        stdoutBuffer += chunk
-        const lines = stdoutBuffer.split('\n')
-        stdoutBuffer = lines.pop() ?? ''
-        for (const line of lines) settle(line, 'stdout')
-      })
-      child.stderr?.on('data', (chunk: string) => {
-        for (const line of chunk.split('\n')) settle(line, 'stderr')
-      })
+      const streamStates = {
+        stdout: { file: stdoutLog, offset: 0, buffer: '', decoder: new StringDecoder('utf8') },
+        stderr: { file: stderrLog, offset: 0, buffer: '', decoder: new StringDecoder('utf8') },
+      }
+      const chunkBuf = Buffer.allocUnsafe(4096)
+      const drainStream = (source: 'stdout' | 'stderr', flush: boolean): void => {
+        const s = streamStates[source]
+        let fd: number | undefined
+        try {
+          if (statSync(s.file).size > s.offset) {
+            fd = openSync(s.file, 'r')
+            for (;;) {
+              const bytes = readSync(fd, chunkBuf, 0, chunkBuf.length, s.offset)
+              if (bytes <= 0) break
+              s.offset += bytes
+              s.buffer += s.decoder.write(chunkBuf.subarray(0, bytes))
+            }
+          }
+        } catch {
+          /* log file vanished or temporarily busy: retry on next tick */
+        } finally {
+          if (fd !== undefined) {
+            try {
+              closeSync(fd)
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        if (flush) s.buffer += s.decoder.end()
+        const lines = s.buffer.split('\n')
+        s.buffer = flush ? '' : (lines.pop() ?? '')
+        for (const line of lines) {
+          const clean = line.replace(/\r$/, '')
+          if (clean || !flush) settle(clean, source)
+        }
+      }
+      const drainLogs = (flush = false): void => {
+        drainStream('stdout', flush)
+        drainStream('stderr', flush)
+      }
+      let poll: NodeJS.Timeout | undefined = setInterval(() => drainLogs(false), 50)
+      poll.unref?.()
+      const stopTailing = (): void => {
+        if (poll !== undefined) {
+          clearInterval(poll)
+          poll = undefined
+        }
+      }
+      const slowTailing = (): void => {
+        if (poll === undefined) return
+        clearInterval(poll)
+        poll = setInterval(() => drainLogs(false), 500)
+        poll.unref?.()
+      }
+      this.stopTailing = stopTailing
+      drainLogs(false)
       void exited.then((info) => {
         // The URL line can be the last bytes ever written, with no trailing
-        // newline to trigger the split: flush the held buffer before
+        // newline to trigger the split: flush the held log buffers before
         // declaring failure, or a harness that announced itself correctly
         // dies as "exited before reporting a URL".
-        if (stdoutBuffer) {
-          const rest = stdoutBuffer
-          stdoutBuffer = ''
-          settle(rest, 'stdout')
-        }
+        stopTailing()
+        if (this.stopTailing === stopTailing) this.stopTailing = undefined
+        drainLogs(true)
         if (!this.url) {
           fail(new Error(`harness exited before reporting a URL (code ${info.code}, signal ${info.signal})\n${this.tail.slice(-1500)}`))
         }
       })
       timer = setTimeout(
         () => {
+          stopTailing()
+          if (this.stopTailing === stopTailing) this.stopTailing = undefined
           fail(new Error(`harness did not report a URL within ${o.urlTimeoutMs ?? 120_000} ms\n${this.tail.slice(-1500)}`))
           // Silent and alive is the worst ending: this window has nothing to
           // show, and the next one refuses to spawn because the record names a
@@ -744,10 +821,12 @@ export class Supervisor {
    * the failure mode this whole path exists to avoid.
    *
    * Ownership law: this stops the harness this window SPAWNED or the one it
-   * ADOPTED on the user's explicit request. A window that did neither stops
-   * nothing it did not make — a live pid record names another window's harness,
-   * and this call leaves the process, the record, and the detached servers
-   * under this home running. Only `release()` belongs to a borrowing window.
+   * ADOPTED (either on the user's explicit request, or on last-window teardown
+   * after proving the pid record's URL still answers). A window that did
+   * neither stops nothing it did not make — a live pid record names another
+   * window's harness, and this call leaves the process, the record, and the
+   * detached servers under this home running. Only `release()` belongs to a
+   * window closing while other windows remain.
    */
   async stop(opts: { drainMs?: number } = {}): Promise<{ drained: boolean; remaining: number }> {
     const o = this.opts
@@ -816,6 +895,8 @@ export class Supervisor {
     const freshOwn = readPidRecord(o.pidFile)
     const ownsRecord = freshOwn === undefined || (pid !== undefined && freshOwn.pid === pid)
     if (ownsRecord) clearPidRecord(o.pidFile)
+    this.stopTailing?.()
+    this.stopTailing = undefined
     this.child = undefined
     this.url = undefined
     if (ownsRecord) await (o.sweep ?? sweepDetachedHarnesses)(o.dshHome)

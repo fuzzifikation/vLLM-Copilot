@@ -264,7 +264,6 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
       },
     }
     apply(ctx, config)
-    const injected = []
     const events = []
     const agent = {
       session: {
@@ -275,17 +274,22 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
         },
         eventAt: (seq) => events[seq],
       },
-      inject(msg) {
-        injected.push(msg)
-        events.push({ type: 'user/message', data: msg })
-      },
     }
-    return { handlers, agent, injected, events }
+    // What dsh does with the messages an accepted pre-step decision returned.
+    const persist = (msg) => events.push({ type: 'user/message', data: msg })
+    const preStep = (messages, step, opts = {}) =>
+      handlers.get('agent/pre-step')({ agent, messages, step, signal: new AbortController().signal }, async () =>
+        opts.reject ? { kind: 'reject', messages: [...messages] } : { kind: 'proceed', messages: [...messages] },
+      )
+    const toolResult = (name, filePath, isError = false) =>
+      handlers.get('tools/result')(
+        { name, arguments: { file_path: filePath }, agent, signal: { aborted: false } },
+        { isError },
+      )
+    return { ctx, agent, events, persist, preStep, toolResult }
   }
 
-  it('injects always-on baseline once on pre-step and scoped files once on matching tool touch', async () => {
-    const repo = makeRepo()
-    const home = makeHome()
+  function writeRepoRules(repo, home) {
     mkdirSync(path.join(repo, '.github', 'instructions'), { recursive: true })
     mkdirSync(path.join(home, '.copilot'), { recursive: true })
     writeFileSync(path.join(home, '.copilot', 'copilot-instructions.md'), 'Personal rule')
@@ -294,44 +298,107 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
       path.join(repo, '.github', 'instructions', 'md.instructions.md'),
       '---\napplyTo: "**/*.md"\n---\nMarkdown rule',
     )
-
-    const { handlers, agent, injected, events } = harness(repo, { homeDir: home })
-    const preStep = handlers.get('agent/pre-step')
-    const toolResult = handlers.get('tools/result')
-    const userMsg = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
-
-    const first = await preStep(
-      { agent, messages: [userMsg], step: 1, signal: new AbortController().signal },
-      async () => ({ kind: 'proceed', messages: [userMsg] }),
+    writeFileSync(
+      path.join(repo, '.github', 'instructions', 'json.instructions.md'),
+      '---\napplyTo: "**/*.json"\n---\nJSON rule',
     )
+  }
+
+  const userMsg = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
+
+  it('loads the always-on baseline once on pre-step with structured source disclosure', async () => {
+    const repo = makeRepo()
+    const home = makeHome()
+    writeRepoRules(repo, home)
+    const { persist, preStep } = harness(repo, { homeDir: home })
+
+    const first = await preStep([userMsg], 1)
     expect(first.messages).toHaveLength(2)
-    expect(first.messages[1].source.kind).toBe(SOURCE_KIND)
-    expect(first.messages[1].source.baseline).toBe(true)
-    expect(first.messages[1].content[0].text).toContain('Always-on repo rule')
-    expect(first.messages[1].content[0].text).toContain('Instructions from: ~/.copilot/copilot-instructions.md')
-    expect(first.messages[1].content[0].text).toContain('Personal rule')
-    expect(first.messages[1].content[0].text).not.toContain('Markdown rule')
-    events.push({ type: 'user/message', data: first.messages[1] })
+    const baseline = first.messages[1]
+    expect(baseline.source.kind).toBe(SOURCE_KIND)
+    expect(baseline.source.form).toBe('instructions')
+    expect(baseline.source.baseline).toBe(true)
+    // The Web GUI renders `changes` as the disclosure list, so every injected
+    // file has to appear there as a set entry.
+    expect(baseline.source.changes).toEqual([
+      { action: 'set', path: '.github/copilot-instructions.md' },
+      { action: 'set', path: '~/.copilot/copilot-instructions.md' },
+    ])
+    expect(baseline.content[0].text).toContain('Always-on repo rule')
+    expect(baseline.content[0].text).toContain('Instructions from: ~/.copilot/copilot-instructions.md')
+    expect(baseline.content[0].text).toContain('Personal rule')
+    expect(baseline.content[0].text).not.toContain('Markdown rule')
+    persist(baseline)
 
-    // Second step does not duplicate the baseline.
-    const second = await preStep(
-      { agent, messages: [], step: 2, signal: new AbortController().signal },
-      async () => ({ kind: 'proceed', messages: [] }),
-    )
+    // A later step with nothing to say returns the decision untouched.
+    const second = await preStep([], 2)
     expect(second.messages).toHaveLength(0)
+  })
 
-    // Non-matching file touch injects nothing.
-    toolResult({ name: 'read', arguments: { file_path: 'src/index.ts' }, agent, signal: { aborted: false } }, { isError: false })
-    expect(injected).toHaveLength(0)
+  it('coalesces scoped touches of one step into a single message on the next pre-step', async () => {
+    const repo = makeRepo()
+    const home = makeHome()
+    writeRepoRules(repo, home)
+    const { events, persist, preStep, toolResult } = harness(repo, { homeDir: home })
 
-    // Matching markdown touch injects md.instructions.md once.
-    toolResult({ name: 'read', arguments: { file_path: 'docs/README.md' }, agent, signal: { aborted: false } }, { isError: false })
-    expect(injected).toHaveLength(1)
-    expect(injected[0].content[0].text).toContain('Markdown rule')
+    const first = await preStep([userMsg], 1)
+    persist(first.messages[1])
 
-    // Second matching touch does not re-inject.
-    toolResult({ name: 'edit', arguments: { file_path: 'CHANGELOG.md' }, agent, signal: { aborted: false } }, { isError: false })
-    expect(injected).toHaveLength(1)
+    // A touch that matches no scoped rule queues nothing.
+    toolResult('read', 'tools/index.py')
+    expect((await preStep([], 2)).messages).toHaveLength(0)
+
+    // Three matching touches inside one step: one block per distinct rule, and
+    // the second `.md` read must not duplicate the first.
+    toolResult('read', 'docs/README.md')
+    toolResult('read', 'docs/NOTES.md')
+    toolResult('write', 'package.json')
+    // Nothing arrived outside a pre-step: the tool-result callback only queues.
+    expect(events).toHaveLength(1)
+    const step = { id: 's1', role: 'user', content: [{ type: 'text', text: 'tool round' }], source: { kind: 'user' } }
+    const third = await preStep([step], 3)
+    const scoped = third.messages.filter((m) => m.source?.kind === SOURCE_KIND)
+    expect(scoped).toHaveLength(1)
+    // Spliced in right after the messages this step claimed, not appended after them.
+    expect(third.messages[0]).toBe(step)
+    expect(third.messages[1]).toBe(scoped[0])
+    expect(third.messages[1].content[0].text).toContain('Markdown rule')
+    expect(third.messages[1].content[0].text).toContain('JSON rule')
+    expect(third.messages[1].content[0].text).toContain(
+      'Additional repository Copilot instructions apply to the file you just accessed.',
+    )
+    expect(scoped[0].source.form).toBe('instructions')
+    expect(scoped[0].source.baseline).toBe(false)
+    expect(scoped[0].source.changes).toEqual([
+      { action: 'set', path: '.github/instructions/md.instructions.md' },
+      { action: 'set', path: '.github/instructions/json.instructions.md' },
+    ])
+    persist(scoped[0])
+
+    // Once delivered, further matching touches stay quiet: emitted means injected.
+    toolResult('edit', 'CHANGELOG.md')
+    expect((await preStep([], 4)).messages).toHaveLength(0)
+  })
+
+  it('keeps queued scoped files pending across a rejected pre-step and delivers them when accepted', async () => {
+    const repo = makeRepo()
+    const home = makeHome()
+    writeRepoRules(repo, home)
+    const { persist, preStep, toolResult } = harness(repo, { homeDir: home })
+
+    const first = await preStep([userMsg], 1)
+    persist(first.messages[1])
+
+    toolResult('read', 'docs/README.md')
+    const rejected = await preStep([userMsg], 2, { reject: true })
+    expect(rejected.kind).toBe('reject')
+    expect(rejected.messages).toHaveLength(1)
+
+    const accepted = await preStep([userMsg], 3)
+    expect(accepted.messages).toHaveLength(2)
+    const scoped = accepted.messages[1]
+    expect(scoped.content[0].text).toContain('Markdown rule')
+    expect(scoped.source.changes).toEqual([{ action: 'set', path: '.github/instructions/md.instructions.md' }])
   })
 })
 

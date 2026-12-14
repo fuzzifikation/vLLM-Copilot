@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.40.7
+
+Closing one VS Code window no longer kills a shared DeepSeek Harness that another window is still using, and Copilot instruction files injected mid-turn now coalesce cleanly in the harness transcript.
+
+### Fixed
+
+- **Shared DeepSeek Harness survives closing the window that started it.** The harness now launches detached with file-backed logs instead of pipes tied to the spawning extension host, and every open window with the harness installed registers itself in the editor phonebook at activation. Closing any window while another remains open leaves the harness running; the last window out probes the recorded URL and stops it cleanly.
+- **Scoped Copilot instructions coalesce per step and render as instruction cards.** Parallel file reads in one agent step now deliver one combined instruction block on the next step instead of one separate injection per read, keep overflow entries queued when a batch hits the 64 KiB budget, and declare the structured instructions source form so the Web GUI renders them as instruction disclosures.
+
 ## v1.40.6
 
 Several editor windows share one running harness, and a harness session can run on any provider you configured. This release makes the shared harness honest about both: every window knows the folder you are working in, and the personality you picked reaches every provider. It also closes the gap between the instructions you write for Copilot and the ones the harness actually read.
