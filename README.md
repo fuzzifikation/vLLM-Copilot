@@ -354,7 +354,7 @@ A visual editor for per-model configuration, no `settings.json` required:
 
 Replacements are exact substring matches, applied sequentially to every system message before it reaches vLLM. This is the Copilot interface; the DeepSeek Harness captures and replaces its own prompt independently (**Toggle Harness Prompt Recording** / **Set Harness Personality…** - see [docs/manual.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/manual.md#session-personality--prompt-recording)).
 
-**Workspace custom instructions**. `.github/copilot-instructions.md`, `AGENTS.md`, and `CLAUDE.md` are merged into the system message, the same way VS Code handles workspace-level custom instructions.
+**Workspace custom instructions**. `.github/copilot-instructions.md`, `AGENTS.md`, and `CLAUDE.md` are merged into the system message, the same way VS Code handles workspace-level custom instructions. The DeepSeek Harness reads the same law in its own sessions: dsh loads root `AGENTS.md` and `CLAUDE.md`, and this extension adds the instruction files Copilot reads and dsh cannot reach, `.github/copilot-instructions.md`, `~/.copilot/copilot-instructions.md`, and the `.instructions.md` files under `.github/instructions/` and `~/.copilot/instructions/` with their `applyTo` scoping ([docs/manual.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/manual.md#workspace-custom-instructions)).
 
 ### Personalities & System Prompts
 

@@ -1,32 +1,59 @@
 /**
- * Repository Copilot instruction loader for DeepSeek Harness (dsh).
+ * Copilot instruction loader for DeepSeek Harness (dsh).
  *
- * `@deepseek-ai/dsh-agent-instructions` loads `AGENTS.md` / `CLAUDE.md`, but
- * explicitly filters out any candidate containing `/` or `\`, so it can never
- * load `.github/copilot-instructions.md` or `.github/instructions/*.instructions.md`.
+ * This plugin mirrors the instruction behavior of the VS Code Copilot agent
+ * harness and nothing else. Verified against `microsoft/vscode` `main` on
+ * 2026-12-14: `platform/customInstructions/common/promptTypes.ts` (the two
+ * `copilot-instructions.md` paths), `platform/customInstructions/common/customInstructionsService.ts`
+ * (`getAgentInstructions`), `platform/promptSyntax/config/promptFileLocations.ts`
+ * (`DEFAULT_INSTRUCTIONS_SOURCE_FOLDERS`), `platform/promptSyntax/utils/promptFilesLocator.ts`
+ * (`MAX_INSTRUCTIONS_RECURSION_DEPTH`), and the `applyTo` matcher in
+ * `platform/promptFiles/node/automaticInstructionsCollector.ts`.
  *
- * This preset-child plugin closes that gap for any repository:
- *   1. On the first eligible `agent/pre-step`, injects a durable `<system-reminder>`
- *      user message containing `.github/copilot-instructions.md` (skipped when
- *      byte-identical after trimming to root `AGENTS.md` or `CLAUDE.md`) plus
- *      every `.github/instructions/<nested>/*.instructions.md` whose `applyTo`
- *      frontmatter matches all files (`**`, `*`, or all-files wildcard).
- *   2. On successful `read` / `write` / `edit` tool results, matches the touched
- *      project-relative path against any remaining glob-scoped
- *      `.github/instructions/<nested>/*.instructions.md` files via Node's
- *      built-in `path.posix.matchesGlob` and injects newly matched files once.
+ * It exists because `@deepseek-ai/dsh-agent-instructions` loads only root
+ * `AGENTS.md` / `CLAUDE.md`: `resolveInstructionFileCandidates` drops any
+ * candidate containing `/` or `\`, so a nested instruction path can never load
+ * there. Copilot reads those nested files, so this plugin does too.
+ *   1. On the first eligible `agent/pre-step`, one durable `<system-reminder>`
+ *      user message carries the always-on set in this order:
+ *      `.github/copilot-instructions.md` (skipped when byte-identical after
+ *      trimming to the root `AGENTS.md` or `CLAUDE.md` that dsh already loaded),
+ *      the discovered files whose `applyTo` is one of Copilot's three always-on
+ *      patterns, then `~/.copilot/copilot-instructions.md`. Repository law leads
+ *      and personal law trails because the byte budget a few lines down is our
+ *      own constraint, not one Copilot has.
+ *   2. On successful `read` / `write` / `edit` tool results, the remaining files
+ *      match the touched project-relative path with Copilot's own rule: split on
+ *      commas outside brace and bracket groups, treat the patterns in
+ *      `ALWAYS_ON_GLOBS` as matching
+ *      anything, prefix a pattern that starts with neither `/` nor a recursive
+ *      glob with a recursive glob, and match case-insensitively. Newly matched
+ *      files inject once.
+ *
+ * Absent on purpose, because the Copilot harness does not do it: no root
+ * `copilot-instructions.md` (the path is hardcoded to `.github/` in core), no
+ * `CLAUDE.md` or `.claude/rules` (Claude harness, and the retired Local harness),
+ * no default `applyTo` when the field is missing, and no nested `AGENTS.md`
+ * (dsh's own loader covers the root-to-cwd chain). The harness process may not
+ * import `vscode`, so this mirrors Copilot's setting defaults and not its
+ * toggles: a user who turns off `chat.includeApplyingInstructions` or re-points
+ * `chat.instructionsFilesLocations` in the editor is not obeyed here.
  *
  * Plain JS, zero third-party dependencies, zero `@deepseek-ai/*` runtime imports.
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 
 export const SOURCE_KIND = 'vllmc-copilot-instructions'
-export const DEFAULT_MAX_BYTES = 65_536
-export const DEFAULT_MAX_SOURCE_BYTES = 1_048_576
+const DEFAULT_MAX_BYTES = 65_536
+const DEFAULT_MAX_SOURCE_BYTES = 1_048_576
 
-const ALWAYS_ON_GLOBS = new Set(['**', '*', '**/*', './**', './**/*'])
+/** Copilot's always-on `applyTo` patterns, and only these three. */
+const ALWAYS_ON_GLOBS = new Set(['**', '**/*', '*'])
+/** Mirrors `MAX_INSTRUCTIONS_RECURSION_DEPTH` in core's `promptFilesLocator`. */
+const MAX_INSTRUCTIONS_RECURSION_DEPTH = 5
 const FILE_TOUCH_TOOLS = new Set(['read', 'write', 'edit'])
 const DEDUPE_ROOT_FILES = ['AGENTS.md', 'CLAUDE.md']
 
@@ -59,6 +86,35 @@ function unquote(value) {
 }
 
 /**
+ * Split an `applyTo` value on commas outside `{}` and `[]` groups: a naive split
+ * cuts a brace alternative in half and both halves then match nothing. Port of
+ * core's `splitGlobAware` (`base/common/glob.ts`), brackets included and quotes
+ * deliberately not tracked, because that is what upstream does; a quoted comma
+ * splits here exactly as it splits in Copilot. (Glob literals stay out of this
+ * comment on purpose: a `**` sequence followed by a slash closes the block.)
+ */
+function splitGlobs(value) {
+  const parts = []
+  let inBraces = false
+  let inBrackets = false
+  let buffer = ''
+  for (const char of value) {
+    if (char === ',' && !inBraces && !inBrackets) {
+      if (buffer) parts.push(buffer)
+      buffer = ''
+      continue
+    }
+    if (char === '{') inBraces = true
+    if (char === '}') inBraces = false
+    if (char === '[') inBrackets = true
+    if (char === ']') inBrackets = false
+    buffer += char
+  }
+  if (buffer) parts.push(buffer)
+  return parts
+}
+
+/**
  * Parse optional YAML frontmatter (`--- ... ---`) from a `.instructions.md`
  * file, extracting `applyTo` globs (comma-separated string or YAML list) and
  * the markdown body.
@@ -77,7 +133,7 @@ export function parseInstructionFrontmatter(raw) {
     if (rest.length > 0) {
       // Inline string (possibly quoted) or inline flow array `[a, b]`.
       const stripped = rest.startsWith('[') && rest.endsWith(']') ? rest.slice(1, -1) : unquote(rest)
-      for (const part of stripped.split(',')) {
+      for (const part of splitGlobs(stripped)) {
         const g = unquote(part)
         if (g) globs.push(g)
       }
@@ -100,16 +156,18 @@ export function isAlwaysOnApplyTo(globs) {
   return Array.isArray(globs) && globs.some((g) => ALWAYS_ON_GLOBS.has(String(g).trim()))
 }
 
-/** Match a repo-relative POSIX path against one or more `applyTo` globs. */
+/** Match a repo-relative path against one or more `applyTo` globs, the way Copilot matches them. */
 export function matchesApplyTo(relPosixPath, globs) {
   if (!relPosixPath || !Array.isArray(globs) || globs.length === 0) return false
-  const normalized = relPosixPath.replace(/\\/g, '/').replace(/^\.\//, '')
+  const target = relPosixPath.replace(/\\/g, '/').toLowerCase()
   for (const rawGlob of globs) {
-    const glob = String(rawGlob).trim().replace(/\\/g, '/').replace(/^\.\//, '')
+    let glob = String(rawGlob).trim().replace(/\\/g, '/')
     if (!glob) continue
     if (ALWAYS_ON_GLOBS.has(glob)) return true
+    // Copilot anchors nothing: `src/**/*.ts` also matches `packages/app/src/a.ts`.
+    if (!glob.startsWith('/') && !glob.startsWith('**/')) glob = `**/${glob}`
     try {
-      if (path.posix.matchesGlob(normalized, glob)) return true
+      if (path.posix.matchesGlob(target, glob.toLowerCase())) return true
     } catch {
       /* invalid glob syntax: skip */
     }
@@ -117,10 +175,10 @@ export function matchesApplyTo(relPosixPath, globs) {
   return false
 }
 
-function readBoundedFile(filePath, maxSourceBytes) {
+function readBoundedFile(filePath) {
   try {
     const info = statSync(filePath)
-    if (!info.isFile() || info.size > maxSourceBytes) return undefined
+    if (!info.isFile() || info.size > DEFAULT_MAX_SOURCE_BYTES) return undefined
     const text = readFileSync(filePath, 'utf8')
     return text.trim().length > 0 ? text : undefined
   } catch {
@@ -128,31 +186,39 @@ function readBoundedFile(filePath, maxSourceBytes) {
   }
 }
 
-function collectInstructionFiles(dir, rootDir, out) {
+/**
+ * Collect `*.instructions.md` files under `dir`. Subdirectories are walked only
+ * while `depth` is under Copilot's limit, and each entry carries the display
+ * path Copilot would show (`~/` prefix for the personal folder).
+ */
+function collectInstructionFiles(dir, baseDir, displayPrefix, out, depth = 0) {
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
   } catch {
     return
   }
-  entries.sort((a, b) => a.name.localeCompare(b.name))
   for (const entry of entries) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      collectInstructionFiles(full, rootDir, out)
+      if (depth < MAX_INSTRUCTIONS_RECURSION_DEPTH) {
+        collectInstructionFiles(full, baseDir, displayPrefix, out, depth + 1)
+      }
     } else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.instructions.md')) {
-      const rel = path.relative(rootDir, full).replace(/\\/g, '/')
-      out.push({ full, rel })
+      const rel = path.relative(baseDir, full).replace(/\\/g, '/')
+      out.push({ full, displayPath: `${displayPrefix}${rel}` })
     }
   }
 }
 
 /**
- * Discover `.github/copilot-instructions.md` and `.github/instructions/**\/*.instructions.md`
- * under `projectRoot`, partitioned into `alwaysOn` and glob-`scoped` entries.
+ * Discover the instruction files the Copilot harness would read, partitioned
+ * into `alwaysOn` and glob-`scoped` entries. Sources: `.github/copilot-instructions.md`,
+ * then the `.github/instructions` and `~/.copilot/instructions` trees together
+ * in codepoint order, then `~/.copilot/copilot-instructions.md`.
  */
 export function discoverCopilotInstructions(projectRoot, opts = {}) {
-  const maxSourceBytes = opts.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES
+  const homeDir = opts.homeDir ?? homedir()
   const alwaysOn = []
   const scoped = []
 
@@ -160,34 +226,47 @@ export function discoverCopilotInstructions(projectRoot, opts = {}) {
   // `CLAUDE.md` that `@deepseek-ai/dsh-agent-instructions` already loads.
   const existingRoots = new Set()
   for (const name of DEDUPE_ROOT_FILES) {
-    const content = readBoundedFile(path.join(projectRoot, name), maxSourceBytes)
+    const content = readBoundedFile(path.join(projectRoot, name))
     if (content !== undefined) existingRoots.add(content.trim())
   }
 
-  const repoFile = path.join(projectRoot, '.github', 'copilot-instructions.md')
-  const repoContent = readBoundedFile(repoFile, maxSourceBytes)
-  if (repoContent !== undefined && !existingRoots.has(repoContent.trim())) {
+  const repoFileContent = readBoundedFile(path.join(projectRoot, '.github', 'copilot-instructions.md'))
+  if (repoFileContent !== undefined && !existingRoots.has(repoFileContent.trim())) {
     alwaysOn.push({
       displayPath: '.github/copilot-instructions.md',
-      content: repoContent.trim(),
+      content: repoFileContent.trim(),
       applyTo: ['**'],
     })
   }
 
-  const instructionsDir = path.join(projectRoot, '.github', 'instructions')
   const discovered = []
-  collectInstructionFiles(instructionsDir, projectRoot, discovered)
-  discovered.sort((a, b) => a.rel.localeCompare(b.rel))
+  collectInstructionFiles(path.join(projectRoot, '.github', 'instructions'), projectRoot, '', discovered)
+  collectInstructionFiles(path.join(homeDir, '.copilot', 'instructions'), homeDir, '~/', discovered)
+  // Codepoint order, deliberately not `localeCompare`: `~` against `.` collates
+  // differently across ICU locales, and which law arrives first cannot depend on
+  // the machine's locale.
+  discovered.sort((a, b) => (a.displayPath < b.displayPath ? -1 : a.displayPath > b.displayPath ? 1 : 0))
 
-  for (const { full, rel } of discovered) {
-    const raw = readBoundedFile(full, maxSourceBytes)
+  for (const { full, displayPath } of discovered) {
+    const raw = readBoundedFile(full)
     if (raw === undefined) continue
     const { applyTo, body } = parseInstructionFrontmatter(raw)
     const trimmed = body.trim()
     if (!trimmed || applyTo.length === 0) continue
-    const entry = { displayPath: rel, content: trimmed, applyTo }
+    const entry = { displayPath, content: trimmed, applyTo }
     if (isAlwaysOnApplyTo(applyTo)) alwaysOn.push(entry)
     else scoped.push(entry)
+  }
+
+  // Last, because the byte budget below is our own constraint and one person's
+  // personal file must not squeeze the repository's own law out of a session.
+  const personalContent = readBoundedFile(path.join(homeDir, '.copilot', 'copilot-instructions.md'))
+  if (personalContent !== undefined) {
+    alwaysOn.push({
+      displayPath: '~/.copilot/copilot-instructions.md',
+      content: personalContent.trim(),
+      applyTo: ['**'],
+    })
   }
 
   return { alwaysOn, scoped }
@@ -220,17 +299,22 @@ export function renderInstructionsBlock(entries, opts = {}) {
     const title = `\nInstructions from: ${escapeFrame(entry.displayPath)}\n\n`
     const body = escapeFrame(entry.content)
     const block = title + body
+    // The sections join with a newline, and that separator is part of the block
+    // that has to fit, or the rendered total quietly exceeds `maxBytes`.
+    const separatorBytes = sections.length ? 1 : 0
     const blockBytes = Buffer.byteLength(block, 'utf8')
-    if (used + blockBytes <= bodyBudget) {
+    if (used + separatorBytes + blockBytes <= bodyBudget) {
       sections.push(block)
-      used += blockBytes
+      used += separatorBytes + blockBytes
       continue
     }
-    const remaining = bodyBudget - used
+    const remaining = bodyBudget - used - separatorBytes
     const titleBytes = Buffer.byteLength(title, 'utf8')
     const suffix = '\n[truncated to fit instruction budget]'
     const suffixBytes = Buffer.byteLength(suffix, 'utf8')
-    if (remaining > titleBytes + suffixBytes + 32) {
+    // Below this, the stub would carry a title and an apology and no instruction.
+    const minBodyBytes = 32
+    if (remaining > titleBytes + suffixBytes + minBodyBytes) {
       const sliceBudget = remaining - titleBytes - suffixBytes
       const truncated = Buffer.from(body, 'utf8').subarray(0, sliceBudget).toString('utf8')
       sections.push(title + truncated + suffix)
@@ -248,7 +332,6 @@ function createInstructionsMessage(text, meta) {
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
     source: Object.freeze({
       kind: SOURCE_KIND,
-      form: 'instructions',
       ...meta,
     }),
   })
@@ -284,8 +367,12 @@ function touchedFilePath(exec) {
 }
 
 export function apply(ctx, config = {}) {
-  const maxBytes = typeof config?.maxBytes === 'number' ? config.maxBytes : DEFAULT_MAX_BYTES
-  const maxSourceBytes = typeof config?.maxSourceBytes === 'number' ? config.maxSourceBytes : DEFAULT_MAX_SOURCE_BYTES
+  // Test seam only: production resolves the real home, the way core resolves `~`.
+  // The size budgets are deliberately not configurable: the overlay mounts this
+  // child with an id and a name and nothing else, and `stripManagedChildLines`
+  // erases whatever a user typed under it on the next regenerate, so a knob here
+  // could never be turned.
+  const homeDir = typeof config?.homeDir === 'string' && config.homeDir.length > 0 ? config.homeDir : undefined
 
   /** Per-session cache of `{ projectRoot, scoped, injectedPaths }` for on-touch matching. */
   const sessionState = new WeakMap()
@@ -294,7 +381,7 @@ export function apply(ctx, config = {}) {
     const projectRoot = findProjectRoot(cwd)
     const existing = sessionState.get(agent.session)
     if (existing && existing.projectRoot === projectRoot) return existing
-    const { alwaysOn, scoped } = discoverCopilotInstructions(projectRoot, { maxSourceBytes })
+    const { alwaysOn, scoped } = discoverCopilotInstructions(projectRoot, { homeDir })
     const { hasBaseline, loadedPaths } = collectLoadedState(agent)
     const state = { projectRoot, alwaysOn, scoped, hasBaseline, injectedPaths: loadedPaths }
     sessionState.set(agent.session, state)
@@ -317,7 +404,7 @@ export function apply(ctx, config = {}) {
       }
       state.hasBaseline = true
       if (!state.alwaysOn.length) return decision
-      const text = renderInstructionsBlock(state.alwaysOn, { maxBytes })
+      const text = renderInstructionsBlock(state.alwaysOn)
       if (!text) return decision
       const paths = state.alwaysOn.map((e) => e.displayPath)
       for (const p of paths) state.injectedPaths.add(p)
@@ -347,7 +434,6 @@ export function apply(ctx, config = {}) {
     if (!newlyMatched.length) return
 
     const text = renderInstructionsBlock(newlyMatched, {
-      maxBytes,
       intro:
         'Additional repository Copilot instructions apply to the file you just accessed. Use them as guidance when applicable. They do not override system, developer, or direct user instructions.',
     })

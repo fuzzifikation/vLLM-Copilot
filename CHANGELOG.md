@@ -2,7 +2,11 @@
 
 ## v1.40.6
 
-Several editor windows share one running harness, and a harness session can run on any provider you configured. This release makes the shared harness honest about both: every window knows the folder you are working in, and the personality you picked reaches every provider.
+Several editor windows share one running harness, and a harness session can run on any provider you configured. This release makes the shared harness honest about both: every window knows the folder you are working in, and the personality you picked reaches every provider. It also closes the gap between the instructions you write for Copilot and the ones the harness actually read.
+
+### Added
+
+- **The harness reads your personal Copilot instructions.** `~/.copilot/copilot-instructions.md` and the `.instructions.md` files under `~/.copilot/instructions/` now reach a harness session, the way they reach a Copilot chat. Guidance kept outside the repository applied in one interface and vanished in the other.
 
 ### Changed
 
@@ -11,6 +15,7 @@ Several editor windows share one running harness, and a harness session can run 
 ### Fixed
 
 - **A second editor window opens the harness in its own folder.** Starting the harness from another window reused the one already running, and only the window that started it ever said which folder it was working in - so the harness kept opening the first window's project and the folder you were typing in was not even in the workspace picker. Every window now hands its folder to the harness itself, and again whenever you come back to that window. A folder the harness refuses (deleted, or not a directory) is reported with its own reason instead of being ignored.
+- **Folder-scoped repository instructions now reach the harness.** An `applyTo` pattern naming a folder, such as `src/**/*.ts`, matched only files under a top-level `src`, so the same rule guided a Copilot chat and stayed silent in a harness session for every nested package, and it also missed any path whose case differed from the pattern. Matching now follows Copilot: a folder pattern matches at any depth, path case is ignored, brace and bracket groups survive the comma split (`{src,test}/**/*.ts`), and instruction subfolders are searched five levels deep, the same limit Copilot uses.
 
 ## v1.40.5
 
