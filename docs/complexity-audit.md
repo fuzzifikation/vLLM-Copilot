@@ -1,23 +1,30 @@
 # Structural Complexity Audit
 
-Goal: walk every main functional path of the extension, draw it as a mermaid
-graph, and judge it by graph shape. Complexity that only forwards data,
-duplicates ownership, or fans out without paying for it gets named and
-amputated.
+Goal: the minimal graph. Complexity that only forwards data, duplicates
+ownership, or fans out without paying for it gets named and amputated.
 
-This document is the product of a full re-review: every path was
-re-diagrammed against the current source after the `src/` folder
-reorganization, all caller counts and citations re-verified against bytes,
-all carried findings re-audited (confirmed, corrected, or struck), and every
-standing ruling re-checked. Where a blueprint and the ledger disagree, the
-ledger wins.
+This file holds the standing law a structural review of this repo runs on:
+the method, the doctrine the cluster reviews established, the pre-emptive
+waivers, the rent law `npm run rent` enforces, and the settled rulings that
+keep an amputated shape from being re-proposed. `AGENTS.md` routes every
+structural or over-engineering review here, and `scripts/rent-census.mjs` and
+`.dependency-cruiser.cjs` cite this file as the source of their law.
+
+It no longer holds the pass-1 product. Nineteen per-path sections, 650 lines
+of diagrams and findings measured against a tree that has since moved, were
+retired to git history on 2026-12-14: a reviewer loaded them at about 14k
+tokens and most of what was loaded was wrong, and the file had begun stamping
+its own sections "Superseded". `git log -p -- docs/complexity-audit.md` still
+has every diagram and every original finding. Repository layout and import
+direction live in `.github/instructions/architecture.instructions.md`, never
+here, with the one exception recorded under Standing doctrine.
 
 Citation policy: module names are canonical; `file:line` numbers are hints
 and drift with every edit. Tests are never customers in any rent argument.
 
 ## Method
 
-0. Every path section starts with **Intent**: what this flow is trying to
+0. Every path under review starts with **Intent**: what this flow is trying to
    do, in big-picture terms. Over-engineering can only be judged against a
    stated purpose, so no diagram without one.
 1. One mermaid flow diagram per path (call flow, not file inventory).
@@ -27,6 +34,8 @@ and drift with every edit. Tests are never customers in any rent argument.
    - **Back-edges / loops**: state read from downstream and written back upstream.
    - **Dual ownership**: two nodes mutating the same state.
    - **Special-case branches**: one-off if-branches inside generic pipelines.
+   - Graph shape misses semantic bloat: when a node label reads
+     suspiciously simple for its Intent, read the function.
 3. Each finding gets a severity and a named amputation candidate
    (file + function + what deleting/merging it would cost).
 4. Nothing gets edited during diagramming. Fixes happen only after the
@@ -44,677 +53,24 @@ and drift with every edit. Tests are never customers in any rent argument.
    collapses into ONE function; sub-steps become separate functions again
    only where something else reuses them. LOC is a signal, not the metric:
    structural simplicity is the goal, immense LOC growth is an anti-goal.
+   A newly proposed named thing cites its census rent or its Intent-phase
+   argument before it gets the name.
 
 ### Execution model: cluster-analyze, cluster-fix
 
 Fixing per-path immediately deposits archaeology layers (shared organs get
-half-fixed); analyzing all 19 before fixing anything makes early findings
+half-fixed); analyzing every path before fixing anything makes early findings
 stale in memory. So paths are grouped into coupling clusters. Within a
 cluster: diagram all paths, merge findings, user rules on each, execute
 amputations as one coherent change, tests, one commit unit. Cross-cluster
 findings go to the queue and wait for the cluster that owns the organ.
 
-| Cluster | Paths | Rationale |
-|---|---|---|
-| A. State layer | 7, 5 | Registry/config/migrations. Everyone reads it, settle it first |
-| B. Core pipeline | 1, 2, 3, 4 | One organism; `streamOrchestrator` straddles all four |
-| C. Discovery/UI surface | 6, 9, 10 | Model list + settings webview + management commands share config shape |
-| D. Onboarding | 8, 19 | Preset/pick/add-server chain |
-| E. Observability | 11, 12, 13, 14, 15 | Read-only consumers, low blast radius, batched late |
-| F. Cross-cutting | 16, 17, 18 | Standalone, mostly independent |
-
-Order: **A -> B -> C -> D -> E -> F**: path 1's shape is partly dictated by
-path 7's resolution API, so the state layer settles first.
-
-## Path inventory
-
-| # | Path | Cluster | Main files |
-|---|------|---------|-----------|
-| 1 | Prompt processing / outbound request | B | `provider/provider.ts`, `provider/streamOrchestrator`, `provider/systemMessagePipeline`, `provider/requestBuilder`, `shared/tokenBudget`, `provider/chatTransport` |
-| 2 | Response receiving / inbound stream | B | `provider/streamReader`, `provider/sseParser`, `provider/consumeStream`, `provider/postStream` |
-| 3 | Auto-continue | B | `provider/streamOrchestrator` |
-| 4 | Tool-call accumulation + repair | B | `provider/sseParser`, `jsonrepair` call sites |
-| 5 | Activation + migrations | A | `extension.ts`, `migrations/registryMigration`, `migrations/serverRegistryMigration`, `migrations/outputLengthMigration`, `commands/byok` |
-| 6 | Model discovery + Copilot model list | C | `provider/discovery`, `provider/modelInfo`, modes, output-length menu, banners |
-| 7 | Server registry + config storage | A | `state/serverRegistry`, `state/configStore`, `state/config`, `state/serverCore` |
-| 8 | Add Server / Add Model flow | D | `commands/addServerCore`, `commands/addServerFlow`, `commands/openRouterAddFlow`, `commands/presets`, `commands/presetRemote`, `commands/hfDiscovery`, `commands/autoConfigureFlow` |
-| 9 | Server Settings webview | C | `ui/serverSettingsView`, `resources/serverSettings.js` |
-| 10 | Server management commands | C | `commands/commands`, `commands/serverAuth`, `commands/testAndRefresh` |
-| 11 | Server dashboard | E | `ui/vllmMetrics`, `ui/dashboard` |
-| 12 | Deep Dive webview | E | `ui/deepDiveView`, `resources/deepDive.js` |
-| 13 | Diagnose Connection | E | `ui/diagnostics` |
-| 14 | Usage + cost reporting | E | `usage/usageReporting`, `usage/usageStore` |
-| 15 | Logging | E | `shared/logger` |
-| 16 | OpenRouter integration (cross-cutting) | F | `backends/openRouter`, touch points in 1/2/6/8/11 |
-| 17 | Personality system | F | `persona/personalityStore`, `persona/promptReplacer`, persona/common merge |
-| 18 | Copilot session janitor | F | `commands/cleanSessions` (UI) + `shared/sessionManager` (engine) |
-| 19 | Presets pipeline (dev-side) | D | `model-configs/`, `gen-preset-index`, drift canaries |
-| 20 | OpenRouter Model Selector webview (added round 9) | F | `ui/modelSelectorView`, `resources/modelSelector.js`, `backends/openRouter` benchmarks |
-
----
-
-## Path 1: Prompt processing / outbound request
-
-**Intent**: Take a Copilot Chat request (message history + Copilot's own
-options) and turn it into a valid OpenAI-compatible chat completion POST to
-the model's registered server: find the model's config and server entry,
-apply the selected model mode, run personality/prompt replacements over
-system messages, compute the token budget for the context window, resolve
-the output budget (mode/defaultParams/picker pick), hand a finished request
-to the transport. User-visible contract: what Copilot shows in the picker
-must match what goes on the wire.
-
-```mermaid
-flowchart TD
-  A[provider.ts picker parse + trackConfigSelection] --> B[streamOrchestrator.runChatResponse]
-  B --> C[vllmClient.getConfigCached] --> D[systemMessagePipeline.processSystemMessages] --> E[requestBuilder.buildRequest]
-  E --> E1[second picker parse] --> E2[layered resolveRequestParams, then max_tokens overwrite] --> E3[OR pin/suffix + server resolution]
-  B --> F[retry loop = Path 3] --> G[vllmClient.chatCompletionStream] --> H[chatTransport.stream]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-Current graph is the minimal chain; the deltas are exactly P1-1 (duplicate
-parse) and P1-2 (dead layer). No node deletions.
-
-## Path 2: Response receiving / inbound stream
-
-**Intent**: Turn SSE bytes from the server into live Copilot parts (text,
-reasoning, tool calls, usage) and produce an honest error on any early end.
-
-```mermaid
-flowchart TD
-  T[chatTransport.stream: buildChatBody + validate + timers] --> R[streamReader.readSseStream]
-  R --> N[normalizeSSE + eventsource-parser] --> S[sseParser.processSSEChunk + pendingToolCalls]
-  S -->|finish/DONE/end| F[finalizePendingToolCalls]
-  R --> CS[consumeStream: parts + deferred usage -> usageStore]
-  CS --> PD[postStream.reportPostStreamDiagnostics]
-  O[orchestrator catch] --> HE[postStream.handleResponseError -> formatError]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-Timing note (not a finding): the transport/reader pair actually runs THREE
-timer phases, initial-response timeout, post-headers content-type sniff
-window, and body inactivity; each is load-bearing and separately budgeted
-(the old "two timers" phrasing undersold it).
-
-### Minimal graph
-
-At minimum except P2-4. `messageConverter.ts` is 477 lines holding three
-concerns (conversion, tool-arg repair, error copy): the file-size split
-stays deferred/hygiene, no graph edge.
-
-## Path 3: Auto-continue
-
-**Intent**: When a reasoning model ends with content but no usable
-continuation (empty answer, or the vLLM colon-continue signature), grow or
-replace an assistant prefill and retry the request within a bounded loop, so
-truncated agent turns complete without user nudging.
-
-```mermaid
-flowchart TD
-  A[loop attempt 0..maxRetries] --> K{continuing = prefill && vllm}
-  K -->|yes| CF[continue_final_message flags] --> ST[consumeStream]
-  K -->|no| DM[default options] --> ST
-  ST --> G{cancel break; no-content or colon+stop gates, no tool calls, attempts left}
-  G -->|yes| PF[grow/replace prefill + resetOutcome] --> A
-  G -->|no| X[break -> postStream]
-```
-
-### Findings
-
-None open (two-retry-shape and in-place message mutation waived on Intent,
-see ledger; both re-verified honest against current bytes).
-
-### Minimal graph
-
-None. Blueprint matches code; the only former gap was the cancel-break
-edge, cosmetic, fixed here.
-
-## Path 4: Tool-call accumulation + repair
-
-**Intent**: Reassemble streamed `tool_calls` deltas (split across chunks,
-often with malformed JSON arguments) into complete, parseable tool calls
-before Copilot sees them.
-
-```mermaid
-flowchart LR
-  D[delta.tool_calls sseParser] --> M[pendingToolCalls by index]
-  M --> F[finalize: called from finish_reason, DONE, and stream end]
-  F --> CS[consumeStream] --> PA[parseToolCallArgs: JSON.parse -> jsonrepair -> parsePartialJson -> null->{}]
-```
-
-### Findings
-
-None open. Three-tier arg parse and the accumulate-vs-repair file split are
-ruled by Intent (parser stays vscode-free: `sseParser.ts` has zero runtime
-vscode imports; `streamReader.ts` imports it type-only, elided at emit).
-
-### Minimal graph
-
-None.
-
-## Path 5: Activation + migrations
-
-**Intent**: Boot the extension as an ORDERED LIST of idempotent steps where
-no migration can kill activation: env patches (BYOK/Agents), settings
-repair (dedupe, forced registry migration, output-length offer), then
-feature-surface registration.
-
-Verified activation order:
-
-1. output channel
-2. extension-host detection log; remote host-mismatch warning remains a defensive path for forced `remote.extensionKind`
-3. setExtensionVersion + setSessionManagerOutput
-4. initUsageStore
-5. FileLogger + enableFileLogging
-6. onDidChangeConfiguration wiring (logger toggle, logBodyLimit,
-   `provider.clearCache` on any `vllm-copilot.*`, `resetOpenRouterCaches`
-   on `.servers`/`.models`)
-7. inline dedupeServerIds repair
-8. `await maybeRunServerRegistryMigration` (servers before models, marker after writes)
-9. `getConfig` + `validateConfig` -> Output
-10. syncBundledPersonalities (non-fatal)
-11. models > 0 -> ensure* fire-and-forget
-12. provider register
-13. `maybeOfferOutputLengthMigration` fire-and-forget
-14. schema tool
-15. commands + inline deep-dive handler
-16. dashboard, server-settings webview, setPollInterval
-
-```mermaid
-flowchart TD
-    A[activate] --> B[usage store / fileLogger / config-change wiring]
-    B --> C[dedupeServerIds inline block - P5-6 ruled keep]
-    C --> D[maybeRunServerRegistryMigration]
-    D -.-> D1[imports isOpenRouterUrl from backends/openRouter - P5-8]
-    D --> E[getConfig + validateConfig]
-    E --> F[syncBundledPersonalities]
-    F --> G[ensureByokUtilityDefault + ensureAgentHostModelsEnabled]
-    G --> H[provider register]
-    H --> I[maybeOfferOutputLengthMigration fire-forget]
-    I -.-> I1[loadModelPresets <- commands/presets - P5-2 ruled keep]
-    H --> J[schema tool + commands + deep-dive handler]
-    J --> K[dashboard + serverSettings webview + setPollInterval]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-The ordered list above, one node per step, zero nesting. Deltas vs minimum:
-the inline dedupe (ruled keep) and the presets edge (ruled keep); the P5-8
-edge is closed (host predicate relocated to `state/serverCore.ts`).
-
-## Path 6: Model discovery + Copilot model list
-
-**Intent**: Make the models actually served by each registered server appear
-in the Copilot model picker with truthful metadata: real context window and
-output budget (clamped to what the server reports), model-mode dropdown, the
-Output Length dropdown, and warning banners. Discovery owns the
-"advertised == wire" invariant.
-
-```mermaid
-flowchart TD
-    VS[VS Code resolver] --> PL[provider.ts provideLanguageModelChatInformation TTL 60s]
-    PL --> RDO[runDiscoveryOnce single-flight + generation]
-    RDO --> DM[discovery.ts discoverModels parallel per model]
-    DM --> CW[vllmClient.getModelContextWindow -> backends/runtimeLimits resolveRuntimeLimits]
-    CW --> M1[lookup memo 5s]
-    CW --> M2[serverListOnce whole-list memo 5s]
-    CW --> M3[openRouter catalog memo 60s]
-    DM --> CE[outputMenuCeiling deriveTokenBudget #1]
-    CE --> PK[picker clamp min pick,ceiling]
-    PK --> BM[modelInfo.buildModelInfo deriveTokenBudget #2 + schema + banners]
-    BM --> PUB[publish cachedModels gen-guarded]
-```
-
-Probe cost is at the Intent's minimum: one list fetch per server per pass
-(via `serverListOnce` for vLLM/LM Studio/Ollama; llama.cpp is per-model by
-endpoint design; OpenRouter resolves through its own catalog memo). Both
-memo layers are success-only, in-flight shared, 5 s TTL, flushed by
-`vllmClient.invalidateConfigCache`; the OR catalog memo is deliberately NOT
-on that hook (transport failures must not flush a 500 KB global catalog),
-it clears on `.servers`/`.models` edits and Test & Refresh.
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-Already at minimum except the P6-1 duplicated body. Every memo/probe node
-answers an Intent clause.
-
-## Path 7: Server registry + config storage
-
-**Intent**: Own the two settings keys (`servers`, `models`); answer "which
-server does this model reach?" (registry find, first-wins) and "how do I
-persist without clobbering?" (store whole-array writes + model RMW helpers).
-Read is intentionally dual: `getConfig` (raw read, cached by `VllmClient`)
-for the provider path, raw `readServers`/`readModels` for write flows.
-
-```mermaid
-flowchart LR
-    S[settings: servers + models] <--> ST[configStore: the ONLY writers - verified repo-wide]
-    ST --> W[patchModelConfig / replaceModelConfig RMW<br/>servers side: by-id/URL one-liner families - P7-1 waived]
-    R[getConfig reads both keys itself<br/>mirrors the store filters, dodges the config-store cycle] --> CA[VllmClient cache]
-    SR[serverRegistry pure: resolveServer first-wins, firstEntryById] --> CFG[config.ts resolvers]
-    MATH[request math in config.ts: resolveRequestParams, resolveMaxTokensForRequest - P7-3 deferred] -.-> B[provider path]
-    CORE[serverCore leaf] --> SR
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-Read path is minimal (dual read defended, see doctrine). Write path: the
-P7-1 "missing patch-store API" headline was overruled by the cluster A
-self-critique and re-confirmed byte-for-byte this pass; the graph above IS
-the minimum. Sole-writer claim re-verified: `workspace.update` on the two
-keys exists only in `configStore.ts`. All P7-1..P7-7 rulings hold;
-`resolveServerEntry`'s census rent (3 internal callers) is byte-true.
-`config.ts` is ~960 lines and the deferred request-math (P7-3) has exactly
-one customer each (`requestBuilder`); `tokenBudget`'s `shared/` home is
-justified solely by `config.ts` importing its scalar math.
-
-## Path 8: Add Server / Add Model flow
-
-**Intent**: The guided journey URL -> entry -> model pick -> backend detect
--> preset/HF/relay metadata -> confirm -> save, with the rollback ladder
-guarding only the post-write window.
-
-```mermaid
-flowchart TD
-    A[registerAddServerModelCommand] --> OR[runOpenRouterAddFlow: one catalog fetch for picker+metadata]
-    A --> G[existing-server gate -> Add Different Model / Update Auth]
-    A --> P[promptForServerAuth -> direct /v1/models probe -> inline QuickPick]
-    P --> D[detectServerType]
-    D --> H[handleDuplicateModelGate - shared with OR branch]
-    H --> R[hfDiscovery resolveModelConfigForAddSafely: presets+remote 2s budget / HF autoConfigureModel / OR arm]
-    R --> E[rotateEntryAuth or ensureServerEntry - created=rollback token]
-    E --> C[confirmAndSaveAddedModel -> persistAddedModelOrRollback]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-Same spine minus the dead branches and the redundant fetch. The rollback
-ladder, dup gate, and write ordering stay exactly as they are.
-
-## Path 9: Server Settings webview
-
-**Intent**: Let a user edit any model's or server's configuration through a
-form instead of raw JSON, without the webview ever becoming a second source
-of truth. It renders store state, sends patches back through the store.
-
-```mermaid
-flowchart TD
-    JS[resources/serverSettings.js: ready handshake, pendingSave] --> HS[serverSettingsView.ts resolveWebviewView]
-    HS --> RW[refreshWebview getConfig + firstEntryById]
-    RW --> PR[listServerModels badge] --> RT[resolveDetectedServerType]
-    RW --> OR[getOpenRouterModelEndpointsCached shared]
-    RW --> PO[ONE postMessage, guarded: view + ready + generation]
-    JS -->|save / applyPersonality| SV[saveModelConfig -> patchModelConfig single funnel]
-    JS -->|setServerType| TY[by-id RMW one entry]
-    JS -->|autoConfigure / removeModel| DC[re-dispatch commands, writes happen there]
-```
-
-### Findings
-
-None open. Blueprint claims re-verified byte-for-byte: single save funnel,
-generation guard, badge through the shared `listServerModels`, by-id
-`setServerType` RMW, capture toggle deliberately raw-update with no cache.
-
-### Minimal graph
-
-IS the minimum.
-
-## Path 10: Server management commands
-
-**Intent**: Lifecycle operations on registry entries and models from the
-palette or dashboard context menus: update auth, rename, remove server,
-remove model, configure cost, test & refresh. The by-id vs URL-fan-out
-selector split IS the design.
-
-```mermaid
-flowchart LR
-    UA[updateServerAuth URL-wide by design, post-prompt re-read] --> W[(settings)]
-    RN[renameServer: exactly one id] --> W
-    RS[removeServer: one id, two refuse gates] --> W
-    RM[removeModel: id+configId pair] --> W
-    CC[configureCost: URL to id-set then patchModelConfig] --> W
-    TR[testAndRefresh: zero writes, cache reset BEFORE probing, 1 group probe + N memoized ctx probes] --> PC[provider.clearCache + resetOpenRouterCaches before the first probe]
-    UA -->|per transition| EH[refreshEngineHeaders]
-```
-
-### Findings
-
-None open. Zero-writes verified (no store-writer import in
-`testAndRefresh.ts`). The two borderline smalls from this path (error-result
-shape x3, refuse-block x2) carry recommendations in the open queue.
-
-### Minimal graph
-
-Current graph; every node maps to a lifecycle verb in the Intent.
-
-## Path 11: Server dashboard
-
-**Intent**: Live read-only tree of registered engines: connection state,
-metrics while visible, usage counters, poll cadence. Polling follows
-visibility, never runs when nobody looks.
-
-```mermaid
-flowchart TD
-    CFGC[config listener scoped .servers/.models/.dashboard] --> RS[refreshSubscriptions visible+epoch guards]
-    RS --> GME[getMetricsEngine per entryId, engine reuse re-pushes url/headers/type]
-    GME --> REG[(engineRegistry entryId -> engine)]
-    T[tick fetchAllEndpoints, reschedule via getPollSettingMs] --> SUBS[dashboard + deep-dive subscribers, copy-of-callbacks]
-    T -->|callbacks remain -> reschedule| T
-    US[usageStore emitter] --> FT[fireTreeUpdate microtask-coalesced]
-    HID[hide] --> DS[last unsubscribe disposes + unregisters]
-```
-
-### Findings
-
-None open. Poll default reads through the single `getPollSettingMs`
-(the remaining `15000` literals elsewhere are unrelated transport
-timeouts); listener scope guard, engine repoint cache-clears, and the
-per-model limit clearing all re-verified in bytes.
-
-### Minimal graph
-
-Entry-id engines, refcount-as-subscribers, one cadence. Zero delta.
-
-## Path 12: Deep Dive webview
-
-**Intent**: Per-server detail page for vLLM metrics, opened from the
-dashboard. A focused drill-down, nothing editable.
-
-```mermaid
-flowchart TD
-    CMD[openDeepDive serverId url headers type] --> EX{panel open?}
-    EX -->|yes| UP[overwrite holder args + retitle + refresh]
-    EX -->|no| MK[createWebviewPanel, openPanels holder = panel+args+refresh]
-    MK --> RD[webview posts ready -> refresh]
-    UP --> RF[refresh reads LIVE args from the holder]
-    RD --> RF
-    RF --> GME[getMetricsEngine + cachedRaw paint + one-shot self-disposing subscribe + pollNow]
-    GME --> PM[postMessage data raw+error, then quiet]
-```
-
-### Findings
-
-None open. The stale-closure bug this path produced was fixed with the
-mutable holder visible in the diagram (command overwrites all fields every
-invocation; refresh reads the holder), re-verified dead this pass.
-
-### Minimal graph
-
-One message type, one-shot subscription, re-invoke-is-refresh. Zero delta.
-
-## Path 13: Diagnose Connection
-
-**Intent**: When a server is unreachable, tell the user why in one screen:
-transport comparison, TLS chain inspection, proxy/environment collection.
-Diagnostic-only; it produces a conclusion, never fixes settings.
-
-```mermaid
-flowchart TD
-    RD[runDiagnostics url+headers] --> P[parallel]
-    P --> DNS[checkDns] & TCP[checkTcp] & SYS[PowerShell Invoke-WebRequest backend] & NF[nodeFetch via VS Code patched fetch] & ND[raw https transport]
-    SYS & NF & ND -->|TLS err| CH[chain: SChannel on Windows / openssl elsewhere]
-    P --> PX[WinHTTP + IE registry proxy + settings + env]
-    CH & PX --> CL[conclusion ladder: pure decision table] --> FR[formatReport]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-| P13-1 | Three callers hand-build the probe URL `buildEndpoint(x, 'v1/models')` before calling `runDiagnostics` (recount verified: `commands.ts`, `addServerFlow.ts`, `testAndRefresh.ts`). Review recommendation this pass: **WAIVE**. The shared part is already one call to the shared composer (the pre-emptive waiver "buildEndpoint IS the composer" covers exactly this shape); pushing composition into `runDiagnostics` would pin the probe to `/v1/models` and kill its any-endpoint honesty, which IS the product. The contract is already documented on `runDiagnostics`. | low |
-
-### Minimal graph
-
-Parallel transports, chain-on-error only, pure ladder, pure renderer.
-Deliberately duplicates fetching from the serving paths (that is the
-comparison). Zero delta.
-
-## Path 14: Usage + cost reporting
-
-**Intent**: Track per-model token usage (and OpenRouter actual cost) across
-sessions, persisted, and surface last-request/cumulative numbers plus
-derived estimates.
-
-```mermaid
-flowchart LR
-    CS[consumeStream final usage] --> RR[recordRequest sole accumulator<br/>key: normalized serverUrl + canonical wireModelId]
-    RR --> SP[schedulePersist: clone snapshot, serialized writeQueue]
-    RR --> EM[emitter fires, dashboard live-renders]
-    DASH[dashboard read path] --> LRQ[getLastRequest by URL] & COST[computeCost/findModelCost derived at render]
-    RS[resetUsage sole mutator] --> SP
-    CS --> RT[reportTokenUsage] --> CUDP[createUsageDataPart]
-```
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-Sole accumulator, sole mutator, serialized writes, derive-don't-store cost
-(estimated cost is NEVER stored; rate edits re-price history for free;
-actual OpenRouter cost stays in a separate plane, never summed). Only delta
-is P14-2. The identity ruling (usage keyed by normalized URL, counters
-follow the box not the credential) is documented verbatim in the
-`usageStore.ts` header as ruled.
-
-## Path 15: Logging
-
-**Intent**: Optional, user-enabled file capture of full requests/responses
-for bug reports, plus an output channel for extension events. Off by
-default. Documented policy: headers, Authorization included, are written
-verbatim, consistent with the repo's standing plaintext-keys decision.
-Do not re-litigate.
-
-### Flow (prose, the graph is a straight line)
-
-`init()` opens one append-mode file per activation (millisecond ISO stamp);
-prune keeps 20 by lexicographic (= chronological) order, skipping the active
-file; `logBodyLimit` (default 4000) is applied live from the activation
-config listener without rotation; `logRequest` writes HEADERS + body
-verbatim; close is idempotent via a shared closing promise and
-`deactivate()` awaits it. Verified: `logger.ts` is the only writer of
-request/response log files (other modules write user data elsewhere; the
-previous sentence in this doc overclaimed "only file writer", corrected).
-
-### Findings
-
-None open. Code delta: none.
-
-### Minimal graph
-
-One writer, one file per session, one prune, one live limit.
-
-## Path 16: OpenRouter integration (cross-cutting)
-
-**Intent**: Treat the relay as a first-class backend: catalog-exact
-metadata, provider pin + routing suffix on the outbound wire id only,
-display-only provider limits, best-effort account probes, cost from the API.
-
-```mermaid
-flowchart TD
-    ASF[addServerFlow branches] --> CAT[openRouter fetchOpenRouterCatalog -> catalogMemo]
-    HFD[hfDiscovery autoConfigureOpenRouterModel] --> FOM[fetchOpenRouterModel]
-    RT[backends/runtimeLimits OR arm] --> FOM
-    FOM --> NOR[normalizeOpenRouterFromCatalog]
-    CAT --> PARSE[parseOpenRouterCatalogData - module-private, one parse per fetch]
-    TICK[vllmMetrics tick replays its own relay /v1/models] --> NOR
-    TICK --> EP[getOpenRouterModelEndpointsCached]
-    SSV[serverSettings provider dropdown] --> EP
-    TICK --> ACC[probeOpenRouterKey + fetchOpenRouterCredits, one private probe body]
-    RB[requestBuilder: pin = body provider.only, mode = wire-id suffix] --> DUAL[dual-id feeds usage keying]
-    EXT[settings listener .servers/.models + Test and Refresh BEFORE probing] -->|resetOpenRouterCaches| CAT
-```
-
-Routing suffix lives ONLY on the outbound wire id; base ids are never
-re-derived by splitting (verified: zero `split(':')` sites on model ids), so
-the "strip logic duplication" count is zero. The exact-model endpoint is
-deliberately unused (variant-confusion guard, documented and tripwired).
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Cache inventory
-
-Five caches touch OpenRouter-adjacent data; every one has an owner and a
-clear hook, all five re-verified:
-
-| Cache | Owner | TTL / lifetime | Cleared by |
-|---|---|---|---|
-| `catalogMemo` (in-flight shared, failures never cached) | `openRouter.ts` | 60 s | `resetOpenRouterCaches` <- settings listener (.servers/.models) AND Test & Refresh BEFORE probing (a finally-block reset served the previous session's snapshot to the pass that promised live truth) |
-| provider list cache + in-flight + failure backoff | `openRouter.ts` | 5 min / 60 s backoff | same hook, same triggers |
-| `limitsMemo` + `listMemo` | `runtimeLimits.ts` | 5 s | `clearRuntimeLimitsCache` <- `invalidateConfigCache` (every settings change, model CRUD, Test & Refresh) |
-| engine per-model resolved limits | `vllmMetrics.ts` | engine lifetime | `setModelIds` prune; cleared on url/type repoint; dies with last subscriber |
-| `provider.cachedModels` | `provider.ts` | 60 s + generation guard | `clearCache` (all triggers) + transport failure |
-
-### Minimal graph
-
-The current graph IS the minimum: vendor plane separate from the shared
-OpenAI data plane, cache where polling exists, none where probes are
-best-effort. P16-3 is documentation, not structure.
-
-## Path 17: Personality system
-
-**Intent**: Rewrite parts of the system prompt Copilot injects, so the model
-adopts a voice or strips boilerplate, without touching the rest of the
-harness. Per-model file selection, one global personality folder (seeded from
-the bundle at activation, user files discovered by the same scan), exact-
-substring rules chained in load-bearing order. Rule order is DATA: preset
-files end with `{ "include": "prompt-replacements-common.json" }` and the
-resolver splices includes at their position (2026-09-07 include redesign -
-the pipeline's manual persona+common append and `ensureGlobalPersonality`
-copy-on-apply are gone).
-
-```mermaid
-flowchart TD
-    CMD[commands/personality + serverSettingsView] --> DISC[personalityStore discoverPersonalities global folder only]
-    ACT[activation] --> SYNC[syncBundledPersonalities seed-all bundled basenames]
-    PIPE[systemMessagePipeline processSystemMessages] --> LOAD[promptReplacer loadPromptReplacements]
-    LOAD --> RES[resolveRules splice include at position visited set]
-    RES --> READ[readPersonalityFile cache mtime+size]
-    RES --> TOK[token vllm-copilot-colon-common to module-relative bundled file]
-    PIPE --> APPLY[applyPromptReplacements split/join literal]
-```
-
-### Findings
-
-(none live)
-
-### Minimal graph
-
-One folder, one loader, order in the files. Chain order (persona rules
-before common removals) is the include entry's POSITION in each preset,
-pinned by the real-file chain test - that is data, not code, correct by
-construction.
-
-## Path 18: Copilot session janitor
-
-**Intent**: One command that removes the conversation TEXT, not just the session list, and reports what is actually gone. The text lives in two places VS Code exposes no API for: per-workspace `state.vscdb` index keys plus session directories on disk, and Copilot's own `session-store.db` (turns plus an untriggered fts5 copy of the same text). Catalog deletion must be safe before workspace files are touched; physical compaction can fail after catalog deletion commits, so the command also exposes a maintenance-only retry without requiring a remaining session.
-
-```mermaid
-flowchart TD
-    CMD[command] --> DISC[discoverWorkspaces]
-    DISC --> CNT[countIndexEntries readOnly DatabaseSync]
-    DISC --> FSC[countFilesInDirs]
-    DISC --> FOLD[resolveWorkspaceFolders: folder / folders / workspace pointer, fileURLToPath]
-    DISC --> CAT[countAgentSessionsByCwd: attributed + unattributed]
-    DISC --> PRES[fileExists catalog: maintenance available with zero sessions]
-    CMD --> CLEAN[clean]
-    CLEAN --> AG[cleanAgentStore: catalog transaction]
-    AG --> GUARD{Unknown selected table rows?}
-    GUARD -->|blocked| OUT
-    GUARD -->|safe| DEL[delete children then parent]
-    DEL --> IDX[rebuild FTS5 search_index then COMMIT]
-    IDX --> VAC[compactAgentStore: VACUUM + wal_checkpoint TRUNCATE]
-    CLEAN --> STORE[after catalog success: cleanStore index key + session dirs]
-    CLEAN --> MEM[cleanMemory: opt-in repo + global, records the result]
-    CMD --> MAINT[maintainAgentStore: rebuild FTS5 without deleting rows]
-    MAINT --> VAC
-    CLEAN --> OUT[CleanOutcome]
-    OUT --> REPORT[reportClean: rendered from the outcome]
-```
-
-`FOLD` decides which `sessions.cwd` values a workspace selection can match; an unreadable folder is flagged, while unmatched catalog paths are offered as an explicit, separate scope instead of guessed into a workspace. `GUARD` blocks unknown selected-session data while the transaction still protects the parent rows; a failure in `IDX` rolls back the catalog transaction. Neither failure deletes local files. `VAC` reclaims freed pages and truncates the WAL after commit; its failure is reported without undoing the deletion. `MAINT` reaches it independently even when no sessions remain.
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-| P18-1 (info) | Structural cost of the no-API bypass, accepted by design: live-DB writes can be resurrected by VS Code's in-memory ItemTable on shutdown (the flow's restart warnings are the tacit admission); the index key name and catalog table list are snapshots of undocumented internals. Unknown session-keyed tables holding selected data now block catalog and workspace deletion, but an index key rename still needs explicit detection. | info |
-
-### Minimal graph
-
-One module, one writer, eligibility = the user picked the row. `cleanWorkspace`, `cleanGlobal`, `cleanWorkspaceMemory` and `cleanGlobalMemory` were four exported functions with one caller each and two bodies; they are now `cleanStore` (key plus directories, global or workspace) and `cleanMemory` (the opt-in pair), so the summary is rendered from one outcome instead of from the selection flags.
-
-## Path 19: Presets pipeline (dev-side)
-
-**Intent**: Ship model knowledge as JSON presets (bundled VSIX + live remote
-index), guard every load through one strict v2 envelope parser, and pin
-freshness/mirroring with canaries so no human gate is needed.
-
-```mermaid
-flowchart LR
-  W[preset-index Action] --> GI[gen-preset-index buildIndex<br/>mirrored KEYS + mirrored envelope]
-  GI -->|writes| IX[(model-configs/index.json)]
-  T1[modelConfigPresets.test dir==index + match equality] -.gates npm test -> build.-> IX
-  T2[genPresetIndex.test sorted-set KEYS] -.pins.-> GI
-  IX --> FR[presetRemote fetchRemotePreset<br/>2s budget, 64KB cap, never-throws] --> PF
-  HF[hfDiscovery + outputLengthMigration] --> LM[loadModelPresets] --> PF[parsePresetFile -> parsePresetRawJson -> parsePresetEnvelope -> sanitizePresetMeta]
-  PF --> FP[findPresetForModel longest-wins] --> MG[mergePresetWithUserConfig]
-```
-
-Canary verdicts (all re-verified live): index freshness = vitest
-file-list-equality, runs in `npm test` which `npm run build` runs (semantic
-JSON comparison, hence EOL-immune); preset-match equality pinned in the same
-suite; gen-prompt-drift = manual-only by design (needs GitHub fetch + blob
-SHA baseline, whitespace-collapsed); copilot-rules = static half in `npm test`
-(EOL-normalized read of the anchor file), live half manual vs capture.
-
-### Findings
-
-| ID | Finding | Severity |
-|----|---------|----------|
-
-### Minimal graph
-
-The chain `parsePresetFile` (2 real customers) -> two per-case-large phases
-(forgive-parse vs strict-reject: the dual-strictness spine, not
-pass-throughs) is the minimum. Post-amputation: minus one named node and
-one exported symbol.
+Clusters are rebuilt from the tree as it is when the review runs; they are
+never carried forward as a list. The pass that produced the settled rulings
+grouped 19 paths into six clusters, state layer first because the core
+pipeline's shape is dictated by the state layer's resolution API, then the
+core pipeline, then the UI surfaces, onboarding, observability, and the
+standalone cross-cutting paths last.
 
 ## Standing doctrine from the cluster reviews
 
@@ -739,10 +95,14 @@ so the same shapes do not get re-proposed:
   hide in copies that carry none of the grepped words; verify by reading.
 - **A reviewer agent's report is itself a hypothesis.** One published
   "tool defect" finding was a tab-rendering misread the executing session
-  rejected by reading raw bytes. Verify every published claim — including
+  rejected by reading raw bytes. Verify every published claim, including
   the reviewer's roast of the tooling.
 - **Out of scope by ruling:** auto-merging same-connection registry entries
   (user data decision), collapsing the dual read, hiding the selector split.
+- **`personality/promptReplacer.ts` resolves the bundled `prompt-replacements/`
+  directory module-relative**, so moving the file changes the resolution depth.
+  The one fact that outlived the layout list it came from, which is why it is
+  here and that list is not.
 
 ## Pre-emptively waived (do not re-propose)
 
@@ -911,7 +271,10 @@ stay below so future reviews do not re-file them.
 ## Settled rulings (single source of truth for standing decisions)
 
 Finding IDs are `P<path>-<n>`; cluster labels are single letters A-F. These
-rulings were each re-verified against current bytes this pass.
+rulings were each re-verified against current bytes this pass. The numbers
+point at the retired per-path sections, so treat an id as a citation handle
+into git history: the row itself carries the finding in one line, and the
+decision stands on that line alone.
 
 | ID | Finding | Decision |
 |----|---------|----------|
@@ -944,16 +307,8 @@ rulings were each re-verified against current bytes this pass.
 | Style | em dash in user-visible strings | **ruled and executed in full** (2026-09-04 completion): no `—` anywhere a human reads - UI toasts, error copy, diagnostics, quick-picks, validation warnings, tooltips, webviews, settings.json writes, dashboard placeholder glyphs (the earlier typography exemption is revoked), AND the shipped text corpus: README, CHANGELOG, `docs/**`, `package.json` descriptions, `model-configs/` README and `notes` (they render in the add consent dialog), and personality `description` fields (they render in the quick pick). The `messageConverter` status-text parse cuts on ` - ` in lockstep with `fetchRetry`'s status line; exemptions: source comments, en dashes in numeric ranges (`0.0-2.0` family), the `configSchemaTool` LLM prompt, and personality `replace` bodies (model-facing prompt text, same family, ruled 2026-09-04) |
 | (struck) | "modelLabel x3" dedup candidate | **struck** - no such function or variable exists anywhere; all hits were a reused parameter name in `dashboard.ts`. Ledger phantoms die here |
 | (struck) | P17-1 twin-predicate sub-claim | **struck this pass** - the two probes use different primitives; only the 3-join getter survives |
+| Rails coverage | `npm run rent` and `npm run dep:check` never look at `dsh/**` | **known blind spot, ruled 2026-12-14** - the typed census builds its program from `src/` and the test helpers and adds only a naive same-file pass over `resources/*.js` and `scripts/*.mjs`, and dependency-cruiser cruises `src`, so nothing reads `dsh/plugin/**`: a dead export or an unsettable config knob there survives a green `npm run build` and a structural review of that tree must read it by hand. Done that day on `copilot-instructions.js`: two unreachable config reads, two exports with no importer, and one threaded parameter removed |
+| Harness mirror | 33-line `splitGlobs` filed as over-engineering (quote tracking for a shape nobody writes) | **REJECTED as filed, corrected instead** - upstream `splitGlobAware` tracks `{}` and `[]` and no quotes, so brace awareness is required parity, not padding; the real defects were the invented quote tracking and the missing bracket tracking, a divergence in both directions. Now a verbatim port with a test that fails if it drifts back toward cleverness. For the mirror, upstream's code is the contract, not the docs' pattern table |
+| (struck) | `dedupeKey` / `makeDedupeKey` reported as a field removed from `copilot-instructions.js` mid-session | **struck** - never in any commit (`git log -S dedupeKey` empty); the claim was recalled from what such a plugin usually holds, not read from the bytes |
+| (struck) | `source.links` reported as unread metadata in the same plugin | **struck** - no such field exists in the file. `source.form` did, and `source.form` has exactly one runtime reader, `dsh-agent-loop`, gated on `kind === 'runtime-context'`, so it was unread for our kind and is deleted (owner ruling 2026-12-14: an unread field is a stale field) |
 
-## src layout
-
-The folders mirror this doc's layer clusters: `provider/` (request
-pipeline), `state/` (config + registry), `migrations/`, `backends/`
-(per-backend probing, OpenRouter), `commands/`, `ui/` (dashboard, deep-dive,
-server settings webview, diagnostics, metrics engine), `usage/`,
-`persona/`, `shared/` (logger, error envelope, fetch retry, session janitor,
-schema tool, token math). `extension.ts` (entry point) and `types.ts`
-(wire-type seam) stay at root. The dependency-cruiser lanes are folder
-rules; `tokenBudget` lives in `shared/` because `state/config.ts` imports
-its math, and `promptReplacer` resolves the bundled `prompt-replacements/`
-dir module-relative, so moving it changes the depth.
