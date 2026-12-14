@@ -821,23 +821,12 @@ function buildHtml(webview: vscode.Webview, scriptUri: vscode.Uri, styleUri: vsc
     <div class="ctl">
       <label for="sel-axis">Quality axis</label>
       <select id="sel-axis">
-        <option value="coding">Coding index</option>
-        <option value="agentic">Agentic index</option>
+        <option value="engineering">Engineering index</option>
         <option value="intelligence">Intelligence index</option>
-        <option value="blend">Weighted blend (relative)</option>
+        <option value="cyber">Cyber index</option>
+        <option value="decision">Decision index</option>
+        <option value="multilingual">Multilingual index</option>
       </select>
-    </div>
-    <div class="ctl" id="w-c" hidden>
-      <label for="sw-c">weight: coding <b id="v-wc"></b></label>
-      <input id="sw-c" type="range" min="0" max="2" step="0.05" value="1">
-    </div>
-    <div class="ctl" id="w-a" hidden>
-      <label for="sw-a">weight: agentic <b id="v-wa"></b></label>
-      <input id="sw-a" type="range" min="0" max="2" step="0.05" value="1">
-    </div>
-    <div class="ctl" id="w-i" hidden>
-      <label for="sw-i">weight: intelligence <b id="v-wi"></b></label>
-      <input id="sw-i" type="range" min="0" max="2" step="0.05" value="1">
     </div>
     <div class="ctl">
       <label for="sel-ctx">Min context <span class="sub">(provider window)</span></label>
@@ -917,8 +906,7 @@ function buildHtml(webview: vscode.Webview, scriptUri: vscode.Uri, styleUri: vsc
         <li><i>-</i> means OpenRouter had no recent traffic to measure, not that the provider is down. The fetch carries your OpenRouter key because the API reports these stats only to authenticated requests.</li>
       </ul>
       <h3>Quality axis and the Pareto front</h3>
-      <div class="eq">blend = 100 &middot; &Sigma; w<sub>i</sub>n<sub>i</sub> / &Sigma; w<sub>i</sub> &nbsp; with &nbsp; n<sub>i</sub> = (q<sub>i</sub> − min<sub>i</sub>) / (max<sub>i</sub> − min<sub>i</sub>)</div>
-        <p class="where">q<sub>i</sub> are the Artificial Analysis indices a model reports (coding, agentic, intelligence), w<sub>i</sub> the weights you set. The indices live on <b>different numeric scales</b> (the coding index runs far higher than the intelligence index), so each is first normalized to 0-1 against the best and worst of the loaded set - n<sub>i</sub> above - before weighting. Averaging the raw values instead would let the widest-scale axis dominate your weights, and a model missing one index could outscore the leader of all three by reweighting over its two high-scale ones. <b>Completeness rule (for the plot):</b> a dot or a star needs real data for what you rank on - the blend needs all three indices, a single axis needs that one. Nothing is reweighted, guessed, or massaged. Models without a benchmark score stay in the <b>list</b> - searchable, priced at their catalog list price, quality shown as <i>-</i> - but never earn a dot or a star; <b>selecting one loads its provider lists</b> and turns it into normal provider rows, "Use" included. A model leading every index therefore always tops the blend.</p>
+        <p class="where">Quality is the Artificial Analysis index you pick in the <b>Quality axis</b> list, shown as published: every AA index runs 0-100, higher better. AA retired its coding and agentic indices in November 2026; <b>engineering</b> is their successor and the default. The view never mixes or weights indices - one axis at a time. That is honest, because each index runs in its own band (measured 2026-12-14 across the scored set: engineering spanned 10-73 while intelligence spanned 3-65): an 80 on one axis is not "better" than a 60 on another, so compare models <i>within</i> your chosen axis, not scores <i>across</i> axes. <b>Completeness rule (for the plot):</b> a dot or a star needs a real score on the selected axis; nothing is guessed or substituted. Cyber and decision come from narrower evaluations, so few models carry them and the plot shrinks honestly when you rank on them. Models without a score on the selected axis stay in the <b>list</b> - searchable, priced at their catalog list price, quality shown as <i>-</i> - but never earn a dot or a star; <b>selecting one loads its provider lists</b> and turns it into normal provider rows, "Use" included.</p>
       <p>A pair is on the <b>Pareto front</b> (&#9733;) when no other pair is both cheaper and better, on the currently selected axis. Because every provider of one model shares the same quality score, only that model's cheapest price reaches the front - and when several providers serve it at that exact price, they all share the star.</p>
       <p class="where">Benchmarks are never polled: they define the <i>plot</i> universe - which models get provider rows, dots and stars - so the whole view needs an OpenRouter server with a key. The list below the chart covers every text-output model in the catalog regardless. Rates and provider windows come from the shared per-session endpoint cache.</p>
       <p class="where">The <b>tool-calling</b> (on) and <b>image input</b> (off) checkboxes narrow list <i>and</i> plot by what the catalog advertises: <i>tool-calling</i> is on because Copilot agent mode cannot work without it; <i>image input</i> is off because image-blind models are still excellent coders. These are view filters only - uncheck one and its models are back, listed and addable as before.</p>

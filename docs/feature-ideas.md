@@ -1,6 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06 **Updated:** 2026-10-01 (shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here.) **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06 **Updated:** 2026-12-14 (added the Spider Weight Picker - parked by its own proposal, the same day the Model Selector blend was retired in v1.40.8). Previous sweep 2026-10-01: shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -344,6 +344,29 @@ Inline completion sends code context automatically and repeatedly, so it needs a
 **Why it matters:** BYOK models currently stop at chat and agents. A successful implementation would make vLLM useful for the most frequent editor interaction as well.
 
 **Effort:** Medium-high research, high production implementation. Do not start before the config-file foundation is settled, because completion-model selection and workspace trust need the same durable configuration model.
+
+---
+
+## ✨ Spider Weight Picker (Model Selector quality, 2-D)
+
+**Category:** Vitamin (Model Selector UX) **Status:** Parked by the owner on 2026-12-14, the same day the weighted blend was retired in v1.40.8. Do not build until the owner asks for mixed quality back.
+
+**Background:** Artificial Analysis retired its coding and agentic indices in November 2026, and the selector's quality set is now five indices (engineering, intelligence, cyber, decision, multilingual - all 0-100, each running in its own band). The old blend weighted indices with one slider per mixed index; with five candidates, that row of sliders is tedious, and the owner ruled it out. v1.40.8 ships single-axis quality only: each axis is the published index itself, no mixing, no weighting.
+
+**The parked idea:** a radar/spider picker replaces the weight controls. When the user selects weighted quality, a section drops into the page between the controls and the scatter plot (inline expansion, roughly a 340px SVG, collapses the moment a single axis is picked): one spoke per index, one draggable dot. The dot's direction is the weighting - per-axis weight = projection of the dot onto the spoke, negative clamped to zero; radius ignored; a dead zone at the center means "nothing weighted" and shows a drag-me hint. One gesture sets every relative weight, which is the whole point.
+
+**Decisions already taken in the 2026-12-14 discussion:**
+- The completeness ruling (2026-09-09: a dot or star needs real data for what it ranks on) generalizes instead of dying: only ACTIVE axes (weight above zero) demand a score; an axis the dot moved away from stops gating the plot. Dragging toward sparse spokes shrinks the plot honestly - cyber and decision are numeric for 26 and 23 of 269 AA rows (measured 2026-12-14), engineering and intelligence for 78 each - so the panel needs a live "N models plotted" readout.
+- Geometry accepted: exact 50/50 between two adjacent spokes works; equal weight on two opposite spokes is geometrically impossible - spokes between them always catch some weight.
+- Any mixing must normalize per axis: the bands differ (engineering spanned 10-73 while intelligence spanned 3-65 across the scored set), so an un-normalized average banks whichever index runs higher and equal weights would not mean equal influence. The removed machinery (per-axis min/max range + weighted mean, plus its stale-range cache) is recoverable from the v1.40.8 diff; the webview rows already carry all five indices per model.
+
+**Open questions:**
+- Direction-only dot, or does distance from the center model anything worth keeping? (Working assumption: direction only.)
+- Persist the dot across opens, or reset to a default (engineering-intelligence bisector) each time, as the sliders did?
+- Keyboard path for the drag (arrow keys to nudge?): `test/webviewContract.test.ts` pins messages, not pointer input, so it guards nothing here.
+- Chart axis label, table header, and detail-card wording while a blend is active - the old "relative 0-100" phrasing was deleted with the blend and must be re-decided alongside the normalization story.
+
+**Effort:** Medium. The data plumbing is done: benchmark rows carry the five indices, and the slug join, endpoint cache, and quota law (30/min, 500/day, never polled) are untouched. The work is the SVG radar, the pointer drag, wiring active-axis completeness, and honest help text.
 
 ---
 

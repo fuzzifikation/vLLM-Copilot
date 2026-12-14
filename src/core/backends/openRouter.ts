@@ -1177,18 +1177,28 @@ export function fetchOpenRouterCredits(
 
 /**
  * One model's Artificial Analysis indices from `GET /api/v1/benchmarks` — the
- * quality axis of the Model Selector. `slug` is the stable OpenRouter
+ * quality axes of the Model Selector. `slug` is the stable OpenRouter
  * permaslug: a DATED canonical slug (`z-ai/glm-5.3-20260816`) equal to the
  * catalog's `canonical_slug`. Join on THAT field: matching the plain catalog
  * `id` instead matches only never-renamed models and silently drops every
  * recent release (live-verified 2026-09-08: 37 vs 180 rows).
  * An index is `undefined` when the source reports none for that axis.
+ *
+ * The five fields here are the quality-relevant subset of AA's eleven
+ * published indices (all 0-100, higher better). OpenRouter's 2026-11-17
+ * schema change RETIRED the Coding Index and the Agentic Index — their
+ * `coding_index`/`agentic_index` fields stay in the payload but are always
+ * null — and added the domain indices. `engineering` is the coding successor;
+ * `openness` measures licensing, not quality, and the finance/legal/health/
+ * economics/strategy indices are domain niches, so none of them get an axis.
  */
 export interface OpenRouterBenchmarkRow {
   slug: string;
-  coding?: number;
-  agentic?: number;
+  engineering?: number;
+  cyber?: number;
+  decision?: number;
   intelligence?: number;
+  multilingual?: number;
 }
 
 /** Benchmarks payload: the AA rows plus the freshness stamp and the attribution
@@ -1239,9 +1249,11 @@ export async function fetchOpenRouterBenchmarks(
     if (!item || item.source !== 'artificial-analysis' || typeof item.model_permaslug !== 'string') continue;
     rows.push({
       slug: item.model_permaslug,
-      coding: finite(item.coding_index),
-      agentic: finite(item.agentic_index),
+      engineering: finite(item.engineering_index),
+      cyber: finite(item.cyber_index),
+      decision: finite(item.decision_index),
       intelligence: finite(item.intelligence_index),
+      multilingual: finite(item.multilingual_index),
     });
   }
   const meta = payload.meta ?? {};

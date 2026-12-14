@@ -5,8 +5,8 @@
  * The differentiator over OpenRouter's own model list: models are NOT ranked
  * by their sticker input/output price but by what our actual token mix costs
  * on each model. The quality axis (--benchmarks) comes from OpenRouter's
- * unified benchmarks endpoint (Artificial Analysis coding / agentic /
- * intelligence indices, joined on the catalog slug).
+ * unified benchmarks endpoint (Artificial Analysis engineering / intelligence /
+ * cyber / decision / multilingual indices, joined on the catalog slug).
  *
  * Scope, honestly stated (the shipped selector lives in
  * src/vscode/ui/modelSelectorView.ts + resources/modelSelector.js): this script
@@ -42,7 +42,7 @@
  *
  * Usage:
  *   node scripts/openrouter-cost.mjs [--all] [--grep <substring>]
- *   node scripts/openrouter-cost.mjs --benchmarks [--quality <axis>] [--weights c,a,i]
+ *   node scripts/openrouter-cost.mjs --benchmarks [--quality <axis>]
  *
  * Options:
  *   --all               print every priced model (default: top 60)
@@ -50,8 +50,7 @@
  *   --benchmarks        join the quality axis from GET /api/v1/benchmarks
  *                       (Artificial Analysis indices; needs OPENROUTER_API_KEY
  *                       env var - any valid OpenRouter key works, 500 req/day)
- *   --quality <axis>    coding | agentic | intelligence | blend (default coding)
- *   --weights <c,a,i>   weights for blend / partial-index renormalization
+ *   --quality <axis>    engineering | intelligence | cyber | decision | multilingual (default engineering)
  *
  * In --benchmarks mode the table is sorted by quality descending and the Pareto
  * front (no model both cheaper AND better) is marked with '*'.
@@ -108,9 +107,11 @@ async function fetchCatalog() {
 
 /**
  * Fetch the Artificial Analysis indices. Auth: any valid OpenRouter API key.
- * Returns permaslug -> {coding, agentic, intelligence} (permaslug is the plain
- * catalog slug, variants like ':free' are stripped by the caller before lookup)
- * plus the required attribution citation.
+ * Returns permaslug -> {engineering, intelligence, cyber, decision,
+ * multilingual} (permaslug is the plain catalog slug, variants like ':free'
+ * are stripped by the caller before lookup) plus the required attribution
+ * citation. AA retired the coding and agentic indices in 2026-11; those
+ * payload fields are null for every model now.
  */
 async function fetchBenchmarks(apiKey) {
   const res = await fetch(BENCHMARKS_URL, {
@@ -126,28 +127,14 @@ async function fetchBenchmarks(apiKey) {
   for (const item of body.data) {
     if (item.source !== 'artificial-analysis' || typeof item.model_permaslug !== 'string') continue;
     scores.set(item.model_permaslug, {
-      coding: typeof item.coding_index === 'number' ? item.coding_index : undefined,
-      agentic: typeof item.agentic_index === 'number' ? item.agentic_index : undefined,
+      engineering: typeof item.engineering_index === 'number' ? item.engineering_index : undefined,
       intelligence: typeof item.intelligence_index === 'number' ? item.intelligence_index : undefined,
+      cyber: typeof item.cyber_index === 'number' ? item.cyber_index : undefined,
+      decision: typeof item.decision_index === 'number' ? item.decision_index : undefined,
+      multilingual: typeof item.multilingual_index === 'number' ? item.multilingual_index : undefined,
     });
   }
   return { scores, citation: body.meta?.citation ?? null, asOf: body.meta?.as_of ?? null };
-}
-
-/**
- * Blend the available indices with the given weights, renormalizing over the
- * components that exist (a model missing 'agentic' is scored from the rest,
- * not penalized for the gap). undefined only when NO index is available.
- */
-function blendQuality(s, [wc, wa, wi]) {
-  const parts = [
-    [s.coding, wc],
-    [s.agentic, wa],
-    [s.intelligence, wi],
-  ].filter(([v, w]) => v !== undefined && w > 0);
-  const wSum = parts.reduce((acc, [, w]) => acc + w, 0);
-  if (wSum === 0) return undefined;
-  return parts.reduce((acc, [v, w]) => acc + v * w, 0) / wSum;
 }
 
 /**
@@ -174,14 +161,9 @@ async function main() {
   const grep = grepIdx >= 0 ? args[grepIdx + 1] : undefined;
   const withBench = args.includes('--benchmarks');
   const qIdx = args.indexOf('--quality');
-  const axis = qIdx >= 0 ? args[qIdx + 1] : 'coding';
-  const wIdx = args.indexOf('--weights');
-  const weights = wIdx >= 0 ? args[wIdx + 1].split(',').map(Number) : [1, 1, 1];
-  if (withBench && !['coding', 'agentic', 'intelligence', 'blend'].includes(axis)) {
-    throw new Error(`--quality must be coding|agentic|intelligence|blend, got '${axis}'`);
-  }
-  if (weights.some((w) => !Number.isFinite(w) || w < 0) || weights.length !== 3) {
-    throw new Error('--weights needs 3 non-negative numbers, e.g. --weights 1,1,0.5');
+  const axis = qIdx >= 0 ? args[qIdx + 1] : 'engineering';
+  if (withBench && !['engineering', 'intelligence', 'cyber', 'decision', 'multilingual'].includes(axis)) {
+    throw new Error(`--quality must be engineering|intelligence|cyber|decision|multilingual, got '${axis}'`);
   }
 
   // Benchmarks first: fail fast (missing key / 401 / 429) before any table work.
@@ -216,7 +198,7 @@ async function main() {
       const s = scores.get(key);
       if (s) {
         row.s = s;
-        row.q = axis === 'blend' ? blendQuality(s, weights) : s[axis];
+        row.q = s[axis];
       }
     }
     rows.push(row);
@@ -228,7 +210,7 @@ async function main() {
     if (!showAll) filtered = filtered.filter((r) => r.q !== undefined);
     markParetoFront(rows); // front is computed over ALL priced models, grep only hides rows
     filtered.sort((a, b) => (b.q ?? -Infinity) - (a.q ?? -Infinity));
-    console.log(`Quality axis: ${axis}${axis === 'blend' ? ` (weights coding=${weights[0]}, agentic=${weights[1]}, intelligence=${weights[2]})` : ''} - Artificial Analysis indices via OpenRouter${asOf ? `, data as of ${asOf}` : ''}`);
+    console.log(`Quality axis: ${axis} - Artificial Analysis indices via OpenRouter${asOf ? `, data as of ${asOf}` : ''}`);
     if (unscored) console.log(`${unscored} priced models have no AA benchmark row${showAll ? " (q = '-')" : ' (hidden, use --all to include)'}`);
   } else {
     filtered.sort((a, b) => a.eff - b.eff);
@@ -240,7 +222,7 @@ async function main() {
   console.log(`${rows.length} priced models, ${skipped} skipped (no/stub pricing)\n`);
 
   if (withBench) {
-    const header = ['*', '#', 'id', 'in', 'out', 'cache', 'p_eff', 'cod', 'age', 'int', 'q'].map((h, i) => (i === 2 ? h.padEnd(46) : h.padStart(i <= 1 ? 1 : 9)));
+    const header = ['*', '#', 'id', 'in', 'out', 'cache', 'p_eff', 'eng', 'int', 'q'].map((h, i) => (i === 2 ? h.padEnd(46) : h.padStart(i <= 1 ? 1 : 9)));
     console.log(header.join(' '));
     shown.forEach((r, i) => {
       const s = r.s ?? {};
@@ -252,8 +234,7 @@ async function main() {
         usd(r.output).padStart(9),
         (r.cacheRead === undefined ? 'none*' : usd(r.cacheRead)).padStart(9),
         usd(r.eff).padStart(9),
-        (s.coding ?? '-').toString().padStart(9),
-        (s.agentic ?? '-').toString().padStart(9),
+        (s.engineering ?? '-').toString().padStart(9),
         (s.intelligence ?? '-').toString().padStart(9),
         (r.q === undefined ? '-' : r.q.toFixed(1)).padStart(9),
       ];

@@ -22,8 +22,6 @@
 
   // ── State ────────────────────────────────────────────────────
   var models = [];            // [{id, base, bm, endpoints: [{tag, provider, ...}], list?: {...}}] - list = catalog fallback when endpoints is empty
-  var qRange = null;          // per-axis {lo,hi} over the scored universe (blend normalization)
-  var qRangeSrc = null;       // the models array qRange was computed from (cache key)
   var profile = { rCached: 0.936348, rOut: 0.008256 }; // overwritten by extension
   var selectedKey = null;     // modelId + '\u0000' + provider tag
   var expanded = {};          // modelId -> true for multi-provider groups that are open; default (unset): collapsed
@@ -47,8 +45,7 @@
     cache: el('s-cache'), out: el('s-out'), axis: el('sel-axis'), ctx: el('sel-ctx'),
     prompt: el('sel-prompt'),
     free: el('cb-free'), batch: el('cb-batch'), q: el('q'),
-    tools: el('cb-tools'), img: el('cb-img'),
-    wc: el('sw-c'), wa: el('sw-a'), wi: el('sw-i')
+    tools: el('cb-tools'), img: el('cb-img')
   };
 
   // ── Cost formula (mirror of scripts/openrouter-cost.mjs, per provider) ──
@@ -126,65 +123,18 @@
     return { rc: rc, rn: rn, newRate: newRate, pCache: pCache, write: write };
   }
 
-  // Per-axis min/max across the COMPLETE universe (models reporting all
-  // three indices - the only models the blend can show), not the filtered
-  // view, so a model's blend score never shifts as you type in the filter
-  // box. Cached per model-list identity: keyed on the `models` reference
-  // itself, so replacing the list (refresh or error wipe) can never serve a
-  // stale range no matter where the assignment happens.
-  function axisRange() {
-    if (qRange && qRangeSrc === models) return qRange;
-    var axes = { coding: null, agentic: null, intelligence: null };
-    for (var i = 0; i < models.length; i++) {
-      var bm = models[i].bm;
-      if (!bm || bm.coding == null || bm.agentic == null || bm.intelligence == null) continue;
-      for (var a in axes) {
-        var v = bm[a];
-        if (v === undefined || v === null) continue;
-        if (!axes[a]) axes[a] = { lo: v, hi: v };
-        else { if (v < axes[a].lo) axes[a].lo = v; if (v > axes[a].hi) axes[a].hi = v; }
-      }
-    }
-    qRange = axes;
-    qRangeSrc = models;
-    return qRange;
-  }
-
-  // Blend = weighted average of the indices AFTER normalizing each axis to
-  // 0-1 within the complete universe, scaled to 0-100. The normalization is
-  // not cosmetic - the three AA indices run on DIFFERENT numeric scales, so
-  // the original raw weighted average let the widest-scale axis dominate no
-  // matter what the weight sliders said, and worse: a model MISSING a
-  // low-scale index reweighted over only its high-scale ones and could beat
-  // a model that led every single category (user report 2026-09-09: the
-  // all-around leader lost its own blend). With per-axis normalization the
-  // leader of every index provably tops the blend (n=1 each axis -> 100).
-  // Completeness is enforced, not reweighted (user ruling 2026-09-09 after
-  // external review): the blend scores ONLY models reporting all three
-  // indices, a single axis only models reporting that one. No guessing, no
-  // massaging: a partial model never earns a score (or a tie at 100) it has
-  // no data for. Undefined here means NO DOT and NO STAR (2026-09-11: the
-  // model itself stays in the table as a list row, quality shown as '-').
+  // Quality is the selected AA index itself - one axis at a time, never a
+  // mix. Owner ruling 2026-12-14: the weighted blend is retired; a drag-the-
+  // dot radar over all indices is the parked replacement. Every AA index is
+  // published 0-100, higher better, each in its own band - honest while
+  // nobody averages across bands.
+  // Completeness is enforced, not guessed (user ruling 2026-09-09 after
+  // external review): a dot or a star needs the selected axis's real score.
+  // Undefined here means NO DOT and NO STAR (2026-09-11: the model itself
+  // stays in the table as a list row, quality shown as '-').
   function quality(m) {
-    var axis = inputs.axis.value;
     var bm = m.bm;
-    if (!bm) return undefined;
-    if (axis !== 'blend') return bm[axis];
-    if (bm.coding == null || bm.agentic == null || bm.intelligence == null) return undefined;
-    var rg = axisRange();
-    var parts = [
-      [bm.coding, 'coding', parseFloat(inputs.wc.value)],
-      [bm.agentic, 'agentic', parseFloat(inputs.wa.value)],
-      [bm.intelligence, 'intelligence', parseFloat(inputs.wi.value)]
-    ];
-    var wSum = 0, acc = 0;
-    for (var i = 0; i < parts.length; i++) {
-      var w = parts[i][2], r = rg[parts[i][1]];
-      if (w <= 0 || !r) continue;
-      var n = r.hi > r.lo ? (parts[i][0] - r.lo) / (r.hi - r.lo) : 1;
-      wSum += w; acc += n * w;
-    }
-    return wSum > 0 ? 100 * acc / wSum : undefined;
+    return bm ? bm[inputs.axis.value] : undefined;
   }
 
   // ── Formatting ───────────────────────────────────────────────
@@ -294,7 +244,7 @@
     // a list-price headline is not a provider truth and an unscored row has
     // no quality to be front-ranked on. Computed over ALL rows, never the
     // search matches: stars are a property of the loaded data, not of what
-    // you happen to have typed (same stability law as the blend range). Rows are processed in cost order, and
+    // you happen to have typed. Rows are processed in cost order, and
     // bit-identical prices (the common case: providers copying the same rate
     // card) form one tie group scored together: every pair at the group's
     // best quality earns the star, not just the sort-lucky first. A pair is
@@ -510,11 +460,7 @@
   }
 
   function axisLabel() {
-    var a = inputs.axis.value;
-    if (a === 'coding') return 'AA coding index';
-    if (a === 'agentic') return 'AA agentic index';
-    if (a === 'intelligence') return 'AA intelligence index';
-    return 'AA blend (0-100 relative)';
+    return 'AA ' + inputs.axis.value + ' index';
   }
 
   // ── Table ────────────────────────────────────────────────────
@@ -573,7 +519,7 @@
       '<th title="input $/1M tokens">in</th><th title="output $/1M tokens">out</th>' +
       '<th title="cache-read $/1M tokens; none* = provider has no cache rate, cached share pays full input">cache</th>' +
           '<th title="cache-write $/1M tokens: with cache activity the new-input share is billed at THIS rate instead of input">write</th>' +
-      thHtml('q', esc(shortAxis()), axisTitle() || undefined) + '</tr>';
+      thHtml('q', esc(inputs.axis.value), 'Artificial Analysis index (0-100, higher is better)') + '</tr>';
     var sorted = sortRows(rows);
     // Same-price twin set for the dot-click jump: identical published rates
     // produce a bit-identical p_eff, so strict equality finds them. Scoped to
@@ -701,17 +647,6 @@
       }
       jumpKey = null;
     }
-  }
-
-  function shortAxis() {
-    var a = inputs.axis.value;
-    return a === 'blend' ? 'blend' : a;
-  }
-  // Extra header hint where the short label hides the scale change.
-  function axisTitle() {
-    return inputs.axis.value === 'blend'
-      ? 'relative 0-100: each AA index normalized within the scored set, then weighted by your sliders (see How it is calculated)'
-      : null;
   }
 
   // The flat pair order, as a function - drawTable groups these rows into
@@ -864,7 +799,8 @@
       '<div class="detail-q">Example: a heavy 100M-token day, split by your cache and output settings above.</div>' +
       sibHtml +
       '<div class="detail-q">quality: ' + axisLabel() + ' = <b>' + fmtQ(hit.q) + '</b>' +
-      ' (coding ' + fmtQ(bm.coding) + ' &middot; agentic ' + fmtQ(bm.agentic) + ' &middot; intelligence ' + fmtQ(bm.intelligence) + ')</div>' +
+      ' (engineering ' + fmtQ(bm.engineering) + ' &middot; intelligence ' + fmtQ(bm.intelligence) + ' &middot; cyber ' + fmtQ(bm.cyber) +
+      ' &middot; decision ' + fmtQ(bm.decision) + ' &middot; multilingual ' + fmtQ(bm.multilingual) + ')</div>' +
       '<div class="detail-actions">' +
       // A list-price row offers no Use: routing needs a real provider tag,
       // and one invented from a catalog headline would be a lie. Selecting
@@ -932,13 +868,6 @@
     drawDetail(rows);
     el('v-cache').textContent = parseFloat(inputs.cache.value).toFixed(1) + '%';
     el('v-out').textContent = parseFloat(inputs.out.value).toFixed(2) + '% of prompt';
-    el('v-wc').textContent = parseFloat(inputs.wc.value).toFixed(2);
-    el('v-wa').textContent = parseFloat(inputs.wa.value).toFixed(2);
-    el('v-wi').textContent = parseFloat(inputs.wi.value).toFixed(2);
-    var showW = inputs.axis.value === 'blend';
-    el('w-c').hidden = !showW;
-    el('w-a').hidden = !showW;
-    el('w-i').hidden = !showW;
     // Legend only when there is something to explain: the marks exist per
     // configured set, and an empty set would leave orphan symbols here.
     var here = false, other = false, ci;
@@ -1074,7 +1003,7 @@
   });
 
   // ── Control wiring ───────────────────────────────────────────
-  [inputs.cache, inputs.out, inputs.axis, inputs.ctx, inputs.prompt, inputs.tools, inputs.img, inputs.free, inputs.batch, inputs.wc, inputs.wa, inputs.wi].forEach(function (node) {
+  [inputs.cache, inputs.out, inputs.axis, inputs.ctx, inputs.prompt, inputs.tools, inputs.img, inputs.free, inputs.batch].forEach(function (node) {
     node.addEventListener('input', rerender);
     node.addEventListener('change', rerender);
   });

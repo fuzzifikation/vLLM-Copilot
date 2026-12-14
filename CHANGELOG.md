@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.40.8
+
+The Model Selector's quality axes follow the Artificial Analysis index set as of November 2026. AA retired its coding and agentic indices upstream, and their scores now arrive null for every model.
+
+### Fixed
+
+- **Model Selector quality axes follow the Artificial Analysis reindex.** The Coding and Agentic axes had been scoring nothing since the upstream retirement, and the weighted blend - which required all three scores - plotted no model at all. The axes are now Engineering (the coding successor, and the new default), Intelligence, Cyber, Decision, and Multilingual. The completeness rule survives the reindex: a dot or a star still needs real data for the axis it ranks on, nothing is guessed, and Cyber and Decision scores are sparse upstream, so many models honestly show none there.
+
+### Changed
+
+- **The quality blend is gone.** The selector no longer mixes or weights indices: every axis is the one Artificial Analysis score it names, and a model that does not report it simply earns no dot. A redesign of weighted quality - a two-dimensional picker over the whole index set - is planned for another day.
+
 ## v1.40.7
 
 Closing one VS Code window no longer kills a shared DeepSeek Harness that another window is still using, and Copilot instruction files injected mid-turn now coalesce cleanly in the harness transcript.
