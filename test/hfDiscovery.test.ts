@@ -203,6 +203,61 @@ describe('autoConfigureModel (via resolveModelConfigForAddSafely)', () => {
     expect(inputSpy).toHaveBeenCalledTimes(1);
     expect(junk!.modelConfig.contextWindow).toBe(65536);
   });
+
+  it('names the gateway knob on a umixer server, not the vLLM server-side defect', async () => {
+    stubGatewayModel(() => jsonResponse({}, 404), 'gw-umixer');
+    seedNoPresets();
+    const inputSpy = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue('262144');
+
+    const result = await resolveModelConfigForAddSafely(
+      fakeOutput(), extContext, 'gw-umixer', 'http://gw-defect:8000', undefined, undefined,
+      undefined, 'umixer',
+    );
+
+    // A gateway withholding the window is the documented contract (the operator
+    // stated nothing), so the prompt points at the gateway's own setting. The
+    // vLLM wording blames a server-side defect that does not exist here.
+    const prompt = String((inputSpy.mock.calls[0][0] as vscode.InputBoxOptions)?.prompt ?? '');
+    expect(prompt).toContain('operator stated none');
+    expect(prompt).not.toContain('server-side defect');
+    expect(result!.modelConfig.contextWindow).toBe(262144);
+  });
+
+  it('umixer `:Mode` wire id: matches the bare catalog row and asks HuggingFace for its root', async () => {
+    // The gateway lists bare catalog ids; the extension puts `:Mode` on the wire
+    // id. Without the strip, the /v1/models lookup missed, no `root` was found,
+    // and HuggingFace got queried for the nonsense repo "qwen3.8:Think".
+    const fetchFn = stubFetch((url: string) => {
+      if (url.endsWith('/v1/models')) {
+        return jsonResponse({
+          data: [{ id: 'qwen3.8', root: 'Qwen/Qwen3.8-Test', max_model_len: 131072 }],
+        });
+      }
+      if (url.includes('/api/models/Qwen/Qwen3.8-Test')) {
+        return jsonResponse({
+          id: 'Qwen/Qwen3.8-Test',
+          config: { model_type: 'qwen3_5', tokenizer_config: { chat_template: '{{ messages }}' } },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    seedNoPresets();
+    const inputSpy = vi.spyOn(vscode.window, 'showInputBox');
+
+    const result = await resolveModelConfigForAddSafely(
+      fakeOutput(), extContext, 'qwen3.8:Think', 'http://gw-mode:8000', undefined, undefined,
+      undefined, 'umixer',
+    );
+
+    // Row found by the catalog half (context came from it: no manual prompt),
+    // HF looked up by the row's root, and the SAVED config keeps the mode suffix.
+    expect(inputSpy).not.toHaveBeenCalled();
+    expect(result!.modelConfig.contextWindow).toBeUndefined();
+    expect(result!.modelConfig.family).toBe('qwen3_5');
+    expect(result!.modelConfig.vllmModelId).toBe('qwen3.8:Think');
+    expect(fetchFn.mock.calls.some(([u]) => String(u).includes('huggingface.co/api/models/Qwen/Qwen3.8-Test'))).toBe(true);
+    expect(fetchFn.mock.calls.some(([u]) => String(u).includes('qwen3.8:Think'))).toBe(false);
+  });
 });
 
 describe('the OpenRouter route (via resolveModelConfigForAddSafely)', () => {

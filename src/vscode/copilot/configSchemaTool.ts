@@ -34,7 +34,7 @@ You are editing the \`vllm-copilot.models\` array in the user's VS Code \`settin
 ## Core rules
 - Two arrays: \`vllm-copilot.servers\` is the server registry — every server lives exactly once with \`id\`, \`serverUrl\`, and optional \`serverType\`, \`displayName\`, \`requestHeaders\`. \`vllm-copilot.models\` holds model entries that reference a server through its \`server\` id. There is NO global server and no global API key.
 - Required on a model: \`id\` (unique entry key) and \`server\` (a registered server entry id). Server facts (\`serverUrl\`, \`requestHeaders\`, \`serverType\`, \`displayName\`) belong ONLY on the registry entry — never on a model.
-- Required on a server entry: \`id\` (unique, human-readable — e.g. \`localhost-8000\`) and \`serverUrl\` (OpenAI-compatible endpoint). \`serverType\` defaults to \`vllm\`; set it on the ENTRY for \`lmstudio\`, \`llamacpp\`, \`ollama\`, or \`openrouter\`.
+- Required on a server entry: \`id\` (unique, human-readable — e.g. \`localhost-8000\`) and \`serverUrl\` (OpenAI-compatible endpoint). \`serverType\` defaults to \`vllm\`; set it on the ENTRY for \`lmstudio\`, \`llamacpp\`, \`ollama\`, \`openrouter\`, or \`umixer\` (a Unified Mixers gateway — an upcoming Rust gateway in internal testing — fronting multiple backends behind one URL + token).
 - Auth goes on the server entry's \`requestHeaders\`, e.g. \`{ "Authorization": "Bearer <api-key>" }\`. Models never carry credentials.
 - A model whose \`server\` id is not registered is skipped with a warning — never guess or hand-invent ids; add the entry to \`vllm-copilot.servers\` first.
 

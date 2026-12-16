@@ -44,10 +44,53 @@ describe('testAndRefreshModels — context-window repair', () => {
     vscode.commands._registrations.length = 0;
   });
 
-  const run = async () => {
-    registerTestAndRefreshModelsCommand({ clearCache: vi.fn() } as any, fakeOutput);
+  const run = async (onRefresh?: () => void) => {
+    registerTestAndRefreshModelsCommand({ clearCache: vi.fn() } as any, fakeOutput, onRefresh);
     await vscode.commands._run('vllm-copilot.testAndRefreshModels');
   };
+
+  it('nudges the Dashboard even when the pass matched nothing', async () => {
+    // The zero-match case is the whole point: a gateway entry whose models all
+    // parked changes nothing the Dashboard watches, so without this nudge it
+    // keeps drawing cards built from the topology memo Test & Refresh just blew
+    // away - until a settings edit or a re-show.
+    seedConfig(
+      [{ id: 'typo', vllmModelId: 'gone-model', server: 'gw' }],
+      [{ id: 'gw', serverUrl: 'http://gw-nudge:8000', serverType: 'umixer' }],
+    );
+    stubServerModels([{ id: 'someone-else', max_model_len: 8192 }]);
+    vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined as any);
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined as any);
+
+    const onRefresh = vi.fn();
+    await run(onRefresh);
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('points a gateway model at the gateway setting, not at a "server-side defect"', async () => {
+    seedConfig(
+      [{ id: 'ghost', vllmModelId: 'ghost', server: 'gw' }],
+      [{ id: 'gw', serverUrl: 'http://gw-prompt:8000', serverType: 'umixer' }],
+    );
+    // A gateway catalog row without max_model_len means the operator stated
+    // nothing (contract: never invent a number) - NOT a proxy stripping metadata.
+    stubServerModels([{ id: 'ghost', owned_by: 'gateway' }]);
+
+    vi.spyOn(vscode.window, 'showWarningMessage').mockImplementation(
+      (async (_message: string, ...items: (string | Record<string, unknown>)[]) =>
+        (items.includes('Set Context Window') ? 'Set Context Window' : undefined)) as any,
+    );
+    // Cancelled: this pin is about the question, not the write.
+    const inputSpy = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue(undefined);
+
+    await run();
+
+    expect(inputSpy).toHaveBeenCalledTimes(1);
+    const prompt = String(inputSpy.mock.calls[0]?.[0]?.prompt);
+    expect(prompt).toContain('operator stated none');
+    expect(prompt).not.toContain('server-side defect');
+  });
 
   it('offers "Set Context Window" for a context-less model even when a sibling model is healthy', async () => {
     seedConfig(

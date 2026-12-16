@@ -13,6 +13,7 @@ import {
   type OutputBudgetValue,
 } from '../../core/shared/tokenBudget.js';
 import { autoConfigureOpenRouterModel } from '../../core/backends/openRouter.js';
+import { gatewayCatalogId } from '../../core/backends/gateway.js';
 import { fetchRemotePreset } from './presetRemote.js';
 import { loadModelPresets, findPresetForModel, mergePresetWithUserConfig, presetBlobUrl } from './presets.js';
 
@@ -99,9 +100,15 @@ async function resolveLimitsOrAskManually(
     if (isValidContextWindow(configuredContextWindow)) {
       return { contextWindow: configuredContextWindow, fromServer: false };
     }
+    // A gateway withholding `max_model_len` is the documented shape, not a
+    // broken server: the operator states the window in the gateway settings.
+    // Only a vLLM-shaped backend that stays silent is actually defective.
+    const prompt = serverType === 'umixer'
+      ? `Gateway reported no context window (operator stated none). State "contextWindow" on this model in the gateway settings, or enter a local fallback here.`
+      : `WARNING - server-side defect: vLLM always reports its context window, so whatever fronts ${serverUrl} is stripping model metadata. Fix it at the server.`;
     const answer = await vscode.window.showInputBox({
       title: `Context window for "${modelId}"`,
-      prompt: `WARNING - server-side defect: vLLM always reports its context window, so whatever fronts ${serverUrl} is stripping model metadata. Fix it at the server.`,
+      prompt,
       placeHolder: 'Enter the context length in tokens as a workaround, e.g. 262144 - stored on the model as "contextWindow"',
       ignoreFocusOut: true,
       validateInput: (v) => (isValidContextWindow(Number(v.trim())) ? undefined : 'Enter a whole number of tokens above 50,000 (e.g. 262144) - Copilot needs the headroom.'),
@@ -155,6 +162,11 @@ async function autoConfigureModel(
   // `server: ''` is a placeholder — the caller (Add/Auto-configure flow) resolves
   // the real registry entry and overwrites the reference before persisting.
   const modelConfig: ModelConfig = { id: modelId, vllmModelId: modelId, server: '' };
+  // The gateway lists bare catalog ids in `/v1/models` while this extension puts
+  // its `:Mode` suffix on the wire id. Lookups (server rows, HuggingFace repos,
+  // preset patterns) use the catalog half; the SAVED config keeps the full wire
+  // id, because the suffix is what selects the mode at request time.
+  const catalogModelId = serverType === 'umixer' ? gatewayCatalogId(modelId) : modelId;
 
   // 1. Fetch served-model info for `root` (HF-repo link only — the context
   //    window itself comes from the shared resolver below).
@@ -166,7 +178,7 @@ async function autoConfigureModel(
   if (hfBase === undefined) {
     let vllmInfo: VllmModelInfo | null = null;
     try {
-      vllmInfo = await fetchVllmModelInfo(modelId, serverUrl, requestHeaders);
+      vllmInfo = await fetchVllmModelInfo(catalogModelId, serverUrl, requestHeaders);
     } catch (err) {
       summary.push(`⚠ Could not fetch model info from server: ${describeError(err)}`);
     }
@@ -200,8 +212,10 @@ async function autoConfigureModel(
     : `Suggested max output tokens: ${suggestedMaxOutputTokens.toLocaleString('en-US')}`);
 
   // Use the base HF repo (root) for HF lookups — quantized variants (e.g. `qwen3.6-27b-fp8`)
-  // don't exist on HF; only the base model (`Qwen/Qwen3.6-27B`) does.
-  const hfLookupId = hfBase ?? modelId;
+  // don't exist on HF; only the base model (`Qwen/Qwen3.6-27B`) does. Without a
+  // `root`, fall back to the catalog id: a `:Mode` suffix is this extension's
+  // wire decoration and never part of an HF repo name.
+  const hfLookupId = hfBase ?? catalogModelId;
 
   // 2. Fetch generation_config.json and HuggingFace model info in parallel.
   // Supplementary HF failures degrade to "no extra data" and never reject —
@@ -413,8 +427,11 @@ async function resolveModelConfigForAdd(
   // Bundled presets (local fs) and the live remote lookup run IN PARALLEL —
   // the lookup is bounded (2 s timeout) and every failure resolves undefined,
   // so offline/air-gapped behaves exactly like the bundled-only flow.
+  // Preset patterns are written against bare model ids, so a umixer wire id
+  // matches on its catalog half; the `:Mode` suffix is a request-time concern.
+  const presetMatchId = serverType === 'umixer' ? gatewayCatalogId(modelId) : modelId;
   const bundledPromise = loadModelPresets(context.extensionUri);
-  const remotePromise = fetchRemotePreset(modelId, serverRoot, log ?? (() => {}));
+  const remotePromise = fetchRemotePreset(presetMatchId, serverRoot, log ?? (() => {}));
   const bundled = await bundledPromise;
   const remote = await remotePromise;
   // Array order IS the priority rule: findPresetForModel breaks longest-match
@@ -422,7 +439,7 @@ async function resolveModelConfigForAdd(
   // a same-pattern bundled one, while a longer (more specific) bundled pattern
   // still wins. Zero new selection logic.
   const presets = remote ? [remote, ...bundled] : bundled;
-  const preset = findPresetForModel(presets, modelId, serverRoot);
+  const preset = findPresetForModel(presets, presetMatchId, serverRoot);
 
   if (preset) {
     const modeNames = Object.keys(preset.config.modelModes ?? {}).join(', ') || 'none';

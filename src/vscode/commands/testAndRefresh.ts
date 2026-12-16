@@ -13,6 +13,7 @@ import { patchModelConfig, readModels } from '../state/configStore.js';
 import { isTlsCertificateError, describeError } from '../../core/shared/errors.js';
 import { TLS_CERT_SUGGESTION } from '../copilot/messageConverter.js';
 import { clearRuntimeLimitsCache, listServerModels, MissingContextWindowError, resolveRuntimeLimits, ServerProbeError, type ServerModelEntry } from '../../core/backends/runtimeLimits.js';
+import { clearGatewayTopologies, gatewayCatalogId } from '../../core/backends/gateway.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
 import { runDiagnostics, formatReport } from '../ui/diagnostics.js';
 import { resetOpenRouterCaches } from '../../core/backends/openRouter.js';
@@ -97,11 +98,14 @@ function checkNetworkGatingSettings(): string[] {
  * matching model at all — in which case the user is offered to pick or
  * auto-configure a model from the server.
  *
- * Cache is cleared so discovery re-runs.
+ * Cache is cleared so discovery re-runs. `onRefresh` (the Dashboard provider's
+ * `refresh`) runs with that cache drop, so gateway backend cards are re-read in
+ * this pass instead of waiting for a settings edit.
  */
 export function registerTestAndRefreshModelsCommand(
   provider: VllmChatModelProvider,
-  outputChannel: vscode.OutputChannel
+  outputChannel: vscode.OutputChannel,
+  onRefresh?: () => void,
 ): vscode.Disposable {
   return vscode.commands.registerCommand('vllm-copilot.testAndRefreshModels', async () => {
     // "Refresh" means live truth: drop both memo layers BEFORE probing, so a list
@@ -112,6 +116,14 @@ export function registerTestAndRefreshModelsCommand(
     // downstream discovery reuses instead of re-downloading.
     clearRuntimeLimitsCache();
     resetOpenRouterCaches();
+    // Gateway topologies are the dashboard's last-known-shape fallback — a
+    // manual refresh means "ask again", so a backend the operator added (or
+    // removed) behind a gateway is picked up by this pass too.
+    clearGatewayTopologies();
+    // The Dashboard draws gateway backend cards from that memo, and a gateway
+    // entry whose models all matched nothing changes nothing else it watches -
+    // so hand it the reload directly.
+    onRefresh?.();
     const cfg = await getConfig();
     const models = cfg.models;
     const servers = cfg.servers;
@@ -210,7 +222,11 @@ export function registerTestAndRefreshModelsCommand(
             parked.push({ config: model, vllmModelId: '(unnamed)' });
             continue;
           }
-          const found = serverModels.find((m) => m.id === vllmModelId);
+          const modelType = resolveServerType(model, servers);
+          // A umixer wire id may carry the gateway's `:Mode` suffix; the catalog
+          // lists bare ids — match the catalog half, same rule as the resolver.
+          const matchId = modelType === 'umixer' ? gatewayCatalogId(vllmModelId) : vllmModelId;
+          const found = serverModels.find((m) => m.id === matchId);
           if (found) {
             // Display-only context, resolved via the SHARED backend resolver
             // (same code path as provider discovery). Independent parsing here would
@@ -222,7 +238,7 @@ export function registerTestAndRefreshModelsCommand(
             let canSetContextWindow = false;
             try {
               const limits = await resolveRuntimeLimits(
-                resolveServerType(model, servers),
+                modelType,
                 group.serverUrl,
                 group.requestHeaders,
                 vllmModelId,
@@ -359,9 +375,17 @@ export function registerTestAndRefreshModelsCommand(
           target = chosen ? stuck.find(m => m.config === chosen.config) : undefined;
         }
         if (target) {
+          // A gateway is not a proxy mangling someone else's metadata: its catalog
+          // IS the truth it serves, and an operator who states no context window
+          // for a model did that on purpose. Point at the gateway setting instead
+          // of accusing a server-side defect that is not there.
+          const targetType = resolveServerType(target.config, servers);
+          const prompt = targetType === 'umixer'
+            ? 'Gateway reported no context window (operator stated none). State "contextWindow" on this model in the gateway settings, or enter a local fallback here.'
+            : 'WARNING - server-side defect: vLLM always reports its context window, so a gateway or proxy in front of this server is stripping model metadata. Fix it at the server.';
           const answer = await vscode.window.showInputBox({
             title: `Context window for "${target.vllmModelId}"`,
-            prompt: 'WARNING - server-side defect: vLLM always reports its context window, so a gateway or proxy in front of this server is stripping model metadata. Fix it at the server.',
+            prompt,
             placeHolder: 'Enter the context length in tokens as a workaround, e.g. 262144 - stored on the model as "contextWindow"',
             ignoreFocusOut: true,
             validateInput: (v) => (isValidContextWindow(Number(v.trim())) ? undefined : 'Enter a whole number of tokens above 50,000 (e.g. 262144) - Copilot needs the headroom.'),

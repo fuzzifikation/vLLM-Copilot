@@ -68,8 +68,9 @@ Each backend's context window is read from its own documented endpoint (see the 
 | **LM Studio** | ✅ Core | Same as llama.cpp |
 | **Ollama** | ✅ Core | Same as llama.cpp; `tool_choice` values are dropped (Ollama's API doesn't support the parameter), tool calling itself works |
 | **OpenRouter** | ✅ Managed remote | Fixed endpoint `https://openrouter.ai/api`; model picked from the ~415-model catalog |
+| **umixer gateway** | ✅ Front for your servers | One URL and one bearer token in front of your own vLLM/SGLang/LM Studio/llama.cpp/Ollama boxes. Each backend behind the gateway gets its own Dashboard card, polled through the gateway |
 
-The backend is auto-detected when you add a server and in Model Settings; it can also be set explicitly per server entry via `serverType` (`vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter`).
+The backend is auto-detected when you add a server and in Model Settings; it can also be set explicitly per server entry via `serverType` (`vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter` \| `umixer`).
 
 ### What every backend gets
 
@@ -82,6 +83,10 @@ vLLM-specific request parameters (structured outputs, `chat_template_kwargs`, to
 ### OpenRouter
 
 A managed remote: add one fixed endpoint, pick from ~415 cloud models, pay per use (many have free routes). The Add flow detects any `openrouter.ai` URL and routes into the OpenRouter branch. Each model can pin a provider slug and a routing mode. Full guide, including the URL table, manual config JSON, and attribution headers: **[Using OpenRouter](openrouter.md)**.
+
+### Unified Mixers Gateway
+
+`serverType: "umixer"` targets a [Unified Mixers gateway](https://unifiedmixers.org), an upcoming highly efficient Rust gateway (currently in internal testing); this support exists for that testing. One OpenAI-compatible URL and one bearer token own a registry of your own model servers. The extension detects a gateway by its self-description (`GET /version` answers `name: "umixer"`), reads its catalog like a vLLM one, and shows **each backend behind the gateway as its own Dashboard card**: the gateway relays each backend's raw telemetry under `/servers/<id>/`, so those cards report real health, queue, and cache numbers like a directly-connected server. Their ids are display-only: rename, auth, and ordering stay on the gateway entry itself. Point model entries at the gateway's registry entry; a gateway mode is selected by suffixing `vllmModelId` (`"qwen3.8:Think"`). The gateway states context windows only when the operator configured them; when it states none, set `contextWindow` on the model entry or in the gateway settings.
 
 ---
 

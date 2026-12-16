@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.40.9
+
+Preparatory support for the Unified Mixers gateway - an upcoming highly efficient Rust gateway fronting several model servers behind one URL and one token. The gateway is in internal testing, so there is nothing to enable here: users not behind one see no change at all.
+
 ## v1.40.8
 
 The Model Selector's quality axes follow the Artificial Analysis index set as of November 2026. AA retired its coding and agentic indices upstream, and their scores now arrive null for every model.

@@ -104,6 +104,39 @@ describe('ServerMetricsEngine — configured contextWindow fallback (vLLM displa
       engine.dispose();
     }
   });
+
+  it('umixer rides the ROW branch: the :Mode wire id matches the bare row, one /v1/models fetch', async () => {
+    // Two contracts in one: a gateway engine resolves context from the same
+    // /v1/models rows as vLLM (no second resolver fetch per tick — F3), and a
+    // configured wire id with the mode suffix matches the catalog row while
+    // still reporting under the wire id (F1).
+    const spy = stubFetch([{ id: 'qwen3.8', object: 'model', owned_by: 'Home Lab vLLM' }]);
+    const engine = getMetricsEngine('gw-umixer', 'http://gateway:8181', {}, 'umixer', ['qwen3.8:Think'], undefined, { 'qwen3.8:Think': 262144 });
+    const seen: ServerMetrics[] = [];
+    try {
+      await firstTick(engine, seen);
+      expect(seen[0].online).toBe(true);
+      expect(seen[0].contextByModel).toEqual({ 'qwen3.8:Think': 262144 });
+      expect(seen[0].maxModelLen).toBe(262144);
+      const modelFetches = spy.mock.calls.filter((c) => String(c[0]).endsWith('/v1/models')).length;
+      expect(modelFetches).toBe(1);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('umixer: a stated max_model_len wins over the configured fallback', async () => {
+    stubFetch([{ id: 'qwen3.8', object: 'model', owned_by: 'Home Lab vLLM', max_model_len: 131072 }]);
+    const engine = getMetricsEngine('gw-umixer-stated', 'http://gateway:8182', {}, 'umixer', ['qwen3.8:Think'], undefined, { 'qwen3.8:Think': 262144 });
+    const seen: ServerMetrics[] = [];
+    try {
+      await firstTick(engine, seen);
+      expect(seen[0].contextByModel).toBeUndefined();
+      expect(seen[0].maxModelLen).toBe(131072);
+    } finally {
+      engine.dispose();
+    }
+  });
 });
 
 describe('ServerMetricsEngine — liveness through a /v1-only proxy', () => {

@@ -19,6 +19,16 @@ interface ReadyMessage {
   type: 'ready';
 }
 
+/** Connection facts a Dashboard row hands to the Deep-Dive command INSTEAD of
+ *  a registry lookup (the live-facts contract of `PanelArgs`, plus the label).
+ *  Only virtual gateway-backend cards use it: their id is synthetic
+ *  (`{gatewayId}:{backendId}`), so `readServers()` can never resolve them —
+ *  while the relay's `/metrics` IS the backend's own Prometheus text, making
+ *  the vLLM Deep-Dive genuinely applicable. The tree item carries the facts
+ *  (rebuilt from settings on every refresh — same currency class as the
+ *  registry path). */
+export type DeepDiveFacts = PanelArgs & { serverId: string; displayName?: string };
+
 /** Live connection facts for an open panel. The `refresh` closure MUST read
  *  these instead of the values captured when the panel was created:
  *  `getMetricsEngine`'s reuse path overwrites url/headers/type on EVERY
@@ -64,6 +74,31 @@ export function registerOpenDeepDiveCommand(
   outputChannel: vscode.OutputChannel,
 ): vscode.Disposable {
   return vscode.commands.registerCommand('vllm-copilot.openDeepDive', async (arg?: any) => {
+    // Virtual gateway-backend card: the tree item carries the live connection
+    // facts because the synthetic id resolves to no registry entry — and the
+    // relay's /metrics is the backend's own, so the panel's premise holds.
+    const facts = arg?.deepDiveFacts as DeepDiveFacts | undefined;
+    if (facts?.serverUrl) {
+      const factsType: ServerType = facts.serverType;
+      if (factsType !== 'vllm') {
+        const stalePanel = openPanels.get(facts.serverId);
+        if (stalePanel) stalePanel.panel.dispose();
+        vscode.window.showInformationMessage(
+          `Deep-Dive is a vLLM-only view. ${factsType} backends don't expose vLLM metrics (KV cache, throughput, TTFT).`
+        );
+        return;
+      }
+      openDeepDive(
+        facts.serverId,
+        normalizeServerUrl(facts.serverUrl),
+        sanitizeRequestHeaders(facts.requestHeaders ?? {}),
+        factsType,
+        context,
+        outputChannel,
+        facts.displayName,
+      );
+      return;
+    }
     // The dashboard tree item carries the registry ENTRY id — never match by
     // URL: one URL can host several credential identities, and URL-matching
     // would open the panel with whichever entry happens to be first.

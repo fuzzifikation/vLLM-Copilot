@@ -296,11 +296,18 @@ export async function activate(context: vscode.ExtensionContext) {
       registerConfigSchemaTool(context.extensionUri, outputChannel)
     );
 
+    // The dashboard tree provider (native sidebar UI) is built before the
+    // commands because Test & Refresh hands it a nudge: without it a gateway
+    // entry with zero models keeps stale (or missing) backend cards after the
+    // command drops the topology memo.
+    const dashboardTree = new DashboardTreeProvider(context, outputChannel);
+    context.subscriptions.push(dashboardTree);
+
     // Register all user-facing commands. Each returns a Disposable (see commands.ts
     // and the commands/ flow modules). Test & Refresh is the central workflow; Add Server &
     // Model is the entry-point wizard; the rest are utility/maintenance commands.
     context.subscriptions.push(
-      registerTestAndRefreshModelsCommand(activeProvider, outputChannel),
+      registerTestAndRefreshModelsCommand(activeProvider, outputChannel, () => dashboardTree.refresh()),
       registerDiagnoseConnectionCommand(outputChannel),
       registerAddServerModelCommand(context, activeProvider, outputChannel),
       registerAddServerCommand(context, activeProvider, outputChannel),
@@ -325,8 +332,6 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 
     // Register dashboard tree view (native sidebar UI)
-    const dashboardTree = new DashboardTreeProvider(context, outputChannel);
-    context.subscriptions.push(dashboardTree);
     const dashboardView = vscode.window.createTreeView('vllm-copilot.dashboard', {
       treeDataProvider: dashboardTree,
       dragAndDropController: new DashboardDndController(),

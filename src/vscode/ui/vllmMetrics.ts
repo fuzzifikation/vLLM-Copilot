@@ -19,6 +19,7 @@ import { buildEndpoint } from '../../core/config/config.js';
 import { normalizeServerUrl, sanitizeRequestHeaders, type ServerType } from '../../core/config/serverCore.js';
 import { buildRequestHeaders, transportErrorCode } from '../../core/shared/fetchRetry.js';
 import { listServerModels, resolveRuntimeLimits, type ServerModelEntry } from '../../core/backends/runtimeLimits.js';
+import { gatewayCatalogId } from '../../core/backends/gateway.js';
 import { readServers } from '../state/configStore.js';
 import {
   probeOpenRouterKey,
@@ -701,11 +702,11 @@ class ServerMetricsEngine {
       }
       this.transientOfflineTicks = 0;
 
-      // Resolve the per-backend context window(s), only for non-vLLM backends
-      // and only while the server is online. A loaded model's context window is
-      // static, so a SUCCESSFUL resolve is cached for the engine's lifetime —
-      // never re-resolve it every poll (that would hammer llama.cpp /props or
-      // Ollama /api/ps forever). Failures are classified:
+      // Resolve the per-backend context window(s), only for backends WITHOUT a
+      // row-owned window and only while the server is online. A loaded model's
+      // context window is static, so a SUCCESSFUL resolve is cached for the
+      // engine's lifetime — never re-resolve it every poll (that would hammer
+      // llama.cpp /props or Ollama /api/ps forever). Failures are classified:
       //   - validation failure (model reports no window) → permanent, never retry;
       //   - transient failure (network, 429/5xx, timeout) → retry after a bounded
       //     backoff so a one-off blip doesn't disable context for the session.
@@ -713,7 +714,11 @@ class ServerMetricsEngine {
       // (a model collection can span models with different context lengths).
       // `maxModelLen` stays the first RESOLVED model's window — the server-level
       // row/tooltip; per-model windows ride in `contextByModel`.
-      if (this.serverType !== 'vllm') {
+      // A umixer gateway does NOT resolve here: its /v1/models rows carry the
+      // operator-stated window (when stated), so it rides the vLLM ROW branch —
+      // one fetch per tick, the catalog it already answers with, and display
+      // behavior identical to a directly-connected vLLM.
+      if (this.serverType !== 'vllm' && this.serverType !== 'umixer') {
         const contextByModel: Record<string, number> = {};
         const outputByModel: Record<string, number> = {};
         // OpenRouter optimization: the relay's `/v1/models` probe IS the model
@@ -774,13 +779,17 @@ class ServerMetricsEngine {
         if (Object.keys(contextByModel).length > 0) aggregated.contextByModel = contextByModel;
         if (Object.keys(outputByModel).length > 0) aggregated.outputByModel = outputByModel;
       } else if (Object.keys(this.contextWindowFallbacks).length > 0) {
-        // vLLM: the server's rows own the context windows. The hidden fallback
-        // surfaces ONLY on a row that itself lacks a positive max_model_len
-        // (metadata-stripping gateway) — same contract as the runtime resolver.
-        // Offline / no rows ⇒ nothing matched ⇒ no fallback, never a ghost.
+        // vLLM and umixer: the server's rows own the context windows. The hidden
+        // fallback surfaces ONLY on a row that itself lacks a positive
+        // max_model_len (metadata-stripping proxy / gateway operator who stated
+        // nothing) — same contract as the runtime resolver. Offline / no rows ⇒
+        // nothing matched ⇒ no fallback, never a ghost. A umixer fallback is keyed
+        // by the configured wire id, which may carry the `:Mode` suffix; rows
+        // never do — match the catalog half, and keep reporting under the wire id.
         const contextByModel: Record<string, number> = {};
         for (const [modelId, fallback] of Object.entries(this.contextWindowFallbacks)) {
-          const row = raw.models.find((m) => m.id === modelId || m.root === modelId);
+          const matchId = this.serverType === 'umixer' ? gatewayCatalogId(modelId) : modelId;
+          const row = raw.models.find((m) => m.id === matchId || m.root === matchId);
           if (row && !(typeof row.max_model_len === 'number' && row.max_model_len > 0)) {
             contextByModel[modelId] = fallback;
             if (aggregated.maxModelLen === null) aggregated.maxModelLen = fallback;
@@ -1069,7 +1078,14 @@ async function fetchAllEndpoints(
   // OpenRouter) share only the OpenAI-compatible /v1/models — the other endpoints
   // 404 / don't exist, so probing them is pointless. /v1/models doubles as the
   // reachability probe for those backends (chat already relies on it).
-  const isVllm = serverType === 'vllm';
+  // A umixer gateway speaks the vLLM surface: /health (empty 200), /v1/models
+  // (catalog with the operator-stated windows) and /version all answer;
+  // /metrics and /load honestly 404 on the gateway ITSELF (its telemetry plane
+  // is per-backend, /servers/{id}/* — rendered as virtual cards by the
+  // dashboard, not here), and the 404 collapses to '' exactly like a vLLM
+  // without per-request metrics. Result: a gateway card shows health,
+  // catalog, and version — no invented queue rows.
+  const isVllm = serverType === 'vllm' || serverType === 'umixer';
   const isRelay = serverType === 'openrouter';
   // The OpenRouter catalog is fetched ONCE per session via the shared memo
   // (2026-09-18: it used to be re-downloaded here — ~700 KB per entry every

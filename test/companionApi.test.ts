@@ -79,6 +79,22 @@ describe('resolveServedModels', () => {
     expect(verdicts.get('here')?.state).toBe('served');
     expect(verdicts.get('there')?.state).toBe('absent');
   });
+
+  it('judges a umixer :Mode wire id served on its bare catalog id', async () => {
+    // The harness prune must not drop a gateway model just because the wire id
+    // carries the mode suffix — the catalog (contract) never lists suffixes.
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ data: [{ id: 'qwen3.8' }] })));
+    const gw: ServerEntry = { id: 'gw', serverUrl: 'http://127.0.0.1:8128/v1', serverType: 'umixer' };
+    const verdicts = await resolveServedModels(
+      [model('think', 'gw', 'qwen3.8:Think'), model('ghost', 'gw', 'nope:Fast')],
+      [gw],
+    );
+    expect(verdicts.get('think')?.state).toBe('served');
+    expect(verdicts.get('ghost')?.state).toBe('absent');
+    // The reason quotes the configured wire id, not the stripped half — that is
+    // what the user must recognize in their settings.
+    expect(verdicts.get('ghost')?.reason).toContain('nope:Fast');
+  });
 });
 
 describe('buildDisplayKeys', () => {

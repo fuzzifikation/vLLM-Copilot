@@ -311,13 +311,24 @@
     const sv = S.servers.find(s => s.key === S.selServer) || S.servers[0];
     if (sv.key !== S.selServer) S.selServer = sv.key;
 
+    // A Unified Mixers gateway lists BARE catalog ids in `/v1/models` while the
+    // extension puts its `:Mode` suffix on the wire id. Every join to the
+    // server-reported list therefore compares the catalog half (same rule as
+    // gatewayCatalogId in the core). Other backends match their wire id whole.
+    const isUmixer = (sv.serverType || sv.detectedServerType) === 'umixer';
+    const catalogIdOf = (wire) => {
+      if (!isUmixer) return wire;
+      const c = wire.indexOf(':');
+      return c > 0 ? wire.slice(0, c) : wire;
+    };
+
     // Combined model list: configured models (keyed by the extension `id`) plus
     // server-reported models that have no configured entry (keyed by the server
     // model id). A server model already covered by a configured entry — either by
     // its `id` or its wire `vllmModelId` — is not listed a second time.
     const configKey = (m) => m.id || m.vllmModelId || '';
     const configKeys = new Set(sv.models.map(configKey));
-    const coveredWire = new Set(sv.models.map(m => m.vllmModelId || m.id || ''));
+    const coveredWire = new Set(sv.models.map(m => catalogIdOf(m.vllmModelId || m.id || '')));
     const allOptions = [
       ...sv.models.map(m => ({ value: configKey(m), configured: true, mc: m })),
       ...(sv.serverModelIds || [])
@@ -378,7 +389,7 @@
     // serverType describes the SERVER, so it sits next to the Server selector —
     // general → specific (serverType → Server → Model).
     h += '<div class="pair-col"><label>Server Type</label><select id="sTypeSel">' +
-      ['vllm', 'openrouter', 'llamacpp', 'lmstudio', 'ollama'].map(t =>
+      ['vllm', 'openrouter', 'llamacpp', 'lmstudio', 'ollama', 'umixer'].map(t =>
       '<option value="' + t + '"' + ((sv.serverType || sv.detectedServerType || 'vllm') === t ? ' selected' : '') + '>' + t + '</option>').join('') +
       '</select></div>';
     h += '</div>';
@@ -403,7 +414,7 @@
       if (opt.configured) {
         const wire = opt.mc.vllmModelId || opt.mc.id;
         label = wireCounts[wire] > 1 ? wire + ' (' + opt.value + ')' : wire;
-        if (knowsRunning && !sv.serverModelIds.includes(wire)) {
+        if (knowsRunning && !sv.serverModelIds.includes(catalogIdOf(wire))) {
           label += ' (inactive)';
         }
       } else {

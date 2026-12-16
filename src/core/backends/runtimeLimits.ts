@@ -5,6 +5,7 @@ import { buildRequestHeaders, fetchWithRetry } from '../shared/fetchRetry.js';
 import { describeError } from '../shared/errors.js';
 import { resolveOpenRouterRuntimeLimits, fetchOpenRouterCatalog } from './openRouter.js';
 import { isOpenRouterUrl } from '../config/serverCore.js';
+import { gatewayCatalogId, probeGateway } from './gateway.js';
 import type { LmStudioModel, RuntimeModelLimits, VllmModel } from '../types.js';
 
 const METADATA_TIMEOUT_MS = 10000;
@@ -164,7 +165,14 @@ async function resolveLimitsUncached(
   configuredContextWindow?: number,
 ): Promise<RuntimeModelLimits> {
   switch (serverType) {
-    case 'vllm': {
+    case 'vllm':
+    case 'umixer': {
+      // The gateway's /v1/models answers in vLLM's shape and fills
+      // max_model_len from the operator's stated contextWindow — the SAME
+      // join this resolver already performs. The one honest difference:
+      // absence means "the operator stated nothing" (the contract forbids
+      // guessing), not "a proxy stripped a field vLLM always sends" — so
+      // the failure message names the gateway's own knob.
       const url = buildEndpoint(serverUrl, 'v1/models');
       const data = await serverListOnce(serverKey(serverType, serverUrl, requestHeaders), () =>
         fetchJsonRaw<{ data?: VllmModel[] }>(url, requestHeaders)
@@ -173,11 +181,15 @@ async function resolveLimitsUncached(
       // base model must resolve here exactly as detectServerType classifies it,
       // or the detector calls the server vLLM while the resolver declares the
       // model "will not be served". LM Studio and Ollama accept their alias in
-      // both halves already.
-      const model = (data.data || []).find((entry) => entry.id === modelId || entry.root === modelId);
+      // both halves already. A umixer wire id may carry the gateway's `:Mode`
+      // suffix; catalog rows never do — compare the catalog half (F1: without
+      // this, every mode-suffixed model reads as "not served" and vanishes
+      // from the picker).
+      const matchId = serverType === 'umixer' ? gatewayCatalogId(modelId) : modelId;
+      const model = (data.data || []).find((entry) => entry.id === matchId || entry.root === matchId);
       if (!model) {
         throw new Error(
-          `vLLM model "${modelId}" is not served: GET ${url} returned no matching entry. ` +
+          `${serverType === 'umixer' ? 'Gateway' : 'vLLM'} model "${modelId}" is not served: GET ${url} returned no matching entry. ` +
           `Fix the served model id or server config - the model will not be served.`
         );
       }
@@ -186,13 +198,22 @@ async function resolveLimitsUncached(
       if (isValidContextWindow(configuredContextWindow)) {
         return { contextWindow: configuredContextWindow };
       }
+      if (serverType === 'umixer') {
+        throw new MissingContextWindowError(
+          `Gateway model "${modelId}" reports no context window: its entry from GET ${url} has no ` +
+          `positive max_model_len. The gateway advertises only what the operator stated and never ` +
+          `invents a number - state "contextWindow" on this model in the gateway settings, or set ` +
+          `the "contextWindow" field on this extension's model entry as the local fallback. ` +
+          `Until one exists, the model will not be served.`
+        );
+      }
       throw new MissingContextWindowError(
         `vLLM model "${modelId}" has no runtime context window: its entry from GET ${url} has no ` +
         `positive max_model_len. vLLM ALWAYS reports max_model_len - it is model config, not ` +
         `optional metadata - so something in front of this server (a gateway, proxy or load ` +
         `balancer) is stripping it. That is a server-side defect to fix at the server. As a ` +
         `workaround, set "contextWindow" on the model entry. If this entry should target a ` +
-        `third-party backend, set "serverType" ('lmstudio' | 'llamacpp' | 'ollama' | 'openrouter') - ` +
+        `third-party backend, set "serverType" ('lmstudio' | 'llamacpp' | 'ollama' | 'openrouter' | 'umixer') - ` +
         `the model will not be served.`
       );
     }
@@ -260,6 +281,13 @@ export async function detectServerType(
 ): Promise<ServerType> {
   if (isOpenRouterUrl(serverUrl)) return 'openrouter';
 
+  // Gateway first: `GET /version` -> `{ name: "umixer" }` is a positive
+  // self-description, strictly stronger evidence than any absence-of-
+  // signature inference below. A bare vLLM answers `{ version }` (no
+  // `name`), every other backend 404s or shrugs — probeGateway swallows
+  // all of that and returns false.
+  if (await probeGateway(serverUrl, requestHeaders)) return 'umixer';
+
   let v1: { data?: VllmModel[] };
   try {
     v1 = await fetchJsonRaw<{ data?: VllmModel[] }>(buildEndpoint(serverUrl, 'v1/models'), requestHeaders);
@@ -308,8 +336,9 @@ export async function detectServerType(
 
   throw new Error(
     `Unsupported server at ${serverUrl}: expected vLLM (/v1/models with max_model_len), ` +
-    `llama.cpp (owned_by "llamacpp"), LM Studio (/api/v1/models with models[].key), or ` +
-    `Ollama (/api/ps with models[]), or OpenRouter (openrouter.ai host). No documented signature matched model "${modelId}".`
+    `llama.cpp (owned_by "llamacpp"), LM Studio (/api/v1/models with models[].key), ` +
+    `Ollama (/api/ps with models[]), Unified Mixers gateway (/version with name "umixer"), ` +
+    `or OpenRouter (openrouter.ai host). No documented signature matched model "${modelId}".`
   );
 }
 

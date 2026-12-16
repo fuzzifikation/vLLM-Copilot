@@ -827,3 +827,52 @@ describe('Model Settings webview — draft guard and keyboard-operable modals', 
     expect(dom.document.querySelectorAll('#dpList input[data-dk="mirostat"]').length).toBe(1);
   });
 });
+
+// A Unified Mixers gateway lists BARE catalog ids in its model list while this
+// extension puts its own `:Mode` suffix on the wire id. Joining the two without
+// stripping the suffix made every mode-suffixed model read as stale — labelled
+// "(inactive)" — and offered the same bare catalog row a second time as an
+// unconfigured stub. On a real vLLM server the whole wire id IS the served id,
+// so a suffixed model there is genuinely not running and must stay marked.
+describe('Model Settings webview — umixer `:Mode` wire ids against bare catalog rows', () => {
+  function modelOptionLabels(server: any): string[] {
+    const dom = new JSDOM(
+      '<!doctype html><body><div id="root"></div>' +
+        '<div class="modal-overlay" id="modal"><div id="modalBody"></div></div></body>',
+      { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://webview.test/' },
+    );
+    (dom.window as any).acquireVsCodeApi = () => ({ postMessage: () => {} });
+    dom.window.eval(choicesScript);
+    dom.window.eval(script);
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'data', servers: [server], selectedServerKey: server.key,
+        selectedModelId: server.models[0].id,
+        knownParams: {}, providersByModel: {}, personalities: [], activePersonalities: {},
+        systemMessageCapture: false,
+      },
+    }));
+    const sel = dom.window.document.getElementById('mSel') as HTMLSelectElement;
+    return [...sel.options].map((o: HTMLOptionElement) => o.textContent ?? '');
+  }
+
+  const gatewayServer = (serverType: string) => ({
+    key: 'srv-k1', serverId: 'entry-1', url: 'http://gateway:8000',
+    serverType, serverModelIds: ['qwen3.8'],
+    models: [{ id: 'qwen3.8:Think', vllmModelId: 'qwen3.8:Think', server: 'entry-1', modelModes: { Think: {} } }],
+  });
+
+  it('does not mark a `:Mode` model inactive nor duplicate its catalog row', () => {
+    const labels = modelOptionLabels(gatewayServer('umixer'));
+    expect(labels).toEqual(['qwen3.8:Think']);
+    expect(labels.join('\n')).not.toContain('(inactive)');
+    expect(labels).not.toContain('qwen3.8 (not configured)');
+  });
+
+  it('still marks a `:Mode` model inactive on a plain vLLM server', () => {
+    // Here the wire id is the served id: `qwen3.8:Think` is genuinely absent,
+    // so the stale marker stands and the bare row remains an unconfigured stub.
+    const labels = modelOptionLabels(gatewayServer('vllm'));
+    expect(labels).toEqual(['qwen3.8:Think (inactive)', 'qwen3.8 (not configured)']);
+  });
+});

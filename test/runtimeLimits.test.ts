@@ -303,7 +303,10 @@ describe('detectServerType', () => {
       () => Promise.resolve(jsonResponse({ data: [{ id: 'm', object: 'model', owned_by: 'org', max_model_len: 8192 }] }))
     );
     expect(await detectServerType('http://test', {}, 'm')).toBe('vllm');
-    expect(fetchSpy).toHaveBeenCalledTimes(1); // first signature hit — no further probes
+    // The /version gateway-name probe answers first (this payload carries no
+    // `name` -> not a gateway), then the positive vLLM signature hits — no
+    // further probes.
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('classifies OpenRouter by host (API base) without probing local signatures', async () => {
@@ -338,7 +341,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://gateway', {}, 'm')).toBe('vllm');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://gateway/v1/models', 'http://gateway/api/v1/models', 'http://gateway/api/ps']);
+    expect(urls).toEqual(['http://gateway/version', 'http://gateway/v1/models', 'http://gateway/api/v1/models', 'http://gateway/api/ps']);
   });
 
   it('classifies llama.cpp from owned_by "llamacpp"', async () => {
@@ -346,7 +349,7 @@ describe('detectServerType', () => {
       () => Promise.resolve(jsonResponse({ data: [{ id: 'm', object: 'model', owned_by: 'llamacpp' }] }))
     );
     expect(await detectServerType('http://test', {}, 'm')).toBe('llamacpp');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // /version (no name) + /v1/models
   });
 
   it('classifies LM Studio via /api/v1/models models[].key shape', async () => {
@@ -358,7 +361,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://test', {}, 'm')).toBe('lmstudio');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://test/v1/models', 'http://test/api/v1/models']);
+    expect(urls).toEqual(['http://test/version', 'http://test/v1/models', 'http://test/api/v1/models']);
   });
 
   it('classifies Ollama via /api/ps {models:[...]} even when owned_by is a username (not "library")', async () => {
@@ -373,7 +376,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://test', {}, 'm')).toBe('ollama');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
+    expect(urls).toEqual(['http://test/version', 'http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
   });
 
   it('continues on 404 for a probe endpoint instead of throwing', async () => {
@@ -385,7 +388,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://test', {}, 'm')).toBe('ollama');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
+    expect(urls).toEqual(['http://test/version', 'http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
   });
 
   it('rejects a 200-invalid-shape signature and keeps probing', async () => {
@@ -401,7 +404,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://test', {}, 'm')).toBe('ollama');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
+    expect(urls).toEqual(['http://test/version', 'http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
   });
 
   it('treats a 200 non-JSON probe body as invalid-signature and keeps probing', async () => {
@@ -414,7 +417,7 @@ describe('detectServerType', () => {
     });
     expect(await detectServerType('http://test', {}, 'm')).toBe('ollama');
     const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
-    expect(urls).toEqual(['http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
+    expect(urls).toEqual(['http://test/version', 'http://test/v1/models', 'http://test/api/v1/models', 'http://test/api/ps']);
   });
 
   it('throws "unsupported server" naming every expected signature when nothing matches', async () => {
@@ -462,10 +465,111 @@ describe('detectServerType', () => {
     });
     await expect(detectServerType('http://test', {}, 'm')).rejects.toThrow(/HTTP 403/);
   });
+
+  it('classifies a umixer gateway from the /version name signature, nothing else probed', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((url: any) => {
+      if (String(url).endsWith('/version')) {
+        return Promise.resolve(jsonResponse({ name: 'umixer', version: '0.0.3', config: '/config' }));
+      }
+      return Promise.resolve(jsonResponse({ data: [{ id: 'm', object: 'model', owned_by: 'lab', max_model_len: 262144 }] }));
+    });
+    expect(await detectServerType('http://gw', {}, 'm')).toBe('umixer');
+    // Positive self-description first — a stated-window gateway would
+    // otherwise masquerade as bare vLLM (its rows carry max_model_len too).
+    const urls = fetchSpy.mock.calls.map((c: any) => String(c[0]));
+    expect(urls).toEqual(['http://gw/version']);
+  });
+
+  it('does not claim umixer for a bare vLLM /version payload (no name field)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((url: any) => {
+      if (String(url).endsWith('/version')) {
+        return Promise.resolve(jsonResponse({ version: '0.11.0' }));
+      }
+      return Promise.resolve(jsonResponse({ data: [{ id: 'm', object: 'model', owned_by: 'org', max_model_len: 8192 }] }));
+    });
+    expect(await detectServerType('http://test', {}, 'm')).toBe('vllm');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('a 401 /version cannot claim the name and falls through to ordinary classification', async () => {
+    // Wrong/no token: the gate answers 401 before routing. The probe cannot
+    // read a name from a locked door — ordinary signatures classify instead.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((url: any) => {
+      if (String(url).endsWith('/version')) {
+        return Promise.resolve(jsonResponse({ error: { message: 'missing or invalid bearer token', type: 'invalid_request_error', code: 401 } }, 401));
+      }
+      return Promise.resolve(jsonResponse({ data: [{ id: 'm', object: 'model', owned_by: 'org', max_model_len: 8192 }] }));
+    });
+    expect(await detectServerType('http://gw', {}, 'm')).toBe('vllm');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
 });
 
 // /v1/models signature detection moved to serverSettingsView.test.ts: the
 // logic merged into resolveDetectedServerType (its only production caller).
+
+// ─── umixer gateway: limits resolution through the governed catalog ───
+
+describe('resolveRuntimeLimits — umixer gateway', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reads the operator-stated window from the gateway /v1/models row', async () => {
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url: any) => {
+      calls.push(String(url));
+      return Promise.resolve(jsonResponse(200, {
+        data: [{ id: 'qwen3.8', object: 'model', created: 0, owned_by: 'Home Lab vLLM', max_model_len: 262144, context_length: 262144 }],
+      }));
+    });
+    const ctx = await resolveRuntimeLimits('umixer', 'http://gw', {}, 'qwen3.8');
+    expect(ctx.contextWindow).toBe(262144);
+    // The gateway catalog is the whole metadata surface — no extra probes.
+    expect(calls).toEqual(['http://gw/v1/models']);
+  });
+
+  it('a :Mode wire id resolves on its bare catalog row (the suffix is the gateway\'s to route)', async () => {
+    // The whole reason a picker model can carry `qwen3.8:Think` on the wire
+    // while every server-side surface speaks `qwen3.8`. Without the shared
+    // strip this lookup misses the row and the preset is dropped from the
+    // picker — the F1 regression, welded shut.
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url: any) => {
+      calls.push(String(url));
+      return Promise.resolve(jsonResponse(200, {
+        data: [{ id: 'qwen3.8', object: 'model', created: 0, owned_by: 'Home Lab vLLM', max_model_len: 262144, context_length: 262144 }],
+      }));
+    });
+    const ctx = await resolveRuntimeLimits('umixer', 'http://gw:8199', {}, 'qwen3.8:Think');
+    expect(ctx.contextWindow).toBe(262144);
+    expect(calls).toEqual(['http://gw:8199/v1/models']);
+  });
+
+  it('applies the configured fallback when the gateway stated no window', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(alwaysReturn(200, {
+      data: [{ id: 'qwen3.8', object: 'model', created: 0, owned_by: 'Home Lab vLLM' }],
+    }) as any);
+    const ctx = await resolveRuntimeLimits('umixer', 'http://gw', {}, 'qwen3.8', 262144);
+    expect(ctx.contextWindow).toBe(262144);
+  });
+
+  it('refuses to invent a window: the error names the gateway knob, not a stripped field', async () => {
+    // The gateway INVENTS NO NUMBERS by contract — absence means the operator
+    // stated nothing, a different truth than a proxy stripping max_model_len.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(alwaysReturn(200, {
+      data: [{ id: 'qwen3.8', object: 'model', created: 0, owned_by: 'Home Lab vLLM' }],
+    }) as any);
+    await expect(resolveRuntimeLimits('umixer', 'http://gw', {}, 'qwen3.8'))
+      .rejects.toThrow(/Gateway model "qwen3.8" reports no context window/);
+  });
+
+  it('a catalog miss is the same loud "not served" as every vLLM-shaped backend', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(alwaysReturn(200, { data: [] }) as any);
+    await expect(resolveRuntimeLimits('umixer', 'http://gw', {}, 'ghost'))
+      .rejects.toThrow(/Gateway model "ghost" is not served/);
+  });
+});
 
 // ─── Short-TTL memo (audit P6-2: per-model probe storms collapse to one) ───
 

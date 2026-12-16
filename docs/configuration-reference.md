@@ -20,7 +20,7 @@ All settings are under `vllm-copilot` in VS Code Settings (`Ctrl+,`, search `vll
 |-------|:-------:|-------------|
 | `id` | - | **Required.** Unique key referenced by each model's `server`. The Add flow generates a slug from the host/port (e.g. `localhost-8000`; colliding slugs get `-2`, `-3`, …). The id is the server's identity (dashboard node, metrics engine, Deep-Dive panel) and its stable write target. |
 | `serverUrl` | - | **Required.** Server URL (OpenAI-compatible). |
-| `serverType` | `vllm` | Backend protocol. `vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter`. **Set automatically by Add Server**, and auto-detected in Model Settings for unconfigured servers. Missing always means `vllm`. Manual third-party entries must set this - the extension never probes at runtime. |
+| `serverType` | `vllm` | Backend protocol. `vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter` \| `umixer`. **Set automatically by Add Server**, and auto-detected in Model Settings for unconfigured servers. Missing always means `vllm`. Manual third-party entries must set this - the extension never probes at runtime. `umixer` is a [Unified Mixers gateway](https://unifiedmixers.org) - an upcoming highly efficient Rust gateway in internal testing - one URL and one bearer token fronting many model servers; each backend behind it appears in the Dashboard as its own card (labeled `… (via <gateway>)`), polled through the gateway's own relay. |
 | `displayName` | - | Optional **server label** shown in the Dashboard tree and the Model Settings server dropdown instead of the raw URL (e.g. `"IT Server for GLM5.2"`). Set with **Rename** (right-click a server node in the Dashboard): the label belongs to exactly the registry entry you right-clicked, so entries sharing one URL (two OpenRouter keys, two gateway tenants) each carry their own. Empty/omitted shows the URL. |
 | `requestHeaders` | `{}` | HTTP headers for this server (auth, routing). **Isolated** - never shared across entries. |
 
@@ -34,7 +34,7 @@ Two entries may share one URL: identity is the URL + sanitized-headers pair, so 
 | `server` | - | **Required.** The `id` of this model's entry in `vllm-copilot.servers`. Models never carry URLs, auth headers, server types, or server labels. A dangling ref (no such entry) makes the model unusable - fix the ref or re-run **Add or Reconfigure Server/Model**. |
 | `provider` | - | ⚡ **OpenRouter only.** The exact provider slug (from `GET /api/v1/models/{id}/endpoints`) to force routing to that provider via `provider: { only: [slug] }`. Use the **Provider** dropdown in Model Settings - never hand-derive. Omitted/empty = Auto. |
 | `routingMode` | `standard` | ⚡ **OpenRouter only.** How OpenRouter sorts/chooses among eligible providers when routing is **Auto** (no `provider` pinned): `standard` (price-weighted load balancing, no suffix), `nitro` (throughput-first + priority tier → wire id `:nitro`), `exacto` (quality/tool-calling-first → wire id `:exacto`). Ignored when a provider is pinned. Set via the **Routing** dropdown in Model Settings. |
-| `vllmModelId` | same as `id` | Actual model ID on the vLLM server (for aliases). |
+| `vllmModelId` | same as `id` | Actual model ID on the vLLM server (for aliases). On a `umixer` gateway server it may carry the gateway's mode suffix (`qwen3.8:Think`) - the gateway resolves the suffix and the catalog never advertises it. |
 | `displayName` | same as `id` | Human-readable name in the model picker. |
 | `family` | auto-detected | Model family (e.g. `qwen3_5`, `llama`). From HuggingFace or extracted from model ID. |
 | `maxOutputTokens` | `4096` | Max tokens per response - a **number**, or an ordered **array** of token counts. An array renders a **second, independent model-picker dropdown** ("Output Length"), decoupled from `modelModes` (behavior): the **first element is the default AND the desired output budget**; entries above the model's clamped ceiling are dropped (if the head drops, the next survivor becomes default). When the dropdown is shown, the user's pick **owns** the request's `max_tokens` - outranking any per-mode/`defaultParams` `max_tokens` - **and is the advertised output budget**: a pick change re-publishes model metadata (same mechanism as mode switches), so a shorter pick grows the advertised prompt budget (context − output). Omit the array (or provide <2 usable values) for no dropdown - there is no auto-derived menu at runtime; the **Add / Auto-Configure flow writes one for every backend** when the output budget exceeds 16384 (a halving ladder down to 16384, default = rung closest to 10% of the window). Preset budgets from `model-configs/` are fitted to the window the server actually reports, so a model card written for 1M context cannot squeeze the prompt on your IT department's 131k host. **Do not combine an array with `max_tokens` in `modelModes`/`defaultParams`:** VS Code delivers the dropdown's default even when untouched, so those values become completely dead config - the picker replaces that layer, it does not merely outrank it. |
@@ -63,6 +63,7 @@ The context window comes from the **backend's own documented endpoint** (never g
 | `serverType` | Endpoint | Field |
 |---|---|---|
 | `vllm` | `GET /v1/models` | matching `data[].max_model_len` |
+| `umixer` | `GET /v1/models` (the gateway catalog) | matching `data[].max_model_len` - filled only when the operator stated a `contextWindow` in the gateway settings; the gateway advertises no number it was not given |
 | `lmstudio` | `GET /api/v1/models` | matching loaded instance `config.context_length`, else `max_context_length` |
 | `llamacpp` | `GET /props?model=<encoded id>` | `default_generation_settings.n_ctx` |
 | `ollama` | `GET /api/ps` | matching `models[].context_length` (model must be loaded) |
@@ -237,7 +238,7 @@ A working chat model - minimum viable config. No modes, no custom params, just a
   {
     "id": "localhost-8000",                            // required; referenced by each model's "server"
     "serverUrl": "http://localhost:8000",              // required
-    "serverType": "vllm",                              // vllm | lmstudio | llamacpp | ollama | openrouter (default vllm)
+    "serverType": "vllm",                              // vllm | lmstudio | llamacpp | ollama | openrouter | umixer (default vllm)
     "displayName": "IT Server for GLM5.2",             // optional Dashboard label (Rename writes this)
     "requestHeaders": {                                // auth/routing; never shared across entries
       "Authorization": "Bearer <your-token>"

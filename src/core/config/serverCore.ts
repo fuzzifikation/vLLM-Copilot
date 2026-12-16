@@ -22,15 +22,23 @@
  * Missing `serverType` ALWAYS means vLLM (intentional product policy — every
  * released configuration is vLLM). Secondary backends are explicit opt-in via
  * the Add Server flow or manual config.
+ *
+ * `umixer` is the Unified Mixers gateway (unifiedmixers/gateway): an
+ * OpenAI-compatible front that owns routing to its own backend registry.
+ * Detection signature `GET /version` → `{ name: "umixer" }`; the self-described
+ * contract lives at `GET /config` (see `backends/gateway.ts`). Its chat plane
+ * speaks the OpenAI-compatible shape; vLLM-only continuation flags
+ * (continue_final_message, add_generation_prompt, colon-continuation retries)
+ * stay gated to vllm because a gateway can front non-vLLM backends.
  */
-export type ServerType = 'vllm' | 'lmstudio' | 'llamacpp' | 'ollama' | 'openrouter';
+export type ServerType = 'vllm' | 'lmstudio' | 'llamacpp' | 'ollama' | 'openrouter' | 'umixer';
 
 /** The enum values above as a runtime array — settings.json is hand-editable,
  *  so validateConfig checks `serverType` against THIS, not against the type
  *  system that stopped existing the moment the user opened the file. Lives in
  *  this leaf because BOTH config.ts and serverRegistry.ts need it at runtime
  *  and neither may import the other (CR-39's normalization choke point). */
-export const KNOWN_SERVER_TYPES: readonly ServerType[] = ['vllm', 'lmstudio', 'llamacpp', 'ollama', 'openrouter'];
+export const KNOWN_SERVER_TYPES: readonly ServerType[] = ['vllm', 'lmstudio', 'llamacpp', 'ollama', 'openrouter', 'umixer'];
 
 /**
  * Ensure the server URL has a valid scheme. If the user types `localhost:8000`

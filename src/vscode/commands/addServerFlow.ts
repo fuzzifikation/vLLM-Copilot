@@ -1,5 +1,6 @@
 /**
- * The generic Add Server / Add Model wizard (vLLM, LM Studio, llama.cpp, Ollama).
+ * The generic Add Server / Add Model wizard (vLLM, LM Studio, llama.cpp, Ollama,
+ * umixer gateway — backend type detected on model add).
  *
  * Registers the server entry, probes it, picks a model, detects the backend,
  * and hands the result to the shared save tail in addServerCore.ts. The
@@ -126,7 +127,7 @@ export function registerAddServerCommand(
   return vscode.commands.registerCommand('vllm-copilot.addServer', async () => {
     const urlInput = await vscode.window.showInputBox({
       title: 'Add Server (1/2)',
-      prompt: 'Enter a server URL (vLLM, LM Studio, llama.cpp, Ollama) to register without a model',
+      prompt: 'Enter a server URL (vLLM, LM Studio, llama.cpp, Ollama, umixer gateway) to register without a model',
       placeHolder: 'https://host:8000',
       ignoreFocusOut: true,
       validateInput: validateServerUrlInput,
@@ -256,7 +257,7 @@ export function registerAddServerModelCommand(
     //    names that model directly (its flow skips the picker).
     const urlInput = await vscode.window.showInputBox({
       title: 'Add or Reconfigure Server/Model (1/2)',
-      prompt: 'Enter a server URL (vLLM, LM Studio, llama.cpp, Ollama), or an openrouter.ai URL - a model-page URL goes straight to that model',
+      prompt: 'Enter a server URL (vLLM, LM Studio, llama.cpp, Ollama, umixer gateway), or an openrouter.ai URL - a model-page URL goes straight to that model',
       placeHolder: 'https://host:8000  ·  https://openrouter.ai  ·  https://openrouter.ai/author/model',
       ignoreFocusOut: true,
       validateInput: validateServerUrlInput,

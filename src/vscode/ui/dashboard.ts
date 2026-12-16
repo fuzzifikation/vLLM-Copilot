@@ -9,6 +9,7 @@ import { resolveModelSettings, findModelConfig, resolveVllmModelId, type ModelCo
 import { normalizeServerUrl, type ServerType } from '../../core/config/serverCore.js';
 import { readModels, readServers } from '../state/configStore.js';
 import { ServerMetrics, getMetricsEngine, emptyMetrics, getPollSettingMs } from './vllmMetrics.js';
+import type { DeepDiveFacts } from './deepDiveView.js';
 import { perMillion, formatUsdRate, type OpenRouterAccount, type OpenRouterCredits, type OpenRouterModelEndpoint } from '../../core/backends/openRouter.js';
 import {
   getLastRequest, getServerUsage, getServerCost, hasServerUsage, onUsageStoreDidChange,
@@ -19,6 +20,7 @@ import {
 import { formatCost, formatCostFine, formatCostRate, formatCostSummary } from '../../core/usage/money.js';
 import { firstEntryById } from '../../core/config/serverRegistry.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
+import { getCachedGatewayTopology, getGatewayTopology, pruneGatewayTopologies, projectGatewayServers, type GatewayConfig } from '../../core/backends/gateway.js';
 
 // ─── Tree Items ──────────────────────────────────────────────────────
 
@@ -136,6 +138,14 @@ class ServerTreeItem extends vscode.TreeItem {
     public readonly serverType?: ServerType,
     displayLabel?: string,
     position: ServerRowPosition = 'middle',
+    /** Virtual gateway-backend card: the `Gw`/`GwNoDive` context-value kind
+     *  hides every registry command (rename/auth/remove/move match only
+     *  `(NoDive|Relay)?`) while a vLLM-shaped relay keeps its Deep-Dive. */
+    public readonly gatewayBackend = false,
+    /** Live connection facts for the Deep-Dive command — set on virtual
+     *  gateway cards only, whose synthetic id resolves to no registry entry.
+     *  VS Code hands THIS item to the command, so the facts ride along. */
+    public readonly deepDiveFacts?: DeepDiveFacts,
   ) {
     const displayName = displayLabel ?? shortUrl(serverUrl);
     // CR-25: the pre-first-poll placeholder means "no data yet", NOT offline.
@@ -201,7 +211,9 @@ class ServerTreeItem extends vscode.TreeItem {
     // A position suffix (Middle/First/Last/Ends) is always appended: the Move
     // Up/Down `when` clauses regex-match it to hide the impossible direction
     // (First hides Move Up, Last hides Move Down, Ends hides both).
-    const kindSuffix = isVllm ? '' : isOpenRouterRelay ? 'Relay' : 'NoDive';
+    const kindSuffix = gatewayBackend
+      ? (isVllm ? 'Gw' : 'GwNoDive')
+      : isVllm ? '' : isOpenRouterRelay ? 'Relay' : 'NoDive';
     this.contextValue = `${state}${kindSuffix}${POSITION_SUFFIX[position]}`;
     // The relay's browsable page is the site root - the stored serverUrl is
     // the API base, not a web page. The 'Open' menu item opens this.
@@ -232,9 +244,10 @@ export class DashboardDndController implements vscode.TreeDragAndDropController<
   readonly dropMimeTypes = [DND_MIME];
 
   handleDrag(source: readonly vscode.TreeItem[], dataTransfer: vscode.DataTransfer): void {
-    // Single-select tree: `source` is just the dragged item.
+    // Single-select tree: `source` is just the dragged item. A virtual
+    // gateway-backend card has no registry row to reorder — it does not drag.
     const item = source[0];
-    if (item instanceof ServerTreeItem) {
+    if (item instanceof ServerTreeItem && !item.gatewayBackend) {
       dataTransfer.set(DND_MIME, new vscode.DataTransferItem(item.serverId));
     }
   }
@@ -243,6 +256,9 @@ export class DashboardDndController implements vscode.TreeDragAndDropController<
     const draggedId = dataTransfer.get(DND_MIME)?.value;
     if (typeof draggedId !== 'string' || !draggedId) return; // external drag or inert source row
     if (target !== undefined && !(target instanceof ServerTreeItem)) return; // child/metric/action row
+    // Dropping onto a virtual gateway card addresses a position that does not
+    // exist in settings order — ignore instead of moving to a guessed slot.
+    if (target?.gatewayBackend) return;
     void vscode.commands.executeCommand('vllm-copilot.moveServer', draggedId, target?.serverId);
   }
 }
@@ -506,7 +522,10 @@ function usageLine(counts: UsageCounts, since?: number): string {
  *  decrement — the poller stops only when the last one is gone, which is why
  *  `refreshSubscriptions` subscribes the new set before retiring the old. */
 type ServerSubscription = {
-  /** Registry entry id — node id, engine key, and what Deep-Dive resolves. */
+  /** Registry entry id — node id, engine key, and what Deep-Dive resolves.
+   *  For a gateway backend card this is the synthetic `{entryId}:{backendId}`
+   *  — it keys the engine and nothing else: registry commands (rename, auth,
+   *  remove, move) are hidden on those rows, see `gatewayBackend`. */
   serverId: string;
   /** Normalized URL, for the shared-URL label suffix only. */
   url: string;
@@ -515,6 +534,14 @@ type ServerSubscription = {
   serverDisplayName?: string;
   metrics: ServerMetrics;
   dispose: () => void;
+  /** True on a virtual card projected from a umixer gateway's topology: the
+   *  row polls a real backend THROUGH the gateway's raw relay, but the id is
+   *  NOT a registry entry — no rename, no auth, no move, no drag. */
+  gatewayBackend?: boolean;
+  /** The gateway entry's headers a virtual card polls with (the relay swaps
+   *  them for the backend's real credentials server-side). Kept so the
+   *  Deep-Dive command gets live facts for an id no registry lookup resolves. */
+  gatewayHeaders?: Record<string, string>;
 };
 
 function disposeAll(subs: ServerSubscription[]): void {
@@ -596,15 +623,24 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
     }
   }
 
+  /** Re-read everything the tree shows (Test & Refresh calls this after it
+   *  drops the gateway topology memo). Hidden means nothing renders, so nothing
+   *  is worth polling: `setVisible(true)` rebuilds the set on the next show. */
+  refresh(): void {
+    if (!this.visible) return;
+    void this.refreshSubscriptions();
+    this.fireTreeUpdate();
+  }
+
   private async refreshSubscriptions(): Promise<void> {
     const epoch = ++this.refreshEpoch;
-    // The replacement set is built out of the tree and installed in one swap
-    // below, so a half-built set is never rendered — and never orphaned either.
-    const next: ServerSubscription[] = [];
+    // Subscriptions are built outside the tree by installSubscriptions() below
+    // and installed in one swap, so a half-built set is never rendered — and
+    // never orphaned either.
     // Deliberately NOT disposing first: disposing drops every engine's refcount,
     // so the cached metrics go with it and the whole tree repaints "Loading" on
-    // every settings edit. The previous set stays live across the await and is
-    // retired below, after the new one exists — an unchanged engine then keeps
+    // every settings edit. The previous set stays live across the awaits and is
+    // retired only after the new one exists — an unchanged engine then keeps
     // refcount >= 1 and its cached reading.
     try {
       const config = await getConfig();
@@ -665,59 +701,204 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
         }
       }
 
-      // One engine, one node, per ENTRY (first-wins per id), in servers[] array
-      // order. The engine registry is keyed by entry id — no hashing, no
-      // grouping, and an Update Auth header change can never orphan a poller.
+      // Gateway scan: virtual backend cards exist ONLY while a registry entry
+      // claims the umixer type — zero fetches, zero objects, zero behavior
+      // change for every other user.
+      const liveGatewayIds = new Set<string>();
+      const gatewayUrlById = new Map<string, string>();
       for (const entry of entriesById.values()) {
-        // Node label from the entry: trimmed, one rule for every backend,
-        // relays included. Whitespace-only never renders.
-        const name = entry.displayName?.trim();
-        const engine = getMetricsEngine(
-          entry.id,
-          entry.serverUrl,
-          entry.requestHeaders,
-          entry.serverType ?? 'vllm',
-          modelIdsByEntry.get(entry.id) ?? [],
-          this.outputChannel,
-          // ?? {} (not undefined): a REMOVED contextWindow field must clear the
-          // engine's stale fallback on the next refresh, not linger.
-          fallbacksByEntry.get(entry.id) ?? {},
-        );
-        let live: ServerSubscription;
-        const sub = engine.subscribe((aggregated) => {
-          // Update cached metrics and schedule a single re-render
-          live.metrics = aggregated;
-          this.fireTreeUpdate();
-        });
-        // Assigned before the callback can ever run: subscribe() only pushes the
-        // callback (its first tick is async), so `live` is never read unset.
-        live = {
-          serverId: entry.id,
-          url: normalizeServerUrl(entry.serverUrl),
-          serverType: entry.serverType,
-          serverDisplayName: name || undefined,
-          metrics: engine.getCachedAggregated() ?? emptyMetrics('Loading…'),
-          dispose: sub.dispose,
-        };
-        next.push(live);
+        if ((entry.serverType ?? 'vllm') !== 'umixer') continue;
+        liveGatewayIds.add(entry.id);
+        gatewayUrlById.set(entry.id, normalizeServerUrl(entry.serverUrl));
       }
-      // Swap, THEN retire the previous set: every engine that survived the edit
-      // now has refcount >= 1 from the new subscription, so disposing the old one
-      // neither stops its poller nor drops its cached reading. Unchanged rows
-      // keep their metrics across a settings edit instead of flashing "Loading".
-      const previous = this.subscriptions;
-      this.subscriptions = next;
-      disposeAll(previous);
-      // Repaint once the nodes exist. fireTreeUpdate() coalesces, so this is
-      // usually folded into the repaint the caller already scheduled — but if
-      // getConfig() resolves later than that microtask, the earlier repaint drew
-      // an empty list and nothing else would repaint until a cycle COMPLETES (up
-      // to the 5s timeout when a server is down).
-      this.fireTreeUpdate();
+      // A gateway removed from the registry must not keep its topology memo
+      // alive behind a reused-or-forgotten id.
+      pruneGatewayTopologies(liveGatewayIds);
+
+      // Gateways whose live `/config` failed with NOTHING remembered. When such
+      // an entry's own poll first reports the gateway ONLINE, its topology is
+      // worth another read — otherwise a dashboard opened before the gateway
+      // booted shows no backend cards until the next settings edit. An entry
+      // leaves the set the moment it fires, so the hook costs at most one reload
+      // per refresh cycle instead of one per poll tick.
+      const coldStartPending = new Set<string>();
+
+      /** The virtual cards one gateway renders from the given topologies. */
+      const cardsFor = (entryId: string, topologies: ReadonlyMap<string, GatewayConfig>) => {
+        const topology = topologies.get(entryId);
+        return topology
+          ? projectGatewayServers(topology, gatewayUrlById.get(entryId) ?? '', modelIdsByEntry.get(entryId) ?? [])
+          : [];
+      };
+
+      /** Everything the card rows depend on, in one string: equal signatures
+       *  mean re-installing would repaint without changing a single row. */
+      const cardsSignature = (topologies: ReadonlyMap<string, GatewayConfig>): string =>
+        [...liveGatewayIds].map(id => `${id}=${JSON.stringify(cardsFor(id, topologies))}`).join('&');
+
+      /** Subscribe every registry entry plus the virtual backend cards of the
+       *  gateways described by `topologies`, install the set in one swap, and
+       *  retire the previous one. `awaitingColdStart` arms the recovery hook on
+       *  those gateways' own engines.
+       *
+       *  One engine and one node per ENTRY (first-wins per id), in servers[]
+       *  array order. The engine registry is keyed by entry id — no hashing, no
+       *  grouping, and an Update Auth header change can never orphan a poller. */
+      const installSubscriptions = (
+        topologies: ReadonlyMap<string, GatewayConfig>,
+        awaitingColdStart: ReadonlySet<string>,
+      ): void => {
+        const next: ServerSubscription[] = [];
+        try {
+          for (const entry of entriesById.values()) {
+            // Node label from the entry: trimmed, one rule for every backend,
+            // relays included. Whitespace-only never renders.
+            const name = entry.displayName?.trim();
+            const isGateway = liveGatewayIds.has(entry.id);
+            const engine = getMetricsEngine(
+              entry.id,
+              entry.serverUrl,
+              entry.requestHeaders,
+              entry.serverType ?? 'vllm',
+              modelIdsByEntry.get(entry.id) ?? [],
+              this.outputChannel,
+              // ?? {} (not undefined): a REMOVED contextWindow field must clear the
+              // engine's stale fallback on the next refresh, not linger.
+              fallbacksByEntry.get(entry.id) ?? {},
+            );
+            let live: ServerSubscription;
+            const sub = engine.subscribe((aggregated) => {
+              // Update cached metrics and schedule a single re-render
+              live.metrics = aggregated;
+              if (isGateway && aggregated.online && awaitingColdStart.has(entry.id)) {
+                // First live reading of a gateway this pass could not describe:
+                // re-read the topology so its backend cards appear now. The
+                // delete goes to the cycle's mutable set, so one reload per pass.
+                coldStartPending.delete(entry.id);
+                void this.refreshSubscriptions();
+              }
+              this.fireTreeUpdate();
+            });
+            // Assigned before the callback can ever run: subscribe() only pushes the
+            // callback (its first tick is async), so `live` is never read unset.
+            live = {
+              serverId: entry.id,
+              url: normalizeServerUrl(entry.serverUrl),
+              serverType: entry.serverType,
+              serverDisplayName: name || undefined,
+              metrics: engine.getCachedAggregated() ?? emptyMetrics('Loading…'),
+              dispose: sub.dispose,
+            };
+            next.push(live);
+            // Virtual backend cards, rendered immediately after their gateway and
+            // polled through the gateway's raw relay (`/servers/{id}/*` answers
+            // the backend's OWN bytes — the ordinary per-type pollers need no
+            // gateway awareness). The gateway's bearer token is the only
+            // credential: the relay swaps it for the backend's real headers
+            // server-side, so these cards carry no secrets of their own.
+            for (const v of cardsFor(entry.id, topologies)) {
+              const virtualId = `${entry.id}:${v.backendId}`;
+              const vEngine = getMetricsEngine(
+                virtualId,
+                v.serverUrl,
+                entry.requestHeaders ?? {},
+                v.serverType,
+                v.modelIds,
+                this.outputChannel,
+                {},
+              );
+              let vLive: ServerSubscription;
+              const vSub = vEngine.subscribe((aggregated) => {
+                vLive.metrics = aggregated;
+                this.fireTreeUpdate();
+              });
+              vLive = {
+                serverId: virtualId,
+                url: normalizeServerUrl(v.serverUrl),
+                serverType: v.serverType,
+                serverDisplayName: `${v.name} (via ${name || entry.id})`,
+                metrics: vEngine.getCachedAggregated() ?? emptyMetrics('Loading…'),
+                dispose: vSub.dispose,
+                gatewayBackend: true,
+                gatewayHeaders: entry.requestHeaders ?? {},
+              };
+              next.push(vLive);
+            }
+          }
+        } catch (err) {
+          // A half-built set is never installed, so nothing else would ever
+          // dispose it. The caller logs; the previous set keeps polling.
+          disposeAll(next);
+          throw err;
+        }
+        // Swap, THEN retire the previous set: every engine that survived the edit
+        // now has refcount >= 1 from the new subscription, so disposing the old one
+        // neither stops its poller nor drops its cached reading. Unchanged rows
+        // keep their metrics across a settings edit instead of flashing "Loading".
+        const previous = this.subscriptions;
+        this.subscriptions = next;
+        disposeAll(previous);
+        // Repaint once the nodes exist. fireTreeUpdate() coalesces, so this is
+        // usually folded into the repaint the caller already scheduled — but if
+        // the config read resolves later than that microtask, the earlier repaint
+        // drew an empty list and nothing else would repaint until a cycle
+        // COMPLETES (up to the 5s timeout when a server is down).
+        this.fireTreeUpdate();
+      };
+
+      // Render what is already remembered BEFORE touching the network, so a
+      // settings edit keeps its backend cards for the whole `/config` round trip
+      // and a slow gateway cannot hold the tree hostage. No cold-start hooks on
+      // this pass: the live read below owns arming them.
+      const cachedTopologies = new Map<string, GatewayConfig>();
+      for (const id of liveGatewayIds) {
+        const cached = getCachedGatewayTopology(id);
+        if (cached) cachedTopologies.set(id, cached);
+      }
+      const cachedSignature = cardsSignature(cachedTopologies);
+      installSubscriptions(cachedTopologies, new Set<string>());
+
+      // Live topologies, one `GET /config` per gateway entry per refresh (not per
+      // poll tick — topology changes when the operator edits the gateway, not
+      // every 15 s), fetched concurrently. A failed read falls back to the last
+      // known shape and always says so in the Output channel: a dead bearer token
+      // would otherwise freeze the cards on stale bytes with no witness anywhere.
+      // The cards do NOT quietly stay green — they poll the relay with that same
+      // bearer token and go OFFLINE on a 401; the warning explains why `/config`
+      // stopped answering.
+      const reads = await Promise.all([...entriesById.values()]
+        .filter(entry => liveGatewayIds.has(entry.id))
+        .map(async entry => [
+          entry.id,
+          await getGatewayTopology(
+            entry.id,
+            gatewayUrlById.get(entry.id) ?? '',
+            entry.requestHeaders ?? {},
+            (message) => this.outputChannel.appendLine(`[WARN] ${message}`),
+          ),
+        ] as const));
+      // The await is a suspension point — same abort discipline as the getConfig
+      // guard. Unlike that guard, this pass already installed real subscriptions,
+      // so the hidden case has to retire them; a newer refresh retires them.
+      if (!this.visible || epoch !== this.refreshEpoch) {
+        if (!this.visible) this.disposeSubscriptions();
+        return;
+      }
+      const freshTopologies = new Map<string, GatewayConfig>();
+      for (const [id, topology] of reads) {
+        if (topology) freshTopologies.set(id, topology);
+        else coldStartPending.add(id);
+      }
+      // Re-install only when the live answer moved the cards or a cold-start hook
+      // needs arming: a healthy gateway with a warm memo changes nothing, and the
+      // rows it already drew keep their metrics untouched.
+      if (cardsSignature(freshTopologies) !== cachedSignature || coldStartPending.size > 0) {
+        installSubscriptions(freshTopologies, coldStartPending);
+      }
+
     } catch (err) {
-      // A half-built set was never installed, so nothing else would ever dispose
-      // it — and the previous set stays, keeping the tree alive and polling.
-      disposeAll(next);
+      // installSubscriptions() disposes its own half-built set, and the previous
+      // set stays installed and subscribed, keeping the tree alive and polling.
       this.outputChannel.appendLine(`[DASHBOARD] refreshSubscriptions failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -752,8 +933,13 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
       const urlCount = new Map<string, number>();
       for (const sub of this.subscriptions) urlCount.set(sub.url, (urlCount.get(sub.url) ?? 0) + 1);
       const urlSeen = new Map<string, number>();
-      const lastIdx = this.subscriptions.length - 1;
-      const servers = this.subscriptions.map((sub, i) => {
+      // Move Up / Move Down move a REGISTRY entry, so their row state counts the
+      // real entries only: virtual gateway-backend cards sit between them and are
+      // never moved.
+      const registryCount = this.subscriptions.filter(s => !s.gatewayBackend).length;
+      const lastRegIdx = registryCount - 1;
+      let regIdx = 0;
+      const servers = this.subscriptions.map((sub) => {
         const n = (urlSeen.get(sub.url) ?? 0) + 1;
         urlSeen.set(sub.url, n);
         const shared = (urlCount.get(sub.url) ?? 1) > 1;
@@ -762,11 +948,31 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
         // suffix, and passing undefined here would make ServerTreeItem fall
         // back to shortUrl — silently dropping a configured display name.
         const label = shared ? `${base} (identity ${n})` : base;
-        // subscription order IS registry order IS display order, so index
-        // arithmetic here is the true row position for the Move menus.
-        const position: ServerRowPosition = lastIdx === 0 ? 'ends'
-          : i === 0 ? 'first' : i === lastIdx ? 'last' : 'middle';
-        return new ServerTreeItem(sub.url, sub.serverId, sub.metrics, sub.serverType, label, position);
+        // Virtual rows get 'middle': their `Gw`/`GwNoDive` context value hides
+        // both Move menus, and 'ends' would lie about siblings they cannot move
+        // past. Real rows count themselves: subscription order IS registry order
+        // IS display order, so this index is their true Move-menu position.
+        const isVirtual = sub.gatewayBackend === true;
+        const position: ServerRowPosition = isVirtual
+          ? 'middle'
+          : lastRegIdx === 0 ? 'ends' : regIdx === 0 ? 'first' : regIdx === lastRegIdx ? 'last' : 'middle';
+        if (!isVirtual) regIdx++;
+        return new ServerTreeItem(
+          sub.url, sub.serverId, sub.metrics, sub.serverType, label, position,
+          sub.gatewayBackend === true,
+          // Virtual rows hand the command their live facts — a registry lookup
+          // of the synthetic id can only fail, and the relay's metrics are the
+          // backend's own, so the panel's vLLM premise holds.
+          sub.gatewayBackend
+            ? {
+                serverId: sub.serverId,
+                serverUrl: sub.url,
+                requestHeaders: sub.gatewayHeaders ?? {},
+                serverType: sub.serverType ?? 'vllm',
+                displayName: sub.serverDisplayName,
+              }
+            : undefined,
+        );
       });
       // Action rows (absorbed from AddServerTreeItem/TestRefreshTreeItem —
       // one construction site each).
@@ -831,11 +1037,13 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
       return [new MetricTreeItem('Error', m.error || 'Connection failed', 'error')];
     }
 
-    // Basic info
+    // Basic info. A gateway answers /version with its own version, not vLLM's,
+    // so the row says which one it is. The value already carries a leading "v"
+    // (e.g. "v0.6.0"), so prepending another "v" would render "vv0.6.0".
     if (m.version) {
-      // vLLM's /version endpoint already returns the version with a leading
-      // "v" (e.g. "v0.6.0"), so prepending another "v" would render "vv0.6.0".
-      items.push(new MetricTreeItem('vLLM Version', m.version, 'server'));
+      items.push(new MetricTreeItem(
+        serverType === 'umixer' ? 'Gateway Version' : 'vLLM Version', m.version, 'server',
+      ));
     }
     // OpenRouter relay: render as a MODEL COLLECTION (Option A). /v1/models is
     // the whole catalog (not "the server's models") and each configured model

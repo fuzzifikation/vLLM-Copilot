@@ -37,6 +37,7 @@ import type { ModelConfig } from '../config/config.js';
 import type { ServerEntry } from '../config/serverRegistry.js';
 import { describeError } from '../shared/errors.js';
 import { listServerModels } from '../backends/runtimeLimits.js';
+import { gatewayCatalogId } from '../backends/gateway.js';
 
 /** `served` = on the list. `absent` = the list demonstrably lacks it.
  *  `unknown` = the answer could not be obtained (or was empty). */
@@ -120,10 +121,16 @@ export async function resolveServedModels(
         const wireId = resolveVllmModelId(model);
         if (!wireId) {
           verdicts.set(configId, { state: 'absent', reason: 'entry carries neither an id nor a vllmModelId' });
-        } else if (servedIds.has(wireId)) {
-          verdicts.set(configId, { state: 'served' });
         } else {
-          verdicts.set(configId, { state: 'absent', reason: `"${wireId}" is not in ${server.serverUrl}'s model list` });
+          // A umixer wire id may carry the gateway's `:Mode` suffix; the catalog
+          // lists bare ids. Compare the catalog half (the suffix is the gateway's
+          // to resolve at request time, not a membership fact).
+          const matchId = serverType === 'umixer' ? gatewayCatalogId(wireId) : wireId;
+          if (servedIds.has(matchId)) {
+            verdicts.set(configId, { state: 'served' });
+          } else {
+            verdicts.set(configId, { state: 'absent', reason: `"${wireId}" is not in ${server.serverUrl}'s model list` });
+          }
         }
       }
     }),

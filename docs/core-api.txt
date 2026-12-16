@@ -518,7 +518,7 @@
   }
 
 ## ServerType
-  type ServerType = 'vllm' | 'lmstudio' | 'llamacpp' | 'ollama' | 'openrouter';
+  type ServerType = 'vllm' | 'lmstudio' | 'llamacpp' | 'ollama' | 'openrouter' | 'umixer';
 
 ## ServerUsage
   interface ServerUsage {
