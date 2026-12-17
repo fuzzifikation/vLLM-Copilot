@@ -652,12 +652,16 @@ describe('a window that activated before the harness existed', () => {
     expect(rows()).toEqual(PITCH_ROWS)
   })
 
-  it('promises the Node version the certified metadata requires', async () => {
+  it('promises the tools it probes and no version of them', async () => {
     await activateHarness(context)
     const [, install] = recorder.treeProvider.getChildren()
-    const stated = String(JSON.parse(readFileSync(path.join(repo, 'dsh', 'dsh.json'), 'utf8')).requiresNode)
-    expect(stated).toMatch(/^>=\d+\.\d+\.\d+$/)
-    expect(String(install.tooltip.value)).toContain(`Node.js ${stated.slice(2)} or newer`)
+    const tooltip = String(install.tooltip.value)
+    expect(tooltip).toMatch(/Node\.js, npm and pnpm/)
+    // The certified requirement is a vendor statement this product quotes in the
+    // prerequisite line and enforces nowhere, so it has no business in a promise
+    // (owner ruling 2026-12-17: never over-guard). A version number appearing
+    // here means a gate came back without the reason it was removed for.
+    expect(tooltip).not.toMatch(/\d+\.\d+/)
   })
 
   it('ignores a window that merely lost focus', async () => {

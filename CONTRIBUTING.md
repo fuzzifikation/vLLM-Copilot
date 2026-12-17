@@ -11,6 +11,11 @@ npm test           # Run test suite
 code .             # Launch VS Code, F5 to debug
 ```
 
+Use the Node line in `.nvmrc` (`nvm use` / `fnm use` read it). It is the version this
+repository's rails were last certified on, and a statement, not a gate: nothing in the
+extension reads it. The editor host runs VS Code's own Node, and the harness runs
+whichever `node` is on your PATH.
+
 ## Project Structure
 
 See the architecture section in [`AGENTS.md`](AGENTS.md) - it's there for a reason.

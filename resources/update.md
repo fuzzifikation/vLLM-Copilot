@@ -4,7 +4,7 @@
 
 The agent harness that used to be a separate extension now lives here. It runs the servers and models you configured in this extension, in a tab, with **no vendor login** - and every request it makes lands in your dashboard totals like any other model. DSH is fully VS Code aware, but still in beta. It is already super usable!
 
-**Open a folder, then press Install DeepSeek Harness…** in the **DeepSeek Harness** section under the **V** icon. It checks Node.js 24.9.0+, `npm` and `pnpm` and names what is missing, downloads the certified harness once (a few minutes; later starts take seconds), and opens the agent. The folder you have open is the project it works on: sessions start there, and its tools read your files and diagnostics and drive your terminal.
+**Open a folder, then press Install DeepSeek Harness…** in the **DeepSeek Harness** section under the **V** icon. It checks that Node.js, `npm` and `pnpm` are on PATH and names what is missing, downloads the certified harness once (a few minutes; later starts take seconds), and opens the agent. The folder you have open is the project it works on: sessions start there, and its tools read your files and diagnostics and drive your terminal.
 
 **Used the DeepSeek Harness Bridge extension? Uninstall it, then reload this window.** Until it is gone, vLLM-Copilot refuses to run its own harness. Nothing of yours is deleted and nothing is migrated: your old sessions stay in the bridge's folder, and the settings were renamed to `vllm-copilot.harness.*`, so set them again.
 

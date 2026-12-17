@@ -1,9 +1,10 @@
 /**
  * The whole prerequisite probe, end to end, against banners a real runtime
- * answers. Only the tool on the other end of the pipe is pretend: the parse, the
- * three-component comparison, the certified floor read and the wording the user
- * sees are the shipped ones. A floor is worthless if a prerelease banner slips
- * past it in production while a unit test of the parser looks the other way.
+ * answers. Only the tool on the other end of the pipe is pretend: the banner
+ * reading, the requirement quoted from the certification, and the wording the
+ * user sees are the shipped ones. Two failure shapes are worth the fixtures: a
+ * node refused because of a number this repo dislikes, and a non-node accepted
+ * because it printed something digit-shaped.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -47,7 +48,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 const { runPreflight } = await import('../../src/vscode/harness/preflight.js')
 
 const tempDirs = []
-/** A certification file carrying the floor these cases are written against. */
+/** A certification file carrying the requirement these cases quote. */
 function metadataDir(requiresNode) {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-banner-'))
   writeFileSync(path.join(dir, 'dsh.json'), JSON.stringify({ pinned: '0.2.2-rc.1', requiresNode }), 'utf8')
@@ -72,37 +73,40 @@ const verdict = async (banner) => {
   return runPreflight(dir)
 }
 
-describe('what the prerequisite probe accepts as a Node version', () => {
-  it('takes the floor itself and every stable release above it', async () => {
-    for (const banner of ['v24.9.0', 'v24.9.1', 'v24.10.0', 'v25.0.0', 'v26.13.0', '24.9.0\n']) {
+describe('what the prerequisite probe makes of a Node banner', () => {
+  it('passes every node it can identify, whatever the certified number says', async () => {
+    // Every one of these ran, so every one passes. The first three are BELOW the
+    // `>=24.9.0` this fixture certifies: npm warns and installs, dsh does not
+    // police its own floor, and an extension that refuses on a vendor's advisory
+    // field is guarding nothing (owner ruling 2026-12-17).
+    for (const banner of ['v22.20.0', 'v24.0.0', 'v24.8.999', 'v24.9.0', 'v24.10.0', 'v25.0.0', 'v26.13.0', 'v24.9.0-rc.1', 'v24.9.0-nightly20260101', '24.9.0\n']) {
       const checks = await verdict(banner)
-      expect(check(checks, 'node').ok, banner).toBe(true)
+      const node = check(checks, 'node')
+      expect(node.ok, banner).toBe(true)
+      expect(node.fix, banner).toBeUndefined()
+      // The certified ask is still on the record, in the same line, for the human
+      // who wants to compare it with what they have.
+      expect(node.summary, banner).toContain('asks >=24.9.0')
     }
     // And it asked a runtime, not a memory.
     expect(tools.calls[0][0]).toBe('execFile')
     expect(tools.calls[0][2]).toBe('--version')
   })
 
-  it('refuses every release below the floor, patch included', async () => {
-    for (const banner of ['v22.20.0', 'v24.0.0', 'v24.8.999']) {
-      const node = check(await verdict(banner), 'node')
-      expect(node.ok, banner).toBe(false)
-      expect(node.summary, banner).toMatch(/needs 24\.9\.0\+$/)
-    }
-  })
-
-  it('refuses a banner that is not a stable triple instead of trusting its prefix', async () => {
-    for (const banner of ['v24.9.0-rc.1', 'v24.9.0-nightly', 'v24.9.0.1', 'v24.9.0garbage', 'electron v20.0.0', '24.9', '']) {
+  it('refuses a banner that is not a node version, and names no version while doing it', async () => {
+    for (const banner of ['v24.9.0.1', 'v24.9.0garbage', 'electron v20.0.0', 'garbage', '']) {
       const node = check(await verdict(banner), 'node')
       expect(node.ok, banner).toBe(false)
       expect(node.summary, banner).toMatch(/answered --version with/)
       expect(node.summary, banner).toContain(banner.trim().slice(0, 8))
-      expect(node.fix, banner).toMatch(/Install Node\.js 24\.9\.0 or newer/)
+      expect(node.fix, banner).toMatch(/Install Node\.js from https:\/\/nodejs\.org/)
+      // The fix must not turn into a version demand on the way out.
+      expect(node.fix, banner).not.toMatch(/24\.9/)
     }
   })
 
   it('still asks npm and pnpm when the Node banner is nonsense', async () => {
-    const checks = await verdict('v24.9.0-rc.1')
+    const checks = await verdict('garbage')
     expect(checks.map((entry) => entry.name).sort()).toEqual(['node', 'npm', 'pnpm'])
     expect(check(checks, 'node').ok).toBe(false)
     expect(check(checks, 'npm').ok).toBe(true)

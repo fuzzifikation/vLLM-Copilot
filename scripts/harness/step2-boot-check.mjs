@@ -60,7 +60,31 @@ const fail = (label, r) => {
   process.exit(1)
 }
 
+/** The dsh version the scratch directory actually holds, or '' when it holds none. */
+function installedDshVersion() {
+  try {
+    return JSON.parse(readFileSync(path.join(work, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8')).version ?? ''
+  } catch {
+    return ''
+  }
+}
+
 if (process.argv.includes('--fresh')) rmSync(work, { recursive: true, force: true })
+// A scratch directory is only a shortcut while it holds the version this run is
+// about to ask for, and nothing on its face says which version that is. So a
+// `--probe` that certified a candidate left the NEXT ordinary run booting that
+// candidate with the certified peer still declared, and dsh's plugin manager
+// answered `Plugin dsh-adapter-vllmc@0.0.4 is incompatible with dsh 0.3.0-rc.4`
+// about a release nobody had asked to test (measured 2026-12-17, and it reads
+// exactly like a real adoption blocker). The installed manifest is the only
+// honest label on the directory, so read it and start clean on a mismatch. The
+// version nobody mentioned stays put, which is the whole point of the directory:
+// `--fresh` on every run would spend a real install per attempt to buy nothing.
+const installed = installedDshVersion()
+if (installed && installed !== DSH_VERSION) {
+  console.log(`scratch holds dsh ${installed}, not ${DSH_VERSION}: starting clean`)
+  rmSync(work, { recursive: true, force: true })
+}
 mkdirSync(work, { recursive: true })
 console.log(`dsh ${DSH_VERSION}${overridden ? ' (DSH_VERSION override, not the certified pin)' : ''}`)
 if (!existsSync(dshBin)) {

@@ -125,12 +125,14 @@ const PITCH = [
 ].join('\n\n');
 
 /**
- * What the install row is actually promising: a probe, then one download. The
- * version is the certified Node floor in `dsh/dsh.json`, and the activation spec
- * compares this sentence against that file, so a new pin cannot leave it behind.
+ * What the install row promises: a probe, then one download. The probe names the
+ * tools it needs and no version of them, so this sentence names no version
+ * either (owner ruling 2026-12-17: never over-guard). The activation spec
+ * compares this sentence against `dsh/dsh.json`, which is how a number that
+ * drifted out of the gate would get caught still promising something.
  */
 const INSTALL_TOOLTIP =
-  'Checks that a model is configured and that Node.js 24.9.0 or newer, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
+  'Checks that a model is configured and that Node.js, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
 
 interface ManifestCommand {
   id: string;

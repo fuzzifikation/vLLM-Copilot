@@ -26,7 +26,7 @@
  * Default capture: .vllm/system-messages.json in this workspace (written by
  * `vllm-copilot.systemMessageCapture` after an Agents-window turn).
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { copilotPromptWording, MARKER_HINT } from './copilot-prompt-wording.mjs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,7 +124,15 @@ const body = Object.entries(first)
   .map(([label, text]) => `# ---- region: ${label} ----\n${text}`)
   .join('\n\n');
 writeFileSync(OUT, header + body + '\n', 'utf8');
-console.log(`Wrote ${path.relative(ROOT, OUT)}: ${Object.keys(first).length} regions from ${entries.length} capture entries`);
+// The date goes to the console and NOT into the generated file on purpose: a
+// reference whose provenance line changes on every run can never be re-generated
+// and compared byte-for-byte, and `git diff` after a re-run being EMPTY is the
+// proof that today's prompt still matches the frozen one. The capture's age is
+// printed where a human reads it, and stays out of the artifact.
+console.log(
+  `Wrote ${path.relative(ROOT, OUT)}: ${Object.keys(first).length} regions from ${entries.length} capture entries` +
+    ` (captured ${new Date(statSync(CAPTURE).mtimeMs).toISOString().slice(0, 10)})`
+);
 for (const [label, text] of Object.entries(first)) {
   console.log(`  ${label}: ${text.length} chars`);
 }

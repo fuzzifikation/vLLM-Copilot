@@ -19,9 +19,6 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "engines": {
-    "node": ">=22"
-  },
   "dependencies": {
     "vllm-copilot-core": "file:../vllm-copilot-core"
   },

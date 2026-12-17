@@ -88,6 +88,10 @@ licenses/
 
 # Repo/build config (not needed at runtime)
 .gitignore
+# The development Node line (see .github/instructions/build-and-test.instructions.md).
+# A version-manager hint for whoever builds this repo; the extension host and the
+# dsh process decide their own runtimes and never read this file.
+.nvmrc
 package-lock.json
 .dependency-cruiser.cjs
 .dependency-cruiser.consumers.cjs

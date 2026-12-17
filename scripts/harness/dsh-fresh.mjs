@@ -12,12 +12,16 @@
  *   latest-only rail called rc.1 current. dsh's semver is decorative; never
  *   trust it silently.
  *
- * `node scripts/harness/dsh-fresh.mjs --probe <version>`
+ * `node scripts/harness/dsh-fresh.mjs --probe <version|tag>`
  *   Certify a candidate WITHOUT adopting: temporarily point the plugin's
  *   dsh-llm peer at that version, re-stage, run the boot check, then restore
- *   every byte. Never writes dsh/dsh.json.
+ *   every byte. Never writes dsh/dsh.json. A dist-tag (`next`, `latest`,
+ *   `alpha`) names the candidate as published today and resolves to the exact
+ *   version it pointed at, which the run prints: upstream ships an rc every day
+ *   or two, and a rail that can only test a number a human copied from the
+ *   registry is a rail nobody runs.
  *
- * `node scripts/harness/dsh-fresh.mjs --adopt <version>`
+ * `node scripts/harness/dsh-fresh.mjs --adopt <version|tag>`
  *   Probe first; on PASS write the pin, the peer and the candidate's Node
  *   requirement permanently. A version that has not streamed through the
  *   harness is not adopted.
@@ -31,7 +35,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describeDshVersion, readPin, readNodeFloor, writePin, assertExact, assertNodeFloor, compareVersions } from './dsh-version.mjs'
+import { describeDshVersion, readPin, readNodeRequirement, writePin, assertExact, assertNodeRequirement, compareVersions } from './dsh-version.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DSH_PKG = '@deepseek-ai/dsh'
@@ -67,12 +71,14 @@ function distTags() {
 
 /**
  * What a candidate says it needs, read from the registry's copy of its own
- * manifest. A candidate whose floor cannot be read, or states it in a form this
- * repo cannot check, is not certified: the product would ship a prerequisite it
- * never verified, and preflight would have nothing honest to compare against.
+ * manifest and kept verbatim. The rail records the vendor's claim beside the pin
+ * so a human can read the two together; nothing here compares it with the
+ * machine (owner ruling 2026-12-17: never over-guard). What is refused is a
+ * candidate that states NOTHING, because a certification with a blank requirement
+ * is the hole that the next reader fills with a guess.
  */
-function declaredNodeFloor(version) {
-  assertExact(version, 'declaredNodeFloor')
+function declaredNodeRequirement(version) {
+  assertExact(version, 'declaredNodeRequirement')
   let doc
   try {
     doc = singleResult(npmView([`${DSH_PKG}@${version}`]), `${DSH_PKG}@${version}`)
@@ -84,7 +90,7 @@ function declaredNodeFloor(version) {
   if (doc.version !== version) {
     throw new Error(`${DSH_PKG}: asked for ${version}, the registry answered ${JSON.stringify(doc.version)}`)
   }
-  return assertNodeFloor(doc.engines?.node, `${DSH_PKG}@${version} engines.node`)
+  return assertNodeRequirement(doc.engines?.node, `${DSH_PKG}@${version} engines.node`)
 }
 
 /**
@@ -113,16 +119,21 @@ function restoreFrom(backups) {
  * peer edit only takes effect once re-staged.
  */
 function probe(version) {
-  // Floor first: reading it costs one registry call, and a candidate that
-  // cannot state it should fail before a staging run and a multi-minute boot.
-  let floor
+  // The requirement first: reading it costs one registry call, and a candidate
+  // that states none should fail before a staging run and a multi-minute boot.
+  let requirement
   try {
-    floor = declaredNodeFloor(version)
+    requirement = declaredNodeRequirement(version)
   } catch (err) {
     console.error(`FAIL: ${err.message} A version whose Node requirement cannot be read is not certified.`)
     return false
   }
-  console.log(`candidate dsh ${version} requires node ${floor}`)
+  // Both numbers on one line, and the machine named alongside: this is the run
+  // whose PASS becomes `dsh/dsh.json`, so the log says which node produced it
+  // rather than refusing to produce one (owner ruling 2026-12-17: never
+  // over-guard). A PASS here is a statement about this machine, and a reader
+  // needs to know what machine that was.
+  console.log(`candidate dsh ${version} requires node ${requirement}; certifying here on node ${process.versions.node}`)
   if (!npmExists(`${LLM_PKG}@${version}`)) {
     console.error(`FAIL: ${LLM_PKG}@${version} is not on npm. dsh and dsh-llm ship in lockstep; refusing to declare a peer that cannot resolve.`)
     return false
@@ -142,20 +153,20 @@ function probe(version) {
       stdio: 'inherit',
       env: { ...process.env, DSH_VERSION: version },
     })
-    return boot.status === 0 ? floor : false
+    return boot.status === 0 ? requirement : false
   } finally {
     restoreFrom(backups)
   }
 }
 
 function adopt(version) {
-  const floor = probe(version)
-  if (!floor) {
+  const requirement = probe(version)
+  if (!requirement) {
     // Reading the standing certification can fail on a tree that predates the
     // requiresNode field, and a failed adoption must report, not crash.
     let stands
     try {
-      stands = `pin stays ${readPin()} (node ${readNodeFloor()})`
+      stands = `pin stays ${readPin()} (node ${readNodeRequirement()})`
     } catch {
       stands = 'the previous certification stands unchanged'
     }
@@ -168,23 +179,36 @@ function adopt(version) {
   // if anything fails between the two writes, the older pin still matches the
   // older certified state instead of a fresh pin pointing at a stale peer.
   setPeer(version)
-  writePin(version, floor)
-  console.log(`\nadopted dsh ${version} (peer ${LLM_PKG}@${version}, node ${floor}).`)
+  writePin(version, requirement)
+  console.log(`\nadopted dsh ${version} (peer ${LLM_PKG}@${version}, requires node ${requirement}, certified on ${process.versions.node}).`)
   console.log('Re-run `npm install` to sync the lockfile, then `npm test`.')
 }
 
 const flagIndex = process.argv.findIndex((a) => a === '--adopt' || a === '--probe')
 if (flagIndex !== -1) {
   const mode = process.argv[flagIndex]
+  const named = process.argv[flagIndex + 1]
   let version
   try {
     // The version continues into `npm view ... --json` under shell:true on
     // Windows: an exact semver here is the only place that can say so, and
     // adopt() passes the same string to setPeer. Guard once, trust everywhere.
-    version = assertExact(process.argv[flagIndex + 1], mode)
-  } catch (err) {
-    console.error(err.message)
-    process.exit(2)
+    version = assertExact(named, mode)
+  } catch {
+    // A dist-tag is a legitimate way to name "whatever upstream shipped today":
+    // rc candidates land every day or two, and demanding the exact number means
+    // this rail can only certify what a human already copied off the registry.
+    // The tag resolves to ONE exact version and the answer is printed, so the
+    // run still certifies a named build and the log says which one it was.
+    const published = distTags()
+    const resolved = published[named]
+    if (!resolved) {
+      const names = Object.keys(published)
+      console.error(`${mode}: expected an exact semver version or a published dist-tag, got ${JSON.stringify(named ?? null)}${names.length ? ` (published: ${names.join(', ')})` : ''}`)
+      process.exit(2)
+    }
+    console.log(`${mode} target "${named}" resolves to ${resolved}`)
+    version = assertExact(resolved, `${mode} dist-tag "${named}"`)
   }
   if (mode === '--adopt') adopt(version)
   else process.exit(probe(version) ? 0 : 1)
@@ -192,24 +216,45 @@ if (flagIndex !== -1) {
 }
 
 // The certification is read BEFORE any registry call, and unreadable means
-// failure: a tree whose mandatory Node requirement is missing or malformed
-// cannot say what its pin demands, so freshness reports that instead of
-// "up to date" against a certification nothing can use. `--adopt` stays the way
-// to write both fields again.
-let certifiedFloor
+// failure: a tree whose mandatory Node requirement is missing cannot say what
+// its pin was certified against, so freshness reports that instead of "up to
+// date" beside a certification with a hole in it. `--adopt` stays the way to
+// write both fields again. This is a completeness check on our own file, not a
+// judgment about the machine running it.
+let certifiedRequires
 try {
-  certifiedFloor = readNodeFloor()
+  certifiedRequires = readNodeRequirement()
 } catch (err) {
   console.error(`FAIL: the certified Node requirement is unreadable (${err.message}).`)
-  console.error('  dsh/dsh.json must carry "requiresNode" as ">=MAJOR.MINOR.PATCH"; repair it with: node scripts/harness/dsh-fresh.mjs --adopt <version>')
+  console.error('  dsh/dsh.json must carry the pinned version\'s own "engines.node" text in "requiresNode"; repair it with: node scripts/harness/dsh-fresh.mjs --adopt <version>')
   process.exit(1)
 }
 const { pinned, overridden } = describeDshVersion()
 const tags = distTags()
-console.log(`${DSH_PKG}: latest=${tags.latest} alpha=${tags.alpha ?? '-'} next=${tags.next ?? '-'} | certified pin=${pinned}${overridden ? ' (DSH_VERSION override active)' : ''} | requires node ${certifiedFloor}`)
+console.log(`${DSH_PKG}: latest=${tags.latest} alpha=${tags.alpha ?? '-'} next=${tags.next ?? '-'} | certified pin=${pinned}${overridden ? ' (DSH_VERSION override active)' : ''} | requires node ${certifiedRequires}`)
 if (overridden) {
   console.log('DSH_VERSION is set: this run certifies a candidate, it does not move the pin.')
   process.exit(0)
+}
+// The other tags, on the record, and printed BEFORE any verdict: when `latest`
+// drifts the run exits 1 below, and the tag upstream ships now
+// (`next`, in the 0.3.0 line) must still be on the record in that same run.
+// Upstream parks releases on `next`/`alpha` for weeks, and a rail that watches
+// only `latest` prints "up to date" while a version nobody looked at sits one
+// tag away (observed 2026-11-14: 0.2.2-rc.3 on `next` while the rail called rc.1
+// current; observed 2026-12-17: rc.4 on `next` invisible behind a drift exit).
+// This is visibility, not red: a prerelease is a prerelease, so it gets a line
+// and a probe command, never a failing exit. Anything already certified is
+// skipped.
+for (const [tag, version] of Object.entries(tags)) {
+  if (tag === 'latest' || !version || version === pinned) continue
+  let exact
+  try {
+    exact = assertExact(version, `registry dist-tag "${tag}"`)
+  } catch {
+    continue // a malformed tag is not worth a canary line
+  }
+  console.log(`${tag} available for a canary: node scripts/harness/dsh-fresh.mjs --probe ${exact}`)
 }
 if (tags.latest === pinned) {
   console.log(`up to date: certified pin equals upstream latest (${pinned})`)
@@ -245,20 +290,4 @@ if (tags.latest === pinned) {
     console.error(`  adopt:  node scripts/harness/dsh-fresh.mjs --adopt ${exactLatest}`)
     process.exit(1)
   }
-}
-// The other tags, on the record. Upstream parks releases on `next`/`alpha` for
-// weeks, and a rail that watches only `latest` prints "up to date" while a
-// version nobody looked at sits one tag away (observed 2026-11-14: 0.2.2-rc.3 on
-// `next` while the rail called rc.1 current). This is visibility, not red: a
-// prerelease is a prerelease, so it gets a line and a probe command, never a
-// failing exit. Anything already certified is skipped.
-for (const [tag, version] of Object.entries(tags)) {
-  if (tag === 'latest' || !version || version === pinned) continue
-  let exact
-  try {
-    exact = assertExact(version, `registry dist-tag "${tag}"`)
-  } catch {
-    continue // a malformed tag is not worth a canary line
-  }
-  console.log(`${tag} available for a canary: node scripts/harness/dsh-fresh.mjs --probe ${exact}`)
 }

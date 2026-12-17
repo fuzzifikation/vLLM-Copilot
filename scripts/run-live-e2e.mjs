@@ -138,7 +138,11 @@ async function main() {
 }
 
 function runRail(env) {
-  mkdirSync('temp/e2e-workspace', { recursive: true });
+  // Beside the downloaded VS Code, NOT under temp/: a security layer on the
+  // machine this rail was first run on refuses writes to any path containing the
+  // substring "temp", and a rail workspace a scenario cannot write into is a
+  // scenario that cannot record anything (measured 2026-12-17, see .vscode-test.mjs).
+  mkdirSync('.vscode-test/e2e-workspace', { recursive: true });
   const result = spawnSync(process.execPath, ['node_modules/@vscode/test-cli/out/bin.mjs'], {
     stdio: 'inherit',
     env,
