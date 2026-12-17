@@ -45,7 +45,7 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 
 ### Key Storage
 - All keys (vLLM API and HTTP headers) sit in plain text in the user's settings, by owner decision. Do not report it as a finding, and do not "fix" it by moving keys to `context.secrets`: that reversal was deliberate. A compromised laptop hands over either store, so secret storage buys only screenshot safety and plaintext stays. Keys may still be redacted from user-visible logs and diagnostics.
-- Keys belong nowhere else and never in the codebase. Find keys or server hostnames in tracked files: stop, inform the user vehemently. User settings are not the codebase.
+- Keys belong nowhere else and never in the codebase. Find keys or server hostnames in tracked files: stop, inform the user vehemently. User settings are not the codebase. `npm run check:leaks` is the machine that enforces this on every tracked file (and the first step of `npm run build`); a documented public site belongs in its `ALLOWED_HOSTS`, in the same commit that names it.
 
 
 ## Where the rest of the law lives

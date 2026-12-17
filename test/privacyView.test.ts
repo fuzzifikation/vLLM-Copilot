@@ -52,7 +52,7 @@ const originals = {
 // ── Prompt-derived canaries (ruling 9): they live INSIDE the measured files ─
 const PROMPT_CANARY = 'PROMPT-canary the hidden instructions'
 const TITLE_CANARY = 'TITLE-canary fix the overlay'
-const SECRET_CANARY = 'sk-SECRET-canary-abcdef'
+const SECRET_CANARY = 'sk-SECRET-canary-abcdef' // leak-scan:allow a fake credential the test proves stays unprinted
 const HOST_CANARY = 'https://seeded-hostname.invalid.example:8443/v1'
 
 /** A pid this machine is not handing out: signal 0 answers "no such process". */

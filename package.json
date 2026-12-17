@@ -1102,6 +1102,7 @@
     "harness:font": "python scripts/harness/build-pill-font.py",
     "validate-webview-js": "node -e \"const fs=require('fs');const path=require('path');const files=fs.readdirSync('resources').filter(f=>f.endsWith('.js'));files.forEach(f=>{try{const code=fs.readFileSync(path.join('resources',f),'utf8');require('vm').createScript(code);console.log('OK: '+f)}catch(e){console.error('FAIL: '+f+': '+e.message);process.exitCode=1}})\"",
     "vendor:choices": "node scripts/vendor-choices.mjs",
+    "check:leaks": "node scripts/leak-scan.mjs",
     "license:check": "license-checker-rseidelsohn --production --excludePrivatePackages --onlyAllow \"MIT;ISC;Apache-2.0;BSD-2-Clause;BSD-3-Clause;CC0-1.0;CC-BY-3.0;BlueOak-1.0.0\"",
     "license:notices": "node scripts/generate-notices.mjs",
     "license:notices:check": "node scripts/generate-notices.mjs --check",
@@ -1113,7 +1114,7 @@
     "dep:graph": "node scripts/dep-graph.mjs",
     "rent": "node scripts/rent-census.mjs",
     "cluster": "node scripts/cluster-census.mjs",
-    "build": "npm run license:check && npm run license:notices:check && npm run validate-webview-js && npm run compile && npm run core:api && npm run dep:check && npm run rent -- --fail-on=dead && npm run test:typecheck && npm test && npm run core:proof && npm run package:vsix",
+    "build": "npm run check:leaks && npm run license:check && npm run license:notices:check && npm run validate-webview-js && npm run compile && npm run core:api && npm run dep:check && npm run rent -- --fail-on=dead && npm run test:typecheck && npm test && npm run core:proof && npm run package:vsix",
     "package:vsix": "node scripts/package-vsix.mjs"
   },
   "devDependencies": {
