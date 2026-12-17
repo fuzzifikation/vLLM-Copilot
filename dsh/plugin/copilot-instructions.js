@@ -168,8 +168,13 @@ export function matchesApplyTo(relPosixPath, globs) {
     let glob = String(rawGlob).trim().replace(/\\/g, '/')
     if (!glob) continue
     if (ALWAYS_ON_GLOBS.has(glob)) return true
+    // A leading `/` anchors the pattern at the repository root. The target is
+    // already root-relative, so the anchor drops and nothing is prepended; keeping
+    // it asked `path.posix` to match `/src/**` against `src/a.ts`, which matches
+    // nothing (measured 2026-12-17).
+    if (glob.startsWith('/')) glob = glob.slice(1)
     // Copilot anchors nothing: `src/**/*.ts` also matches `packages/app/src/a.ts`.
-    if (!glob.startsWith('/') && !glob.startsWith('**/')) glob = `**/${glob}`
+    else if (!glob.startsWith('**/')) glob = `**/${glob}`
     try {
       if (path.posix.matchesGlob(target, glob.toLowerCase())) return true
     } catch {

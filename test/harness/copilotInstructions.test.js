@@ -85,6 +85,17 @@ describe('applyTo matching', () => {
     expect(matchesApplyTo('docs/notes.md', ['src/**/*.ts'])).toBe(false)
   })
 
+  it('anchors a leading slash at the repository root instead of matching nothing', () => {
+    // The target is already root-relative, so the anchor has to drop. With the
+    // slash kept, `path.posix` compared `/src/**` against `src/a.ts` and the file
+    // never activated (measured 2026-12-17).
+    expect(matchesApplyTo('src/a.ts', ['/src/**'])).toBe(true)
+    expect(matchesApplyTo('src/deep/nested/a.ts', ['/src/**'])).toBe(true)
+    expect(matchesApplyTo('packages/app/src/a.ts', ['/src/**'])).toBe(false)
+    expect(matchesApplyTo('README.md', ['/*.md'])).toBe(true)
+    expect(matchesApplyTo('docs/guide.md', ['/*.md'])).toBe(false)
+  })
+
   it('matches case-insensitively, the way core ignores path case', () => {
     expect(matchesApplyTo('SRC/App/Index.TS', ['src/**/*.ts'])).toBe(true)
     expect(matchesApplyTo('src/app/index.ts', ['SRC/**/*.ts'])).toBe(true)

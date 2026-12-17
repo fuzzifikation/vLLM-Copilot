@@ -9,14 +9,36 @@
  * sampling params and headers while dsh's model `compat` stays unset (ruling 6),
  * and that completed requests reach the usage outbox.
  *
+ * It also certifies three of the four seams that fail SOFT. Every plugin seam is
+ * duck-typed (`typeof ctx.x === 'function'`), so an upstream move costs a warning
+ * in a log nobody reads and a product quietly missing a feature; a green boot
+ * meant nothing about them. Now the rail puts a marker through each one it can
+ * reach and reads it back off the wire or off the session log:
+ *
+ *   - the harness VOICE, written into the snapshot's `persona` and expected in the
+ *     assembled system prompt (the `system-prompt/assemble` waterfall);
+ *   - an always-on INSTRUCTION file, written into the scratch project root and
+ *     expected on the wire (our four Copilot instruction locations, the
+ *     frontmatter parse, and the injection);
+ *   - the SUBAGENT model policy, expected as a session event carrying OUR two
+ *     rail models, which is also the only proof here that
+ *     `ctx.llm.listProviders()` / `listModels()` still answer.
+ *
+ * The fourth soft seam, the EDITOR TOOLS, is not reachable from a headless boot:
+ * there is no editor on the other end of the MCP hop. It is certified by
+ * `npm run harness:bridge-check` and by hand, and this rail does not pretend.
+ *
  * Usage: npm run harness:boot-check  (node scripts/harness/step2-boot-check.mjs [--fresh])
- * Requires Node >= 22, npm, pnpm on PATH.
+ * Requires Node >= 22, npm, pnpm on PATH. Reading the session log needs the
+ * `zlib` zstd bindings (Node 24.9+), the same floor the pinned dsh states.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { zstdDecompressSync } from 'node:zlib'
 import { startDemoBackend, startFakeSearchEngine, toolCallChunks } from '../../test/harness/demo-backend.mjs'
+import { COPILOT_INSTRUCTIONS_CHILD_ID, EDITOR_TOOLS_CHILD_ID, copilotInstructionsChildLines } from '../../dsh/shared/overlay.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
 
 const { version: DSH_VERSION, overridden } = describeDshVersion()
@@ -59,6 +81,46 @@ const fail = (label, r) => {
   if (r) console.error('--- stdout\n' + (r.stdout ?? '').slice(-3000) + '\n--- stderr\n' + (r.stderr ?? '').slice(-3000))
   process.exit(1)
 }
+
+/**
+ * Every session log under `<DSH_HOME>/sessions`. dsh writes one
+ * `session.v4.jsonl.zstd` per session in a workspace-keyed folder, and the
+ * scratch home keeps the logs of every previous run, so the rail lists what
+ * exists before the boot and reads only what the boot added.
+ */
+function sessionLogs(dir) {
+  const found = []
+  const walk = (at) => {
+    for (const entry of existsSync(at) ? readdirSync(at, { withFileTypes: true }) : []) {
+      const full = path.join(at, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.jsonl.zstd')) found.push(full)
+    }
+  }
+  walk(dir)
+  return found
+}
+
+/** The events one compressed session log holds. A torn tail line is skipped. */
+function sessionEvents(file) {
+  const events = []
+  for (const line of zstdDecompressSync(readFileSync(file)).toString('utf8').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      // The last line of a log written during a shutdown can be cut. It is never
+      // the line carrying a policy event, which is recorded at session creation.
+    }
+  }
+  return events
+}
+
+/** A message's content as text: a plain string, or OpenAI-style parts. */
+const wireText = (body) =>
+  (body.messages ?? [])
+    .map((m) => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text ?? '').join('') : ''))
+    .join('\n')
 
 /** The dsh version the scratch directory actually holds, or '' when it holds none. */
 function installedDshVersion() {
@@ -107,6 +169,10 @@ const backend = await startDemoBackend({
 const engine = await startFakeSearchEngine()
 const SEARCH_QUERY = 'vllm kv cache offload rail probe'
 const CITED_URL = 'http://127.0.0.1:9/rail-citation'
+// Markers for the two prompt seams. Synthetic on purpose: no real prompt text
+// belongs in a fixture or a log (harness law).
+const PERSONA_MARKER = 'VLLMC-STEP2-PERSONA: the restrained harness voice the rail writes.'
+const INSTRUCTION_MARKER = 'VLLMC-STEP2-INSTRUCTION: the rail owns this instruction file.'
 
 // Turn one asks for the tool, turn two answers with the marker. Both follow-up
 // specs carry the marker so the check below never depends on which request (main
@@ -135,6 +201,12 @@ const snapshot = {
   aux: { 'session-title': { modelId: 'cheap', maxTokens: 64 } },
   maxRetries: 0,
   captureFile: workspaceRec,
+  // The harness voice arrives exactly the way the extension delivers it: a
+  // `persona` field beside the registry. `dsh/plugin/persona.js` reads it per
+  // assembly and writes it into dsh's own persona slots, so if that waterfall hook
+  // moved upstream, the marker below simply stops appearing on the wire - and the
+  // user's chosen voice is silently gone while every other check stays green.
+  persona: { prefix: PERSONA_MARKER },
 }
 const snapDir = path.join(dshHome, 'vllmc')
 mkdirSync(snapDir, { recursive: true })
@@ -178,9 +250,70 @@ try {
   if (!dumped.stdout.includes('editor-open-vllmc')) fail('composed tree missing the editor-open-vllmc bundle row', dumped)
   if (!dumped.stdout.includes('workspace-handoff-vllmc')) fail('composed tree missing the workspace-handoff-vllmc bundle row', dumped)
 
+  // Editor tools are the fourth soft seam, and a headless boot cannot certify them
+  // positively: with no window in the editor phonebook the plugin warns and returns
+  // before registering anything, and a headless stderr carries only dsh's own
+  // diagnostics, so not even that warning arrives here. `harness:bridge-check` owns
+  // the positive proof. What this rail pins is the inverse invariant, that the
+  // composition offers no tool surface nobody is present to answer.
+  if (dumped.stdout.includes(EDITOR_TOOLS_CHILD_ID)) fail('the headless composition mounts editor tools no editor can serve', dumped)
+  if (existsSync(path.join(dshHome, 'vllmc', 'editors'))) fail('an editor phonebook exists in a headless run', null)
+
   const overlay = path.join(work, 'overlay.yml')
   const gen = run(process.execPath, [path.join(root, 'scripts', 'harness', 'generate-overlay.mjs'), '--dump', dumpFile, '--out', overlay, '--model', 'probe'])
   if (gen.status !== 0) fail('overlay generation', gen)
+
+  // The instruction loader rides an AGENT PRESET child in the product's overlay,
+  // and the headless profile this rail boots carries no preset rows at all, so
+  // `buildOverlay` skips the mount (absent rows skip gracefully, by design). That
+  // is why the seam was invisible here: nothing loaded the loader. The rail gives
+  // it the parent it lacks, the profile root, which is the level the adapter's own
+  // sibling rows ride, and takes the row text from the shared composer so it
+  // cannot mount a module name the product does not use.
+  // Skipping the insert when the composition already carries the row matters: two
+  // listeners would each compute `hasBaseline` before either message lands, and the
+  // baseline block would ship to the model twice.
+  if (!readFileSync(overlay, 'utf8').includes(COPILOT_INSTRUCTIONS_CHILD_ID)) {
+    appendFileSync(
+      overlay,
+      // A NEW row in a patch is an `insert:`, the shape the plugin's own
+      // cordis.patch.yml uses for its sibling rows; a bare `- id:` only overrides a
+      // row that exists and is dropped with `patch: entry not found` (measured the
+      // hard way 2026-12-17).
+      `- insert:\n${copilotInstructionsChildLines()
+        .map((line, index) => `${index === 0 ? '    ' : '      '}${line.trimStart()}`)
+        .join('\n')}\n` +
+        // The loader also reads `~/.copilot/instructions` and the personal
+        // `~/.copilot/copilot-instructions.md`. Pointed at the real home, a machine
+        // carrying personal law injects it into a certification run and spends the
+        // repository law's byte budget on it, so the row sends `homeDir` to the
+        // scratch, which holds neither file.
+        `      config:\n        homeDir: ${JSON.stringify(work)}\n`,
+    )
+  }
+
+  // Hermetic project root. The instruction plugin walks UP from the boot's cwd
+  // looking for `.git`, and this scratch sits inside the checkout, so a boot
+  // measured 2026-12-17 came in carrying the developer's own `AGENTS.md`: 10 776
+  // characters of machine law inside a certification run, and no way for the rail
+  // to place a fixture of its own without writing into the repository. Making the
+  // scratch its own git root ends both: the run reads only what the rail writes.
+  if (!existsSync(path.join(work, '.git'))) {
+    const init = run('git', ['init', '--quiet', work])
+    if (init.status !== 0) fail('git init of the scratch workspace', init)
+  }
+  // The instruction seam needs a file the loader will ALWAYS inject. This
+  // repository's own `.github/instructions/*.instructions.md` are every one
+  // glob-scoped (ruling 10: no default `applyTo`), so a `ping` turn that touches
+  // no file injects none of them and the seam stays invisible in a green boot.
+  const instructionDir = path.join(work, '.github', 'instructions')
+  mkdirSync(instructionDir, { recursive: true })
+  writeFileSync(path.join(instructionDir, 'rail.instructions.md'), `---\napplyTo: "**"\n---\n\n${INSTRUCTION_MARKER}\n`)
+
+  // The subagent proof is a session event, so mark the logs that exist NOW and
+  // read only the ones this boot writes.
+  const sessionsRoot = path.join(dshHome, 'sessions')
+  const logsBefore = new Set(sessionLogs(sessionsRoot))
 
   // MUST be async: the wiretap server shares this event loop, and spawnSync
   // would freeze it while the child is trying to call it.
@@ -214,8 +347,38 @@ try {
   if (main.headers['x-vllmc-boot'] !== '1') fail('configured server header did not reach the wire', boot)
   if ('compat' in body) fail('dsh compat leaked into the outbound body (ruling 6 violation)', boot)
 
+  // Soft seam one, the voice: our persona rides dsh's assembled system prompt, so
+  // a moved waterfall shows up as a prompt that simply does not carry it.
+  const systemSeen = (body.messages ?? []).filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n')
+  if (!systemSeen.includes(PERSONA_MARKER)) {
+    fail(`the harness persona never reached the system prompt (marker absent, ${systemSeen.length} chars of system prompt seen)`, { stdout: systemSeen.slice(0, 1500), stderr: boot.stderr })
+  }
+  // Soft seam two, the instructions: ours arrive as a reminder block, in a message
+  // of their own, so the proof is across every recorded body rather than the
+  // system role alone. The harness's own stderr rides along in the failure because
+  // a seam that moved says so there and nowhere else.
+  if (!chat.some((request) => wireText(request.body).includes(INSTRUCTION_MARKER))) {
+    const first = chat[0] ? wireText(chat[0].body) : ''
+    fail('the always-on instruction file never reached the wire (the loader, the frontmatter parse, or the injection moved)', { stdout: first.slice(0, 1500), stderr: boot.stderr })
+  }
+
   const records = existsSync(outboxDir) ? readdirSync(outboxDir).filter((f) => f.endsWith('.json')) : []
   if (records.length === 0) fail('usage outbox received no completed-request record', boot)
+
+  // Soft seam three, the subagent policy: our plugin records the live route list as
+  // a session event when a top-level session is created. Finding our two rail
+  // models in the log this boot wrote proves three things at once - the plugin
+  // registered, `ctx.llm.listProviders()` and `listModels()` still answer on this
+  // dsh build (the surface 0.3.0 says it adjusted), and the authorized routes are
+  // OUR catalog rather than an empty or foreign list.
+  const fresh = sessionLogs(sessionsRoot).filter((f) => !logsBefore.has(f))
+  if (fresh.length === 0) fail('the boot wrote no session log, so nothing here can certify the subagent seam', null)
+  const policy = fresh.flatMap(sessionEvents).find((event) => event.type === 'subagent/model-selection-policy')
+  if (!policy) fail(`no subagent model policy event in the ${fresh.length} session log(s) this boot wrote (the plugin did not register, or the agent/created chain moved)`, null)
+  const routes = (policy.data?.allowedModels ?? []).map((route) => `${route.provider}/${route.model}`)
+  if (!routes.includes('vllmc/probe') || !routes.includes('vllmc/cheap')) {
+    fail(`the authorized subagent routes are not this rail's snapshot catalog (seen: ${routes.join(', ') || 'nothing'})`, null)
+  }
 
   // web_search, end to end through the composition: the row mounted, the provider
   // registered, the tool reached the model, our provider dialed the engine the rail
@@ -260,6 +423,7 @@ try {
   console.log(`       wire body: model=${body.model} temperature=${body.temperature} top_k=${body.top_k}, server header present, compat unset`)
   console.log(`       usage outbox records: ${records.length}`)
   console.log(`       web_search: the vllmc provider dialed the rail engine (${engine.requests.length} request(s)) and the citation came back to the model`)
+  console.log(`       soft seams: persona on the system prompt, an always-on instruction file on the wire, subagent policy authorizing ${routes.length} route(s) (${routes.join(', ')})`)
 } finally {
   await backend.close()
   await engine.close()
