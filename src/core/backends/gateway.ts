@@ -25,8 +25,11 @@ import { describeError } from '../shared/errors.js';
 
 const GATEWAY_PROBE_TIMEOUT_MS = 10_000;
 
-/** The literal `name` a gateway reports at `GET /version`. */
-const GATEWAY_NAME = 'umixer';
+/** The literal `name` a gateway reports at `GET /version`, and the product name
+ *  the Dashboard brands a row with: a version is only ever shown after the URL
+ *  proved it answers to this name, so the label never claims a brand the wire
+ *  did not confirm. */
+export const GATEWAY_NAME = 'umixer';
 
 /** One backend behind the gateway, as `GET /config` describes it — typed to
  *  the consumed fields only (the `LmStudioModel` rule): the raw debug

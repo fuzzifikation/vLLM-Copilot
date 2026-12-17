@@ -417,6 +417,7 @@ Beyond the basics, vLLM request-body parameters give you full request control: `
 | **LM Studio** | ✅ Core | Same as llama.cpp |
 | **Ollama** | ✅ Core | Same as llama.cpp; `tool_choice` values are dropped (the parameter isn't supported by Ollama's API), tool calling itself works |
 | **OpenRouter** | ✅ Managed remote | Fixed endpoint `https://openrouter.ai/api`; host-only detection; model picked from the ~415-model catalog |
+| **Unified Mixers gateway** (`umixer`) | ✅ Core (gateway in internal testing) | One OpenAI-compatible URL and one bearer token fronting many model servers; recognized by the gateway's own `/version` self-description, with each backend behind it shown as its own Dashboard card carrying that backend's real metrics, relayed under `/servers/<id>/`. Support shipped so the gateway's own internal testing can run against this extension |
 
 The backend is auto-detected on Add Server and in Model Settings; set it explicitly per server via the registry entry's `serverType`.
 

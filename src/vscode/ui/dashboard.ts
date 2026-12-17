@@ -23,7 +23,7 @@ import {
 import { formatCost, formatCostFine, formatCostRate, formatCostSummary } from '../../core/usage/money.js';
 import { firstEntryById } from '../../core/config/serverRegistry.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
-import { getCachedGatewayTopology, getGatewayTopology, getGatewayVersion, pruneGatewayTopologies, projectGatewayServers, type GatewayConfig } from '../../core/backends/gateway.js';
+import { GATEWAY_NAME, getCachedGatewayTopology, getGatewayTopology, getGatewayVersion, pruneGatewayTopologies, projectGatewayServers, type GatewayConfig } from '../../core/backends/gateway.js';
 
 // ─── Tree Items ──────────────────────────────────────────────────────
 
@@ -234,6 +234,12 @@ class ServerTreeItem extends vscode.TreeItem {
  *  it or drops from this very tree are never delivered to `handleDrop`;
  *  same-controller drops hand the raw `.value` back verbatim. */
 const DND_MIME = 'application/vnd.code.tree.vllm-copilot.dashboard';
+
+/** Public project page for the gateway row's click. Product documentation, not a
+ *  deployment address (hostnames stay out of this repo), and it belongs with its
+ *  one consumer rather than in the host-neutral core: the wire protocol does not
+ *  care where the website is. */
+const GATEWAY_SITE = 'https://www.unifiedmixers.org';
 
 /**
  * Drag-and-drop reordering of server rows. The payload is only the dragged
@@ -1174,18 +1180,32 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
       return [new MetricTreeItem('Error', m.error || 'Connection failed', 'error')];
     }
 
-    // Reached through a gateway: say which one, and where it lives. The card's
-    // own URL is the relay prefix (`{gateway}/servers/{id}`), not an address
-    // anyone could type — `/config` never discloses the backend's real host, so
-    // the gateway's URL IS the machine you talk to, and this row is the only
-    // honest place in the tree to say it.
+    // Reached through a gateway: say which one, and which entry it answers
+    // through. The card's own URL is the relay prefix (`{gateway}/servers/{id}`),
+    // not an address anyone could type - `/config` never discloses the backend's
+    // real host, so the gateway's URL IS the machine you talk to. That is worth
+    // reading but not worth the label: the tree clips an over-wide item from the
+    // END, so a long URL would eat the brand this row exists to state. Brand,
+    // version when the gateway reported one, then the entry - and the click opens
+    // the project page, because a row that names a product should be able to show
+    // it. The link goes through the view's own openExternal command rather than a
+    // workbench command that merely happens to treat https as external.
     if (gateway) {
-      items.push(new MetricTreeItem(
-        `Gateway: ${gateway.name}`,
-        gateway.version ? `${gateway.url} · v${gateway.version.replace(/^v/, '')}` : gateway.url,
-        'cloud',
-        'This server answers through the gateway above. Requests and telemetry are relayed under its /servers/<id>/ prefix.',
-      ));
+      const via = gateway.version ? ` v${gateway.version.replace(/^v/, '')}` : '';
+      const row = new MetricTreeItem(
+        `Gateway: ${GATEWAY_NAME}${via}: ${gateway.name}`,
+        '',
+        'vm-connect',
+        [
+          'This server answers through the gateway above. Requests and telemetry are relayed under its /servers/<id>/ prefix.',
+          '',
+          `You talk to ${gateway.url}: the gateway never discloses the backend's real address.`,
+          '',
+          `Click to open the ${GATEWAY_NAME} page.`,
+        ].join('\n'),
+      );
+      row.command = { command: 'vllm-copilot.openDashboardWeb', title: GATEWAY_NAME, arguments: [{ webUrl: GATEWAY_SITE }] };
+      items.push(row);
     }
 
     // Basic info. A backend behind a gateway answers /version with its own
