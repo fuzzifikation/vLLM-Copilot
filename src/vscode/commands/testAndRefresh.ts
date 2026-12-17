@@ -8,7 +8,9 @@
 import * as vscode from 'vscode';
 import type { VllmChatModelProvider } from '../copilot/provider.js';
 import { getConfig } from '../state/config.js';
-import { buildEndpoint, findModelConfigIndex, resolveConfigId, resolveServerConfig, resolveVllmModelId, resolveServerType, type ModelConfig } from '../../core/config/config.js';
+import { buildEndpoint, findModelConfigIndex, resolveConfigId, resolveServerConfig, resolveVllmModelId, type ModelConfig } from '../../core/config/config.js';
+// ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md) — delete with the module.
+import { resolveEffectiveServerType } from '../../core/backends/gatewayDetect.js';
 import { patchModelConfig, readModels } from '../state/configStore.js';
 import { isTlsCertificateError, describeError } from '../../core/shared/errors.js';
 import { TLS_CERT_SUGGESTION } from '../copilot/messageConverter.js';
@@ -193,7 +195,7 @@ export function registerTestAndRefreshModelsCommand(
         let serverModels: ServerModelEntry[];
         try {
           serverModels = await listServerModels(
-            resolveServerType(group.models[0], servers),
+            await resolveEffectiveServerType(group.models[0], servers),
             group.serverUrl,
             group.requestHeaders,
           );
@@ -222,7 +224,7 @@ export function registerTestAndRefreshModelsCommand(
             parked.push({ config: model, vllmModelId: '(unnamed)' });
             continue;
           }
-          const modelType = resolveServerType(model, servers);
+          const modelType = await resolveEffectiveServerType(model, servers);
           // A umixer wire id may carry the gateway's `:Mode` suffix; the catalog
           // lists bare ids — match the catalog half, same rule as the resolver.
           const matchId = modelType === 'umixer' ? gatewayCatalogId(vllmModelId) : vllmModelId;
@@ -379,7 +381,7 @@ export function registerTestAndRefreshModelsCommand(
           // IS the truth it serves, and an operator who states no context window
           // for a model did that on purpose. Point at the gateway setting instead
           // of accusing a server-side defect that is not there.
-          const targetType = resolveServerType(target.config, servers);
+          const targetType = await resolveEffectiveServerType(target.config, servers);
           const prompt = targetType === 'umixer'
             ? 'Gateway reported no context window (operator stated none). State "contextWindow" on this model in the gateway settings, or enter a local fallback here.'
             : 'WARNING - server-side defect: vLLM always reports its context window, so a gateway or proxy in front of this server is stripping model metadata. Fix it at the server.';

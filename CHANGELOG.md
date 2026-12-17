@@ -4,6 +4,14 @@
 
 Preparatory support for the Unified Mixers gateway - an upcoming highly efficient Rust gateway fronting several model servers behind one URL and one token. The gateway is in internal testing, so there is nothing to enable here: users not behind one see no change at all.
 
+### Added
+
+- **Manage Gateway Server (umixer).** A gateway renders no Dashboard row of its own - its backend cards replace it - so this Command Palette entry carries what the row's right-click used to own: rename, auth, ordering, and removal (refused while models still reference the entry). Each backend card gains a **Gateway:** row naming the gateway, its URL, and its version; the version row now names the backend that produced the number. The palette entry appears only while a gateway is registered.
+
+### Changed
+
+- **Harness aliases read what a mode sends, not what it is called.** A descriptively named mode whose own parameters send `reasoning_effort: "xhigh"` now gets the `xhigh` label in the Copilot harness automatically - the wire states the rung, the name no longer decides. A default mode no parameter can name is reported for manual mapping instead of passing silently: the harness can only offer rungs it can label, and silence let a thinking model default its thinking to `none` unnoticed.
+
 ## v1.40.8
 
 The Model Selector's quality axes follow the Artificial Analysis index set as of November 2026. AA retired its coding and agentic indices upstream, and their scores now arrive null for every model.

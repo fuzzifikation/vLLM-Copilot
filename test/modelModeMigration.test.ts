@@ -158,6 +158,10 @@ describe('existing model mode migration', () => {
     });
     expect(models[0].defaultMode).toBe('Think (High)');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('it sends reasoning_effort "xhigh"'));
+    // The rename cannot touch the lying name, but the mode's OWN parameters
+    // state the rung, so the harness alias still lands: xhigh reaches the
+    // mode that actually sends xhigh, and the Copilot picker offers it.
+    expect(models[0].copilotHarnessMapping).toEqual({ xhigh: 'Think (High)' });
   });
 
   it('renames known modes, preserves customization and identity, and informs the user', async () => {
@@ -191,6 +195,77 @@ describe('existing model mode migration', () => {
     // "No Think" becomes the effort token itself, so its alias is dead config
     // and goes away; the alias the user actually chose for "max" is kept.
     expect(models[0].copilotHarnessMapping).toEqual({ max: 'Think-General' });
+  });
+
+  it('derives harness aliases from the reasoning_effort each mode sends', async () => {
+    // The Think-Deep trap the rename table deliberately abandoned: the name
+    // promises nothing, but the mode's OWN parameters promise xhigh. Writing
+    // {xhigh: Think-Deep} transcribes what the wire already sends, so the
+    // Copilot harness offers the default again instead of silently dropping
+    // every un-nameable rung and defaulting thinking to none.
+    const deep = { reasoning_effort: 'xhigh', chat_template_kwargs: { enable_thinking: true }, temperature: 1 };
+    const balanced = { reasoning_effort: 'medium', chat_template_kwargs: { enable_thinking: true }, temperature: 1 };
+    const off = { chat_template_kwargs: { enable_thinking: false }, temperature: 0.7 };
+    models = [{
+      id: 'hand-tuned', vllmModelId: 'Custom/Model-9B', server: 'srv',
+      modelModes: { 'Think-Deep': deep, 'Think-Balanced': balanced, none: off },
+      defaultMode: 'Think-Deep', maxOutputTokens: 8192,
+    }];
+    await run();
+    expect(models[0].copilotHarnessMapping).toEqual({ xhigh: 'Think-Deep', medium: 'Think-Balanced' });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('added harness aliases from the reasoning_effort'));
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the none rung from enable_thinking:false when no reasoning_effort is sent', async () => {
+    models = [{
+      id: 'flag-only', vllmModelId: 'Custom/Model-9B', server: 'srv',
+      modelModes: {
+        'Deep-Thinks': { reasoning_effort: 'xhigh' },
+        'Silent-Answers': { chat_template_kwargs: { enable_thinking: false } },
+      },
+      defaultMode: 'Deep-Thinks', maxOutputTokens: 8192,
+    }];
+    await run();
+    expect(models[0].copilotHarnessMapping).toEqual({ xhigh: 'Deep-Thinks', none: 'Silent-Answers' });
+  });
+
+  it('sends an un-derivable default mode to review instead of guessing an alias', async () => {
+    // A pure-sampling default declares no rung, and no parameter proves
+    // which rung its author meant — guessing would put the model in a tier
+    // its request does not send. The entry stays byte-identical; the finding
+    // gets a warning and a review item naming the missing mapping.
+    const coding = { temperature: 0.6 };
+    const off = { chat_template_kwargs: { enable_thinking: false }, temperature: 0.7 };
+    models = [{
+      id: 'behavior-modes', vllmModelId: 'Custom/Model-9B', server: 'srv',
+      modelModes: { 'Think-Coding': coding, none: off },
+      defaultMode: 'Think-Coding', maxOutputTokens: 8192,
+    }];
+    await run();
+    expect(models[0].copilotHarnessMapping).toBeUndefined();
+    expect(update).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Author a copilotHarnessMapping'));
+    expect(vi.mocked(vscode.window.showWarningMessage)).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a rung two modes both claim unaliased', async () => {
+    // Two xhigh-shape modes with different sampling: the picker could not
+    // say which one Extra High picks, so the rung stays unclaimed. The
+    // none alias alone would orphan the still-unnameable default, which the
+    // mapping validator rejects — the whole model stays unchanged for review.
+    models = [{
+      id: 'twice-xhigh', vllmModelId: 'Custom/Model-9B', server: 'srv',
+      modelModes: {
+        Hot: { reasoning_effort: 'xhigh', temperature: 1 },
+        Cold: { reasoning_effort: 'xhigh', temperature: 0.2 },
+        Off: { chat_template_kwargs: { enable_thinking: false } },
+      },
+      defaultMode: 'Hot', maxOutputTokens: 8192,
+    }];
+    await run();
+    expect(models[0].copilotHarnessMapping).toBeUndefined();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Author a copilotHarnessMapping'));
   });
 
   it('re-runs for a release that changed the rename table', async () => {
@@ -329,7 +404,7 @@ describe('existing model mode migration', () => {
     await run();
     expect(models[0].defaultMode).toBe('Think-General');
     expect(models[0].copilotHarnessMapping).toBeUndefined();
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('no matching bundled harness mapping'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Author a copilotHarnessMapping'));
   });
 
   it('retries a failed write and does not repeat a successful migration', async () => {
@@ -353,12 +428,15 @@ describe('existing model mode migration', () => {
     expect(info).not.toHaveBeenCalled();
   });
 
-  it('keeps custom Local-only modes out of the toast on every version bump', async () => {
-    // A modes map with no effort token and no matching bundled preset is a
-    // legitimate Local configuration (model-configs/README.md): the Output
-    // note explains why no harness alias was invented. The version-valued
-    // marker keeps RE-RUNNING the check on every release — that must not
-    // resurrect the warning popup for this unchanged, working setup.
+  it('reports an un-nameable default once and stays quiet on version bumps', async () => {
+    // A modes map whose modes and default name no effort the Copilot harness
+    // can label used to pass with an INFO line because Local renders any name.
+    // That silence is the Think-Deep incident: the Agent Host defaults
+    // thinking to a rung it CAN name — none — while the owner believes the
+    // model thinks by default. So an un-derivable default is now a genuine
+    // review finding; the acknowledged-findings list keeps the promise the
+    // old INFO-only ruling made the only way that does not hide the bug:
+    // once per new finding, never once per release.
     const modes = { 'My Deep Lane': { temperature: 0.9 }, 'Fast Lane': { temperature: 0.3 } };
     models = [{
       id: 'local-custom', vllmModelId: 'acme/local-only', server: 'srv',
@@ -366,21 +444,20 @@ describe('existing model mode migration', () => {
     }];
     withVersion('1.0.0');
     await run();
-    // Honest log level: a Local-only modes map with no preset is a supported
-    // configuration, not a warning — the line is an [INFO] trace.
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('[INFO] Mode migration: model "local-custom" has no matching bundled harness mapping'));
-    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('[WARN] Mode migration: model "local-custom" has no matching bundled harness mapping'));
-    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('default mode "My Deep Lane" names no effort'));
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
     expect(info).not.toHaveBeenCalled();
     expect(models[0].modelModes).toEqual(modes);
     expect(models[0].copilotHarnessMapping).toBeUndefined();
-    expect(globalFlags.get('vllmCopilot.modelModeMigration.reviewed.user')).toEqual([]);
+    expect(globalFlags.get('vllmCopilot.modelModeMigration.reviewed.user')).toEqual([
+      'local-custom|srv|default mode "My Deep Lane" is not selectable in the Copilot harness',
+    ]);
     withVersion('2.0.0');
     log.mockClear();
     await run();
     expect(marker).toBe('2.0.0');
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('no matching bundled harness mapping'));
-    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('default mode "My Deep Lane"'));
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
     expect(info).not.toHaveBeenCalled();
   });
 

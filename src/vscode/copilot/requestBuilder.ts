@@ -29,6 +29,9 @@ export function buildRequest(
   options: vscode.ProvideLanguageModelChatResponseOptions,
   config: VllmConfig,
   output: vscode.OutputChannel,
+  /** ONE-WEEK TEST SCAFFOLDING: session effective backend type (see
+   *  AssembleRequestInput.effectiveServerType). Omitted = stored chain. */
+  effectiveServerType?: import('../../core/index.js').ServerType,
 ): BuildRequestResult {
   // The global `fixEmptyToolParameters` setting (see assembleRequest) is read
   // here because this adapter owns the vscode settings source.
@@ -73,6 +76,7 @@ export function buildRequest(
       toolModeRequired: options.toolMode === vscode.LanguageModelChatToolMode.Required,
       fixEmptyToolParameters,
       advertisedMaxOutputTokens: model.maxOutputTokens,
+      effectiveServerType,
     },
     config,
     output

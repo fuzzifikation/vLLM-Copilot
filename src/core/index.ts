@@ -60,6 +60,11 @@ export {
   resolveVllmModelId,
   validateConfig,
 } from './config/config.js';
+// ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md): the session-
+// effective gateway type. Exported from the probe module, never from
+// config.ts — config imports nothing from backends/ (no-circular gate).
+// Delete these two lines with the module.
+export { resolveEffectiveServerType, serverEntryProbeModel } from './backends/gatewayDetect.js';
 export type { ServerType } from './config/serverCore.js';
 export { KNOWN_SERVER_TYPES, isOpenRouterUrl, normalizeServerUrl, sanitizeRequestHeaders } from './config/serverCore.js';
 export type { EffectiveServer, ServerEntry } from './config/serverRegistry.js';

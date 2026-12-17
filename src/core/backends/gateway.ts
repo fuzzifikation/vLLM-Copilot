@@ -99,6 +99,31 @@ export function gatewayCatalogId(wireId: string): string {
 }
 
 /**
+ * The gateway's `GET /version` self-description, parsed, or `undefined` on any
+ * failure (non-OK, transport, dead listener, bad JSON — never throws). The one
+ * reader of that endpoint: detection and the Dashboard's version label ask the
+ * same URL the same question, so the request, headers, timeout and swallow live
+ * once here instead of twice, where a drift between them would make a gateway
+ * classify one way and display another.
+ */
+async function fetchVersionPayload(
+  serverUrl: string,
+  requestHeaders: Record<string, string>,
+): Promise<{ name?: unknown, version?: unknown } | undefined> {
+  try {
+    const response = await fetch(buildEndpoint(serverUrl, 'version'), {
+      method: 'GET',
+      headers: buildRequestHeaders(undefined, requestHeaders),
+      signal: AbortSignal.timeout(GATEWAY_PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) return undefined;
+    return await response.json() as { name?: unknown, version?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Classify a base URL as a Unified Mixers gateway by its self-description.
  * One authenticated `GET /version`: `{ name: "umixer" }` claims the type.
  * Anything else — a bare vLLM's `{ version }`, a 404, a 401 from an
@@ -106,18 +131,24 @@ export function gatewayCatalogId(wireId: string): string {
  * this is a classifier, and the caller's ordinary probes remain the verdict.
  */
 export async function probeGateway(serverUrl: string, requestHeaders: Record<string, string> = {}): Promise<boolean> {
-  try {
-    const response = await fetch(buildEndpoint(serverUrl, 'version'), {
-      method: 'GET',
-      headers: buildRequestHeaders(undefined, requestHeaders),
-      signal: AbortSignal.timeout(GATEWAY_PROBE_TIMEOUT_MS),
-    });
-    if (!response.ok) return false;
-    const payload = await response.json() as { name?: unknown };
-    return payload?.name === GATEWAY_NAME;
-  } catch {
-    return false;
-  }
+  return (await fetchVersionPayload(serverUrl, requestHeaders))?.name === GATEWAY_NAME;
+}
+
+/**
+ * Read a gateway's own version for display. A gateway answers
+ * `{ name: "umixer", version }`, and only that shape counts: a bare vLLM's
+ * `{ version }` has no `name`, so its version is never presented as a gateway's.
+ * One cheap request per Dashboard refresh (not per poll tick), undefined on any
+ * failure — the row simply omits it.
+ */
+export async function getGatewayVersion(
+  serverUrl: string,
+  requestHeaders: Record<string, string> = {},
+): Promise<string | undefined> {
+  const payload = await fetchVersionPayload(serverUrl, requestHeaders);
+  return payload?.name === GATEWAY_NAME && typeof payload.version === 'string'
+    ? payload.version
+    : undefined;
 }
 
 async function fetchGatewayConfig(

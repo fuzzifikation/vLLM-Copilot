@@ -47,6 +47,7 @@ Backlog note (not a finding): `test/webviewContract.test.ts` honestly scopes its
 - Group provider discovery metadata fetches per server instead of per model.
 - `requestBuilder` runs `resolveServerType` + `resolveServerConfig` (two resolver passes for one entry); mergeable into one resolved object. Waived as structural taste unless a third caller appears ("could be one helper" is not "should be one helper").
 - Backend descriptor table, migration rails, typed error taxonomy: see the build triggers in `feature-ideas.md`. None of the triggers has fired.
+- umixer rollout switch (session-effective gateway type for untyped entries, so a backend can be swapped to a gateway behind teammates' backs and back again): one-week test scaffolding, plan in [umixer-rollout-switch.md](./umixer-rollout-switch.md). Deleted wholesale when the test ends — doc and this line go in that same commit.
 - General UI or module rewrites around Model Settings / OpenRouter onboarding. Prefer targeted behavior fixes.
 - Sanitized export for opt-in local logs. Raw local diagnostic logs are an accepted expert feature.
 

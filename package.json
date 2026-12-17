@@ -232,6 +232,12 @@
         "category": "vLLM-Copilot"
       },
       {
+        "command": "vllm-copilot.manageGatewayServer",
+        "title": "Manage Gateway Server (umixer)",
+        "category": "vLLM-Copilot: Utilities",
+        "enablement": "vllm-copilot.hasUmixerGateway"
+      },
+      {
         "command": "vllm-copilot.moveServer",
         "title": "Move Server",
         "category": "vLLM-Copilot"
@@ -405,6 +411,10 @@
         {
           "command": "vllm-copilot.renameServer",
           "when": "false"
+        },
+        {
+          "command": "vllm-copilot.manageGatewayServer",
+          "when": "vllm-copilot.hasUmixerGateway"
         },
         {
           "command": "vllm-copilot.moveServer",

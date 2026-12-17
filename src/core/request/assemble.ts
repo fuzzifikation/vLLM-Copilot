@@ -84,6 +84,13 @@ export interface AssembleRequestInput {
   fixEmptyToolParameters: boolean;
   /** Advertised output-budget clamp: `model.maxOutputTokens` on the Copilot path. */
   advertisedMaxOutputTokens: number;
+  /**
+   * ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md): the session
+   * effective backend type from `resolveEffectiveServerType`, when the caller
+   * resolved one. Undefined = use the stored chain (`resolveServerType`) —
+   * every pre-existing caller behaves exactly as before.
+   */
+  effectiveServerType?: ServerType;
 }
 
 /**
@@ -190,7 +197,9 @@ export function assembleRequest(
 
   // Backend type for this model's entry, resolved ONCE — every consumer below
   // (provider pinning, routing mode, transport config) asks the same question.
-  const serverType = resolveServerType(override, servers);
+  // The session probe may upgrade an UNtyped entry to 'umixer' (scaffolding;
+  // see AssembleRequestInput.effectiveServerType).
+  const serverType = input.effectiveServerType ?? resolveServerType(override, servers);
 
   // OpenRouter uses session_id for sticky provider routing and cache affinity;
   // the private `_conversationId` key was stripped by the entry adapter and is

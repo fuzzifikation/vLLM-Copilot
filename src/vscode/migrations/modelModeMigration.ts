@@ -28,6 +28,64 @@ function extensionVersion(context: vscode.ExtensionContext): string | undefined 
 
 const REASONING_CONTROL_KEYS = ['reasoning_effort', 'chat_template_kwargs', 'reasoning'] as const;
 
+/**
+ * The `reasoning_effort` string a mode sends on the wire after the params
+ * layering (top-level or `chat_template_kwargs`), exactly as authored —
+ * `no_think` included — or undefined when the mode names no effort at all.
+ * Shared by the rename promise test and the alias inference below: names
+ * lie, parameters do not.
+ */
+function sentReasoningEffort(model: ModelConfig, name: string): string | undefined {
+  const params = resolveRequestParams(model, name);
+  const kwargs = params.chat_template_kwargs;
+  const raw = typeof params.reasoning_effort === 'string'
+    ? params.reasoning_effort
+    : kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs)
+      ? (kwargs as Record<string, unknown>).reasoning_effort
+      : undefined;
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+/**
+ * Harness aliases derived from what each mode SENDS, never from its name.
+ * `reasoning_effort` is the vLLM contract: a mode that sends `"xhigh"` IS
+ * the xhigh rung whatever it is called — the same promise test the rename
+ * pass applies before it renames. `no_think` is vLLM's own none. A mode that
+ * declares no effort but sets `enable_thinking: false` is the none rung: the
+ * template emits no thinking tokens, exactly what none promises. Modes that
+ * declare nothing (pure sampling behavior) get nothing — `Think-Deep` means
+ * xhigh on one model and high on another, so the name guess stays banned
+ * (AGENTS.md ruling) and the finding goes to manual review instead. A rung
+ * two modes both claim stays unaliased (the picker could not say which one
+ * it picked), and a rung already worn as a mode name needs no alias.
+ */
+function inferHarnessAliases(model: ModelConfig): Record<string, string> {
+  const modes = model.modelModes ?? {};
+  const aliases: Record<string, string> = {};
+  const ambiguous = new Set<string>();
+  for (const name of Object.keys(modes)) {
+    if (isCopilotHarnessEffort(name)) continue;
+    const raw = sentReasoningEffort(model, name);
+    let rung = raw === 'no_think' ? 'none'
+      : typeof raw === 'string' && isCopilotHarnessEffort(raw) ? raw : undefined;
+    if (rung === undefined && raw === undefined) {
+      const kwargs = resolveRequestParams(model, name).chat_template_kwargs;
+      if (kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs)
+        && (kwargs as Record<string, unknown>).enable_thinking === false) {
+        rung = 'none';
+      }
+    }
+    if (!rung || Object.hasOwn(modes, rung) || ambiguous.has(rung)) continue;
+    if (Object.hasOwn(aliases, rung)) {
+      delete aliases[rung];
+      ambiguous.add(rung);
+      continue;
+    }
+    aliases[rung] = name;
+  }
+  return aliases;
+}
+
 /** Offline identifier/mapping migration; only exact known old preset controls are repaired. */
 export async function maybeRunModelModeMigration(
   context: vscode.ExtensionContext,
@@ -102,14 +160,8 @@ export async function maybeRunModelModeMigration(
         // old "Think-High" sends reasoning_effort "xhigh"; renaming it to
         // "high" would put that model in the wrong effort tier.
         if (current !== name && isCopilotHarnessEffort(current)) {
-          const params = resolveRequestParams(model, name);
-          const kwargs = params.chat_template_kwargs;
-          const raw = typeof params.reasoning_effort === 'string'
-            ? params.reasoning_effort
-            : kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs)
-              ? (kwargs as Record<string, unknown>).reasoning_effort
-              : undefined;
-          const sent = raw === 'no_think' ? 'none' : typeof raw === 'string' ? raw : undefined;
+          const raw = sentReasoningEffort(model, name);
+          const sent = raw === 'no_think' ? 'none' : raw;
           if (sent && sent !== current) {
             output.appendLine(`[INFO] Mode migration: model "${model.id}" keeps mode "${name}" — it sends reasoning_effort "${raw}", not "${current}".`);
             return name;
@@ -204,15 +256,45 @@ export async function maybeRunModelModeMigration(
             updated.copilotHarnessMapping = mapping;
             modelChanged = true;
           }
-        } else if (!Object.keys(updated.modelModes ?? {}).some(isCopilotHarnessEffort)) {
-          // A Local-only modes map with no matching preset is a LEGITIMATE
-          // configuration (model-configs/README.md): Local always shows every
-          // mode by name, and the preset contract deliberately refuses to
-          // invent aliases for custom modes. The Output line is the honest
-          // trace of why nothing was added — deliberately NOT a review item,
-          // so a version-bump re-run cannot toast about this unchanged,
-          // working setup on every extension update.
-          output.appendLine(`[INFO] Mode migration: model "${model.id}" has no matching bundled harness mapping; no mapping was invented.`);
+        } else {
+          // No bundled mapping exists to adopt (or no preset matches at all):
+          // derive aliases from the parameters each mode sends instead. This
+          // is the case the rename table deliberately abandoned — `Think-Deep`
+          // names no rung, but the mode's OWN parameters state one, so the
+          // aliases below transcribe the wire instead of guessing. The old
+          // pass tested only "does any mode wear a rung name", which hid the
+          // real invariant: the Copilot harness can only offer (and default
+          // to) rungs it can name, so what matters is the DEFAULT. An
+          // un-derivable default is exactly how a thinking model silently
+          // woke up brain-dead with thinking defaulted to none, and now goes
+          // to review instead of staying silent.
+          const aliases = inferHarnessAliases(updated);
+          const candidate = { ...updated, copilotHarnessMapping: aliases };
+          const checked = readCopilotHarnessMapping(candidate);
+          if (!checked.warning && checked.effortByMode.size > 0) {
+            updated.copilotHarnessMapping = aliases;
+            modelChanged = true;
+            const derived = Object.entries(aliases).map(([effort, name]) => `${effort} → "${name}"`).join(', ');
+            output.appendLine(`[INFO] Mode migration: model "${model.id}" added harness aliases from the reasoning_effort each mode sends: ${derived}.`);
+          } else {
+            const modesNow = updated.modelModes ?? {};
+            const defaultName = updated.defaultMode && Object.hasOwn(modesNow, updated.defaultMode)
+              ? updated.defaultMode
+              : Object.keys(modesNow)[0];
+            if (defaultName && !isCopilotHarnessEffort(defaultName)) {
+              output.appendLine(`[WARN] Mode migration: model "${model.id}" default mode "${defaultName}" names no effort it sends and no alias covers it; the Copilot harness cannot offer it and defaults thinking to another rung. Author a copilotHarnessMapping for it.`);
+              reviewItem(`default mode "${defaultName}" is not selectable in the Copilot harness`);
+            } else if (Object.keys(modesNow).some(name => !isCopilotHarnessEffort(name))) {
+              // A Local-only modes map with no matching bundled preset stays a
+              // LEGITIMATE configuration (model-configs/README.md): Local shows
+              // every mode by name, and the contract still refuses to invent
+              // aliases a mode's parameters do not state. The Output line is
+              // the honest trace of why nothing was added — deliberately NOT a
+              // review item, so a version-bump re-run cannot toast about this
+              // unchanged, working setup on every extension update.
+              output.appendLine(`[INFO] Mode migration: model "${model.id}" has no matching bundled harness mapping; no mapping was invented.`);
+            }
+          }
         }
       }
       if (modelChanged) {

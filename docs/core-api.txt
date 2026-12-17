@@ -23,6 +23,7 @@
       toolModeRequired: boolean;
       fixEmptyToolParameters: boolean;
       advertisedMaxOutputTokens: number;
+      effectiveServerType?: ServerType;
   }
 
 ## AttemptCompletionEvent
@@ -839,6 +840,9 @@
 ## resolveConfigId
   function resolveConfigId(override: ModelConfig | undefined): string | undefined;
 
+## resolveEffectiveServerType
+  function resolveEffectiveServerType(model: ModelConfig | undefined, servers: ServerEntry[]): Promise<ServerType>;
+
 ## resolveMaxTokensForRequest
   function resolveMaxTokensForRequest(override: ModelConfig | undefined, selectedMode: string | undefined, modelMaxOutputTokens: number, pickerTokens?: number): number;
 
@@ -886,6 +890,9 @@
 
 ## sanitizeUsage
   function sanitizeUsage(u: WireUsage): WireUsage;
+
+## serverEntryProbeModel
+  function serverEntryProbeModel(entry: ServerEntry): ModelConfig;
 
 ## syncBundledPersonalities
   function syncBundledPersonalities(dirs: PersonalityDirs): Promise<{

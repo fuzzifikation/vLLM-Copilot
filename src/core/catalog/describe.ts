@@ -39,10 +39,11 @@ import {
   normalizePickerTokens,
   resolveModelSettings,
   resolveServerConfig,
-  resolveServerType,
   resolveVllmModelId,
   type ModelConfig,
 } from '../config/config.js';
+// ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md) — delete with the module.
+import { resolveEffectiveServerType } from '../backends/gatewayDetect.js';
 import type { ServerType } from '../config/serverCore.js';
 import type { ServerEntry } from '../config/serverRegistry.js';
 import { describeError } from '../shared/errors.js';
@@ -289,7 +290,9 @@ export async function describeModels(
     const presetId = resolveConfigId(override) ?? '';
     const vllmModelId = resolveVllmModelId(override);
     const serverConfig = resolveServerConfig(override, servers);
-    const serverType = resolveServerType(override, servers);
+    // ONE-WEEK TEST SCAFFOLDING: session effective type (docs/umixer-
+    // rollout-switch.md). Memoized; entries with a stored type never probe.
+    const serverType = await resolveEffectiveServerType(override, servers);
 
     // A model whose server ref does not resolve is unreachable - drop it from
     // the picker (settings remain the configured inventory) and say why.

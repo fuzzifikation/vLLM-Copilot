@@ -1,6 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06 **Updated:** 2026-12-14 (added the Spider Weight Picker - parked by its own proposal, the same day the Model Selector blend was retired in v1.40.8). Previous sweep 2026-10-01: shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06 **Updated:** 2026-12-17 (added the dsh 0.3.0 adoption entry under Architecture, from a release-by-release read of the upstream 0.3.0 line). Previous update 2026-12-14 (added the Spider Weight Picker - parked by its own proposal, the same day the Model Selector blend was retired in v1.40.8). Previous sweep 2026-10-01: shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -413,3 +413,49 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 **Build trigger:** the next real fix that touches the error path anyway. Not worth its own expedition.
 
 **Priority:** P3. **Effort:** Low, but spread across the transport boundary and its three consumers.
+
+## 📊 Per-backend Last Request and Token Usage behind a umixer gateway
+
+**Category:** Dashboard (umixer) **Status:** Open, blocked on the gateway.
+
+**Problem:** the gateway entry is the request target, so the usage ledger keys every request through it by URL (`core/usage/ledger.ts`). The Dashboard shows each backend behind the gateway as its own card and no longer shows the gateway itself, so the one place that would display Last Request and Token Usage for that traffic has no row: the counters exist, they are just filed under a URL the tree never renders. Merging the gateway total onto every card would show three numbers about three machines that are true of exactly one of them.
+
+**Idea:** give the relay per-backend request telemetry, and the existing pollers fill the cards with no new dashboard code. Two shapes worth asking the gateway for:
+
+1. `GET /servers/{id}/metrics` answering the backend's own Prometheus text (the raw relay already passes `/health` and `/v1/models` through). If that works today, vLLM-backed cards already carry real queue and cache numbers, and a per-server request counter is a gateway-side change alone.
+2. A gateway-side per-backend usage endpoint (requests, prompt/completion tokens) the extension folds into the ledger with `recordExternalRequest`, the handoff built for traffic that arrives outside our own completion path.
+
+**Build trigger:** the gateway exposes either shape. Until then nothing client-side can attribute the traffic honestly, and a merged guess on a card is worse than an absent row.
+
+**Priority:** P3. **Effort:** Low client-side once the endpoint exists (a fetch plus a `recordExternalRequest` fold); the real work is upstream.
+
+## 🧗 Adopt dsh 0.3.0: migrate the plugin bundle to the new extension APIs
+
+**Category:** Architecture (upstream tracking, user-facing payoff) **Status:** Open, scheduled by drift. Owner direction 2026-12-17: adopt soon, not immediately.
+
+**Problem (measured 2026-12-17):** `npm run harness:fresh` exits 1 with `DRIFT: upstream latest "0.3.0-rc.3" != certified pin 0.2.2-rc.5`. The wait-for-stable instinct is void here: DeepSeek publishes no non-prerelease line, so `latest` has been an rc since November and moved twice in five days (alpha.1 Dec 11, rc.1 Dec 12, rc.2 Dec 14, rc.3 Dec 16). Staying on 0.2.2-rc.5 is now a decision with a price, not a neutral default: every upstream fix since Nov 18 accrues only on the new line.
+
+**What users gain (from the English changelogs of alpha.1 and rc.1-rc.3, read in full):**
+
+- MCP/CLI connector management with **import from Codex and Claude Code**, plus on-demand MCP tool loading. Cheapest adoption win in the release: configs users already have arrive without hand-editing profile YAML, and deferred tool schemas protect context headroom, which matters when the model is local and the window is not free.
+- Subagent conversations match main ones: image attachments, per-subagent model switching, clearer parent/child attribution. Stacks on our any-to-any policy (`dsh/plugin/subagent-models.js`).
+- Worktrees and local changes become a real git surface: stage and commit in workspace-write mode, create from remote branches with custom names or after the first message, view other branches. That surface is the argument for using the harness daily instead of Copilot.
+- Trajectory shows system-instruction updates **by source**, with the prompt in effect and which tools were added or removed. Users can finally see what a persona did to the prompt natively, which serves ruling 11 instead of working around it.
+- A broad performance pass: session init and streaming updates, long-conversation scrolling, workspace file search, lower memory, plus fixed `read`/`glob` memory retention. Our default door is a webview over their bus, so this is latency our users feel through our proxy hop, bought for zero code.
+- Compaction summaries previewable in the sidebar; side conversations via `/side`; experimental session auto-resume and Timeline plugins; plugin market accepts Git repos including private ones.
+- Adapter reliability on the family our GitHub Copilot BYOK door rides: pi-ai at 1.9.0, image tokens estimated during compaction and tool retention, gateway-relayed errors no longer misclassified as non-retryable, invalid tool arguments retried instead of ending the turn.
+- Settings save now works for entries overridden by a home patch. That was our overlay's bug class: `cordis.patch.yml` rows used to make the UI unable to save.
+
+**What it costs:** the 0.3.0 line rewrites the plugin APIs our six host rows stand on, each one announced as needing migration - tool executors replaced by composable Native/PTC registries (`dsh/plugin/editor-tools.js`), `agent-loop` factory and declarative `agents` config removed, Session lifecycle/data-state/frontend split with `Session.create` deprecated (`dsh/plugin/editor-open.js` patches `sessionController`), model catalog and default-model init interfaces adjusted (`resolveModel`, `ctx.llm.listProviders()` / `listModels()`), system prompt rebuilt after compaction with per-source incremental updates (`dsh/plugin/persona.js` hooks the `system-prompt/assemble` waterfall), error codes renamed (`dsh/plugin/adapter.js` translates into dsh's taxonomy), file editing switched to `apply_patch`, Python PTC removed. Upstream ships a `dsh-upgrade-plugin` skill to repair casualties, which tells you they expect them.
+
+**The soft-failure trap:** the bundle guards its seams duck-typed (`typeof ctx.x === 'function'`), so a moved API fails *soft*. An unmounted persona or dead editor tools logs a warning and ships upstream-default behavior. No compile error, no failing build, just a product quietly worse than plain dsh. The boot check is mandatory because a green `npm test` proves nothing here.
+
+**Decision to make while adopting:** rc.3 enables Computer Use (CUA) by default. Screen capture and synthetic input is the opposite posture from the Privacy section and dormant-until-installed law, so decide whether the overlay generator turns it off and what the Privacy report says about it. Do not inherit the default silently.
+
+**Deliberately NOT reasons to advertise to our users:** Chat mode and DeepSeek chat import, cloud voice transcription, read-aloud TTS, QR device pairing, IM bots (QQ/Telegram/Feishu/Lark). All route through DeepSeek cloud services; our users installed this product to avoid a vendor login. The Code Review page presumes GitHub plumbing Copilot already does better inside VS Code.
+
+**Still open upstream, none fixed by 0.3.0 (grepped rc.2/rc.3 for each entry in [harness-upstream-issues.md](./harness-upstream-issues.md): zero hits):** the `welcomeNoticeVersion` patch row, the cookie-jar reverse proxy needed because the session cookie is `HttpOnly; SameSite=Strict` and refuses webview frames, no session URLs, `web_search` offered when no provider can answer, no mermaid renderer. Upstream attention is going into IM bots and voice, not embedding seams. Adoption buys their features, not a lighter workaround load.
+
+**Build trigger:** already fired - the rail reports drift today. Sequence: `node scripts/harness/dsh-fresh.mjs --probe 0.3.0-rc.3` (repoints the peer, boots, restores every byte, writes nothing) to learn whether the bundle survives at all; then migrate the six host rows as one coherent unit against whatever rc is current that day; then `--adopt <version>`, which refuses to write the pin until a real boot certifies it. Probe before scheduling the migration, because if upstream moves the APIs again between probe and adopt, the plan is written against sand.
+
+**Costs:** touches every file in `dsh/plugin/`; verification is `npm run harness:bridge-check` plus a manual pass over persona, editor tools, subagent models and instructions, since those degrade silently. **Priority:** P2. **Effort:** Medium-High, dominated by the tool-registry and Session-lifecycle migrations.

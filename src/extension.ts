@@ -13,6 +13,7 @@ import {
 import { setSessionManagerOutput } from './vscode/copilot/sessionManager.js';
 import { syncBundledPersonalities, migratePersonalityPathRefs } from './vscode/state/personalityStore.js';
 import { readServers, writeServers } from './vscode/state/configStore.js';
+import { setHasGatewayContextKey } from './vscode/ui/hasGatewayContext.js';
 import { dedupeServerIds } from './core/config/serverRegistry.js';
 import { resetOpenRouterCaches } from './core/backends/openRouter.js';
 import { registerSetPollIntervalCommand } from './vscode/ui/vllmMetrics.js';
@@ -26,6 +27,7 @@ import {
   registerResetUsageCommand,
   registerConfigureCostCommand,
 } from './vscode/commands/commands.js';
+import { registerManageGatewayServerCommand } from './vscode/commands/manageGateway.js';
 import { registerCleanSessionsCommand } from './vscode/commands/cleanSessions.js';
 import { registerTestAndRefreshModelsCommand } from './vscode/commands/testAndRefresh.js';
 import { registerSetModelPersonalityCommand } from './vscode/commands/personality.js';
@@ -93,6 +95,10 @@ export async function activate(context: vscode.ExtensionContext) {
     // publisher/name changes.
     setExtensionVersion(context.extension.packageJSON.version);
 
+    // Gate the Manage Gateway Server palette entry on the registry actually
+    // holding a umixer entry (kept live by the config-change handler below).
+    void setHasGatewayContextKey();
+
     // Wire output channel to sessionManager for logging
     setSessionManagerOutput(outputChannel, context.globalStorageUri.fsPath);
 
@@ -126,6 +132,9 @@ export async function activate(context: vscode.ExtensionContext) {
     // React to setting changes at runtime (toggle logging without reload)
     context.subscriptions.push(
       vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration('vllm-copilot.servers')) {
+          void setHasGatewayContextKey();
+        }
         if (e.affectsConfiguration('vllm-copilot.enableFileLogging')) {
           const enabled = vscode.workspace.getConfiguration('vllm-copilot').get<boolean>('enableFileLogging') ?? false;
           if (enabled && !fileLogger.isActive()) {
@@ -322,6 +331,7 @@ export async function activate(context: vscode.ExtensionContext) {
       registerMoveServerCommand(context, activeProvider, outputChannel),
       registerMoveServerStepCommands(context, activeProvider, outputChannel),
       registerRemoveServerCommand(context, activeProvider, outputChannel),
+      registerManageGatewayServerCommand(context, activeProvider, outputChannel),
       registerRemoveModelCommand(context, activeProvider, outputChannel),
       registerOpenDashboardWebCommand(),
       registerResetUsageCommand(outputChannel),

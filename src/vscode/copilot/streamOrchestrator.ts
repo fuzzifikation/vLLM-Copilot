@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import { resolveOverrideForModel, resolveModelSettings, type VllmConfig } from '../../core/config/config.js';
+// ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md) — delete with the module.
+import { resolveEffectiveServerType } from '../../core/backends/gatewayDetect.js';
 import type { FileLogger } from '../logging/logger.js';
 import type { ProviderClient } from './contracts.js';
 import { buildRequest } from './requestBuilder.js';
@@ -110,8 +112,15 @@ export async function runChatResponse(
 
     const maxRetries = resolveModelSettings(streamOverride).autoContinueRetries;
 
+    // ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md): resolve the
+    // session effective backend type — an UNtyped entry whose URL answers
+    // `{"name":"umixer"}` is treated as a gateway for this window. Memoized:
+    // one probe per (url, headers) per window, then free. Entries with an
+    // explicit serverType never hit the network here.
+    const effectiveServerType = await resolveEffectiveServerType(streamOverride, config.servers);
+
     const { vllmModelId, wireModelId, openaiMessages, mergedOptions, serverConfig } =
-      buildRequest(model, processedMessages, options, config, output);
+      buildRequest(model, processedMessages, options, config, output, effectiveServerType);
 
     // Execution (retry loop + observations) lives in the neutral core; this
     // consumer only reports what the core hands over. `openaiMessages` stays

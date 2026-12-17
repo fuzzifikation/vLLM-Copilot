@@ -717,7 +717,10 @@ class ServerMetricsEngine {
       // A umixer gateway does NOT resolve here: its /v1/models rows carry the
       // operator-stated window (when stated), so it rides the vLLM ROW branch —
       // one fetch per tick, the catalog it already answers with, and display
-      // behavior identical to a directly-connected vLLM.
+      // behavior identical to a directly-connected vLLM. The same is true of a
+      // vLLM-shaped card behind a gateway: its poll base is the raw relay, the
+      // bytes are vLLM's, and the configured fallbacks (which live on the
+      // gateway ENTRY, where no engine exists) ride in its fallback map.
       if (this.serverType !== 'vllm' && this.serverType !== 'umixer') {
         const contextByModel: Record<string, number> = {};
         const outputByModel: Record<string, number> = {};
@@ -783,9 +786,15 @@ class ServerMetricsEngine {
         // fallback surfaces ONLY on a row that itself lacks a positive
         // max_model_len (metadata-stripping proxy / gateway operator who stated
         // nothing) — same contract as the runtime resolver. Offline / no rows ⇒
-        // nothing matched ⇒ no fallback, never a ghost. A umixer fallback is keyed
-        // by the configured wire id, which may carry the `:Mode` suffix; rows
-        // never do — match the catalog half, and keep reporting under the wire id.
+        // nothing matched ⇒ no fallback, never a ghost. A umixer gateway is the
+        // one surface whose rows are BARE catalog ids while the configured wire
+        // id may carry the `:Mode` suffix — strip there only. A direct server
+        // (and a raw relay card) keeps the exact old join: some vLLM/Ollama
+        // deployments really do serve colon-carrying ids like "qwen:x", and for
+        // them the suffixed key IS the row name; their context window comes
+        // from the resolver branch or the runtime path, not this display map.
+        // A suffixed key on a vLLM-type CARD behind a gateway matches nothing
+        // here (rows are bare) — harmless miss, the runtime path still resolves.
         const contextByModel: Record<string, number> = {};
         for (const [modelId, fallback] of Object.entries(this.contextWindowFallbacks)) {
           const matchId = this.serverType === 'umixer' ? gatewayCatalogId(modelId) : modelId;

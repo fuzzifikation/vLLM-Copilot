@@ -16,11 +16,16 @@
  *    on unknown empties a healthy catalog — the 0.0.12 bridge accident.
  *  - Membership is EXACT wire-id matching against the backend's authoritative
  *    list (`listServerModels`), the same rule Test & Refresh applies.
- *  - The backend type is the CONFIGURED chain (`resolveServerType`: entry
- *    type, else 'vllm'), never live detection — this must agree with what the
- *    request path and the picker's resolvers actually use, not re-probe a
- *    second truth. `detectServerType` classifies servers the user has not
- *    classified yet (the Add flow); a configured entry is already answered.
+ *  - The backend type comes from `resolveEffectiveServerType` — the CONFIGURED
+ *    chain (`resolveServerType`) plus ONE-WEEK TEST SCAFFOLDING
+ *    (docs/umixer-rollout-switch.md): an entry with NO stored serverType may
+ *    be session-upgraded to 'umixer' by a memoized `/version` probe, so a
+ *    gateway swapped in behind a team's unchanged URL is treated as one here,
+ *    on the request path, and in the dashboard alike. Entries WITH a stored
+ *    type never hit the network and behave exactly as before. This must agree
+ *    with what the request path and the picker's resolvers actually use, not
+ *    re-probe a second truth. `detectServerType` classifies servers the user
+ *    has not classified yet (the Add flow); a configured entry is answered.
  *  - A model whose `server` ref dangles is `absent`, not `unknown`: nothing
  *    can bring it back except fixing the config, and every consumer already
  *    treats the dangling ref as unofferable.
@@ -32,7 +37,9 @@
  *    says the model exists on OpenRouter, not that this entry's key works;
  *    only the request path answers that.
  */
-import { resolveConfigId, resolveServerConfig, resolveServerType, resolveVllmModelId } from '../config/config.js';
+import { resolveConfigId, resolveServerConfig, resolveVllmModelId } from '../config/config.js';
+// ONE-WEEK TEST SCAFFOLDING (docs/umixer-rollout-switch.md) — delete with the module.
+import { resolveEffectiveServerType } from '../backends/gatewayDetect.js';
 import type { ModelConfig } from '../config/config.js';
 import type { ServerEntry } from '../config/serverRegistry.js';
 import { describeError } from '../shared/errors.js';
@@ -97,7 +104,11 @@ export async function resolveServedModels(
         });
         return;
       }
-      const serverType = resolveServerType(group[0]!, servers);
+      // ONE-WEEK TEST SCAFFOLDING: session effective type — an UNtyped entry
+      // that self-describes as umixer gets the gateway treatment (the /models
+      // call and the `:Mode`-suffix strip below). Memoized; explicit types
+      // never hit the network.
+      const serverType = await resolveEffectiveServerType(group[0]!, servers);
 
       let servedIds: Set<string>;
       try {
