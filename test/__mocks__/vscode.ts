@@ -484,6 +484,9 @@ export const window: {
 // ── commands ───────────────────────────────────────────────────────────────
 export const commands: {
   executeCommand<T = unknown>(command: string, ...rest: unknown[]): Thenable<T>;
+  /** The real host answers this; production code that must tell "not shipped here"
+   *  from "failed this run" needs it, and an empty list means "nothing is registered". */
+  getCommands(filterInternal?: boolean): Thenable<string[]>;
   registerCommand(command: string, callback: (...args: any[]) => any, thisArg?: unknown): Disposable;
   /** Test helper: captured registrations. */
   _registrations: { name: string; fn: (...args: any[]) => any }[];
@@ -492,6 +495,7 @@ export const commands: {
 } = {
   executeCommand: <T = unknown,>(_command: string, ..._rest: unknown[]): Thenable<T> =>
     Promise.resolve(undefined as unknown as T),
+  getCommands: async (_filterInternal?: boolean): Promise<string[]> => [],
   _registrations: [],
   registerCommand: (name: string, fn: (...args: any[]) => any) => {
     commands._registrations.push({ name, fn });

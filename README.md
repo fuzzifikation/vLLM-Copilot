@@ -194,7 +194,7 @@ vLLM-Copilot sends nothing beyond the server you configure. VS Code has its own 
 | `chat.agentHost.byokModels.directEndpoints.enabled` | The stored API keys of your Copilot provider groups, to each agent host you connect to |
 | `chat.copilot.modelRouter.enabled` | Your model-router text, to remote agent hosts; every client there can read it |
 
-Signed-out users send nothing: the decision-model features need a Copilot account, and each answer spends that account's requests. Organizations can enforce the disabled state with the `ChatSessionsDecisionModels` policy. To hold the door yourself, write the values down, because an explicit user setting outranks an experiment assignment.
+Signed-out users send nothing: the decision-model features need a Copilot account, and each answer spends that account's requests. Organizations can enforce the disabled state with the `ChatSessionsDecisionModels` policy. To hold the door yourself, write the values down, because an explicit user setting outranks an experiment assignment. On a managed machine, the **Show Policy Managed by Organization** row in the [Privacy sidebar](#chat-session-cleanup--privacy-sidebar) tells a user which of these settings a policy actually changed, and which questions no extension can answer.
 
 ```json
 {
@@ -377,6 +377,8 @@ Each preset ends with `{ "include": "prompt-replacements-common.json" }` - the s
 ### Chat Session Cleanup & Privacy Sidebar
 
 Open the **Privacy** section at the bottom of the **V** sidebar (collapsed by default) to see live status for VS Code / Copilot egress flags, debug file logging, and `.vllm/` prompt recording (including `.gitignore` status), launch **Clean Copilot Sessions…**, **Clean Harness Sessions…** (when installed), or **Clear Debug Log Files** in one click, or open the on-demand **Where My Data Lives…** report listing every storage path and size on this machine (including sibling editor installs and `~/.dsh`).
+
+**Show Policy Managed by Organization** answers the other privacy question, the one a managed laptop raises: which Copilot and Chat settings run with a value your own `settings.json` does not contain. The row reads nothing until you click it. The click lists the settings this build lets an organization force (read from the editor's own `product.json`), opens the editor's policy diagnostics, and only if you allow it asks the editor to re-pull the policy GitHub holds for your account. It states plainly what it cannot prove - a policy also becomes the default the editor reports, so a pinned value and an untouched one reach an extension as identical bytes, and no client-side check shows what GitHub tells your administrator - and it prints managed-settings entry names only, never values. The extension never sees a token: the request to GitHub is the editor's own, with the editor's session.
 
 **Clean Copilot Sessions** (`Ctrl+Shift+P` → Utilities) is a **security cleanup**, not a disk cleaner. Pick the workspaces you want; it removes their session history and reports anything it cannot finish:
 

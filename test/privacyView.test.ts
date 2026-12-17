@@ -27,6 +27,7 @@ import {
 import { bridgePaths } from '../src/vscode/harness/paths.js'
 import { INSTALL_STAMP_FILE, isDshRuntimeInstalled } from '../src/vscode/harness/runtime.js'
 import { spillSessionDirName } from '../src/vscode/harness/sessionStore.js'
+import { EGRESS_SETTINGS } from '../src/vscode/ui/diagnostics.js'
 
 const w = vscode.window as any
 const c = vscode.commands as any
@@ -42,6 +43,7 @@ const originals = {
   getConfiguration: ws.getConfiguration,
   workspaceFolders: ws.workspaceFolders,
   executeCommand: c.executeCommand,
+  getCommands: c.getCommands,
   onDidChangeConfiguration: ws.onDidChangeConfiguration,
   onDidChangeWorkspaceFolders: ws.onDidChangeWorkspaceFolders,
   onDidSaveTextDocument: ws.onDidSaveTextDocument,
@@ -70,6 +72,10 @@ const PROJECT = '--G-repo--'
 const EXT_ID = 'system-sciences.vllm-copilot'
 
 let storageDir: string
+/** Stands in for `vscode.env.appRoot`: the ONLY place `product.json` may come from.
+ *  Deliberately not `storageDir`, or a test that wired the wrong dependency would
+ *  still find the file and pass. */
+let appRoot: string
 let workspaceRoot: string
 let tempRoot: string
 let homeDir: string
@@ -80,6 +86,13 @@ let settingWrites: { section: string; key: string; value: unknown }[]
 let infos: string[]
 let errors: string[]
 let executed: { command: string; args: unknown[] }[]
+/** Commands the fake makes REFUSE. The real host rejects a command that is not
+ *  there, so this is the only way to test that a user who ASKED for the account
+ *  check is never told they did not. */
+let commandRejections: Record<string, string>
+/** What the fake command registry reports as registered, so "this build does not
+ *  ship that command" is a testable state and not a guess from a rejection. */
+let knownCommands: string[]
 let quickPickItems: any[]
 let quickPickResult: ((items: any[]) => any) | undefined
 /** What the untitled markdown document was built FROM, and how it was shown. */
@@ -92,7 +105,11 @@ let saveListeners: ((doc: { fileName: string }) => any)[]
 let provider: PrivacyTreeProvider | undefined
 
 function createProvider(deps: Partial<ConstructorParameters<typeof PrivacyTreeProvider>[0]> = {}): PrivacyTreeProvider {
-  provider = new PrivacyTreeProvider({ storageDir, ...deps })
+  // appRoot is an empty directory by default: no product.json, so the policy row has
+  // to render its "not checked" state without reading anything, and a check that
+  // cannot read this build's policy list has to admit it instead of guessing. Tests
+  // that want a policy list write one into `appRoot`, never into storage.
+  provider = new PrivacyTreeProvider({ storageDir, appRoot, ...deps })
   return provider
 }
 
@@ -110,14 +127,53 @@ const iconOf = (item: vscode.TreeItem) => item.iconPath as unknown as { id: stri
 const tooltipOf = (item: vscode.TreeItem) => String((item.tooltip as { value?: string } | undefined)?.value ?? '')
 
 /** A settings fake that records EVERY write, so "read-only toward Microsoft's
- *  keys" is an assertion over a list rather than a hope. */
+ *  keys" is an assertion over a list rather than a hope. A seed is either a bare
+ *  effective value (the common case) or a scope fixture carrying the fields the
+ *  real `inspect()` reports: a fake with no field for a policy value is a fake that
+ *  only ever passes on a machine with no policy, which is exactly the bug class the
+ *  policy row exists to catch. */
+type ScopeSeed = {
+  effectiveValue?: unknown;
+  defaultValue?: unknown;
+  globalValue?: unknown;
+  workspaceValue?: unknown;
+  workspaceFolderValue?: unknown;
+  /** A key with no schema in this window: the host answers `undefined`. */
+  unregistered?: boolean;
+};
+
+function scopeOf(value: unknown): ScopeSeed | undefined {
+  return value !== null && typeof value === 'object' && 'effectiveValue' in (value as ScopeSeed)
+    ? value as ScopeSeed
+    : undefined
+}
+
 function mockSettings() {
   ws.getConfiguration = (section?: string) => ({
-    get: (key: string, def?: unknown) => (settings[key] !== undefined ? settings[key] : def),
+    get: (key: string, def?: unknown) => {
+      const seed = scopeOf(settings[key])
+      if (seed) return seed.effectiveValue
+      return settings[key] !== undefined ? settings[key] : def
+    },
     update: async (key: string, value: unknown) => {
       settingWrites.push({ section: section ?? '', key, value })
     },
-    inspect: () => undefined,
+    inspect: (key: string) => {
+      const seed = scopeOf(settings[key])
+      if (!seed) {
+        // A key this fixture did not model still has a schema in a real window, and
+        // a value nobody wrote reads back as what the editor REPORTS as the default.
+        return { key, defaultValue: settings[key] }
+      }
+      if (seed.unregistered) return undefined
+      return {
+        key,
+        defaultValue: seed.defaultValue,
+        globalValue: seed.globalValue,
+        workspaceValue: seed.workspaceValue,
+        workspaceFolderValue: seed.workspaceFolderValue,
+      }
+    },
     has: () => false,
   })
 }
@@ -155,6 +211,7 @@ function cacheRow(home: string, id: string, rowsBody: Record<string, unknown>): 
 
 beforeEach(() => {
   storageDir = mkdtempSync(path.join(tmpdir(), 'vllmc-priv-store-'))
+  appRoot = mkdtempSync(path.join(tmpdir(), 'vllmc-priv-approot-'))
   workspaceRoot = mkdtempSync(path.join(tmpdir(), 'vllmc-priv-ws-'))
   tempRoot = mkdtempSync(path.join(tmpdir(), 'vllmc-priv-temp-'))
   homeDir = mkdtempSync(path.join(tmpdir(), 'vllmc-priv-home-'))
@@ -167,6 +224,8 @@ beforeEach(() => {
   executed = []
   quickPickItems = []
   quickPickResult = undefined
+  commandRejections = {}
+  knownCommands = ['workbench.action.syncAccountPolicy', 'workbench.action.showPolicyDiagnostics']
   draftedDocuments = []
   shownDocuments = []
   configListeners = []
@@ -200,7 +259,12 @@ beforeEach(() => {
     draftedDocuments.push(arg)
     return { untitled: true, arg }
   }
-  c.executeCommand = async (command: string, ...args: unknown[]) => { executed.push({ command, args }); return undefined }
+  c.executeCommand = async (command: string, ...args: unknown[]) => {
+    executed.push({ command, args })
+    if (commandRejections[command] !== undefined) throw new Error(commandRejections[command])
+    return undefined
+  }
+  c.getCommands = async () => knownCommands
 })
 
 afterEach(() => {
@@ -222,18 +286,20 @@ afterEach(() => {
     onDidSaveTextDocument: originals.onDidSaveTextDocument,
   })
   c.executeCommand = originals.executeCommand
-  for (const dir of [storageDir, workspaceRoot, tempRoot, homeDir, siblingsRoot]) {
+  c.getCommands = originals.getCommands
+  for (const dir of [storageDir, appRoot, workspaceRoot, tempRoot, homeDir, siblingsRoot]) {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
 describe('dormancy and row inventory', () => {
-  it('shows six rows and creates nothing while the harness is uninstalled', () => {
+  it('shows seven rows and creates nothing while the harness is uninstalled', () => {
     createProvider()
     const items = rows()
 
     expect(items.map(item => item.label)).toEqual([
       'Editor Egress Flags',
+      'Show Policy Managed by Organization',
       'Debug File Logging',
       'Prompt Recording',
       'Clean Copilot Sessions…',
@@ -247,6 +313,11 @@ describe('dormancy and row inventory', () => {
     expect(row('Editor Egress Flags').description).toBe('All 5 off')
     expect(iconOf(row('Editor Egress Flags')).id).toBe('pass-filled')
     expect(iconOf(row('Editor Egress Flags')).color?.id).toBe('testing.iconPassed')
+    // The policy row renders its NOT-CHECKED state and nothing else: no product
+    // read, no settings search, no command. A check that runs on render is the
+    // one thing this row is forbidden to be.
+    expect(row('Show Policy Managed by Organization').description).toBe('not checked on this machine')
+    expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
     expect(row('Debug File Logging').description).toBe('Off')
     expect(iconOf(row('Debug File Logging')).id).toBe('pass-filled')
     expect(row('Prompt Recording').description).toBe('Off')
@@ -294,7 +365,7 @@ describe('dormancy and row inventory', () => {
     installRuntime()
     createProvider()
     const items = rows()
-    expect(items).toHaveLength(7)
+    expect(items).toHaveLength(8)
     const harness = row('Clean Harness Sessions…')
     expect(harness.description).toBe('Transcripts, temp & recordings')
     expect(iconOf(harness).id).toBe('clear-all')
@@ -694,7 +765,7 @@ describe('refresh wiring', () => {
     provider = undefined
   })
 
-  it('registers its four internal commands itself, and the view disposes cleanly', () => {
+  it('registers its five internal commands itself, and the view disposes cleanly', () => {
     createProvider()
     const names = c._registrations.map((r: { name: string }) => r.name)
     expect(names.filter((n: string) => n.startsWith('vllm-copilot.privacy.'))).toEqual([
@@ -702,6 +773,7 @@ describe('refresh wiring', () => {
       'vllm-copilot.privacy.inspectLogging',
       'vllm-copilot.privacy.inspectRecording',
       'vllm-copilot.privacy.showDataMap',
+      'vllm-copilot.privacy.showOrgPolicy',
     ])
     expect(() => provider!.dispose()).not.toThrow()
     provider = undefined
@@ -713,5 +785,172 @@ describe('refresh wiring', () => {
     await c._run('vllm-copilot.privacy.showDataMap')
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('Where My Data Lives failed: disk full')
+  })
+
+  describe('the organization-policy check', () => {
+    // The row's counts follow the checked-key list (the egress keys plus whatever
+    // this build declares), so a sixth egress key cannot redden a policy test over
+    // a string that was never its subject.
+    const checked = EGRESS_SETTINGS.length
+
+    it('does nothing at all when the user dismisses the scope question', async () => {
+      createProvider()
+      quickPickResult = () => undefined
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      expect(executed).toEqual([])
+      expect(draftedDocuments).toEqual([])
+      expect(row('Show Policy Managed by Organization').description).toBe('not checked on this machine')
+    })
+
+    it('asks the EDITOR for its own diagnostics and admits what it could not read, machine-only', async () => {
+      createProvider()
+      quickPickResult = (items: any[]) => items[0]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      // The account command is the second scope's job, never the first one's.
+      expect(executed.map(entry => entry.command)).toEqual(['workbench.action.showPolicyDiagnostics'])
+      const content = draftedDocuments[0]?.content ?? ''
+      expect(draftedDocuments[0]?.language).toBe('markdown')
+      // A product.json this test does not provide must produce an admission, not
+      // an empty table the user could read as "nothing can be forced here".
+      expect(content).toContain('product.json unreadable')
+      expect(content).toContain('What this check does not prove')
+      expect(content).toContain('not asked for - this run read this machine only')
+      // The scope question promises the diagnostics tab opens either way. It does,
+      // and that tab contacts the editor's own services, so the machine-only option
+      // may not describe itself as a check that talks to nobody.
+      expect(String(quickPickItems[0].description)).toContain('diagnostics still opens')
+    })
+
+    it('will not flash an all-clear it did not earn', async () => {
+      // Nothing here was decidable AND this build's policy list was unreadable.
+      // Green would be the exact lie the row was rebuilt to stop telling.
+      createProvider()
+      quickPickResult = (items: any[]) => items[0]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      expect(row('Show Policy Managed by Organization').description).toBe('this build declared no policy list to check')
+      expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
+    })
+
+    it('pulls the account policy BEFORE reading anything when the user opts in', async () => {
+      createProvider()
+      quickPickResult = (items: any[]) => items[1]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      expect(executed.map(entry => entry.command)).toEqual(
+        ['workbench.action.syncAccountPolicy', 'workbench.action.showPolicyDiagnostics'],
+      )
+      expect(draftedDocuments[0]?.content).toContain('re-pull what GitHub holds for your signed-in account')
+    })
+
+    it('says the build lacks the account command instead of claiming the user skipped it', async () => {
+      // One boolean used to render "not requested" for a user who HAD asked and got
+      // a build without the command - a VSCodium or third-party editor without the
+      // Copilot policy actions. The registry says it is absent, so nothing may run it.
+      createProvider()
+      quickPickResult = (items: any[]) => items[1]
+      knownCommands = knownCommands.filter(name => name !== 'workbench.action.syncAccountPolicy')
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      const content = draftedDocuments[0]?.content ?? ''
+      expect(content).toContain('this build has no such command, so GitHub was NOT asked')
+      expect(content).not.toContain('not asked for')
+      expect(executed.map(entry => entry.command)).toEqual(['workbench.action.showPolicyDiagnostics'])
+    })
+
+    it('says the editor refused the account command when it is there and fails', async () => {
+      // "Not shipped" and "it broke" are different facts about a privacy claim, and
+      // both differ from "you declined". A registered command that rejects is the
+      // middle case, and it may not borrow either other sentence.
+      createProvider()
+      quickPickResult = (items: any[]) => items[1]
+      commandRejections['workbench.action.syncAccountPolicy'] = 'managed settings refresh failed'
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      const content = draftedDocuments[0]?.content ?? ''
+      expect(content).toContain('the editor refused or ran out of time')
+      expect(content).not.toContain('no such command')
+      expect(executed.map(entry => entry.command)).toEqual(
+        ['workbench.action.syncAccountPolicy', 'workbench.action.showPolicyDiagnostics'],
+      )
+    })
+
+    it('drops a cached verdict the moment ANY setting changes, so the row cannot lie', async () => {
+      createProvider()
+      quickPickResult = (items: any[]) => items[0]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      expect(row('Show Policy Managed by Organization').description).not.toBe('not checked on this machine')
+
+      // A policy landing rewrites effective values without touching a key this
+      // extension watches, so the answer is thrown away on ANY configuration change
+      // rather than kept until it becomes a lie. The event is faked the way the
+      // extension host actually behaves: `affectsConfiguration('')` answers FALSE no
+      // matter what changed, so the invalidation may not be built on it. An earlier
+      // fake that answered true for everything is why that shipped green.
+      for (const listener of configListeners) {
+        listener({ affectsConfiguration: (key: string) => key === 'editor.fontSize' })
+      }
+      expect(row('Show Policy Managed by Organization').description).toBe('not checked on this machine')
+      expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
+    })
+
+    it('reports a forced key as not yours, read the way the editor really reports it', async () => {
+      // The user ALLOWED the review agent; something above them took it away. Only
+      // `inspect()` can tell the two apart, so the feature's whole claim runs through
+      // the real read path - with product.json in appRoot, because a fixture that
+      // points appRoot at storage would also pass a check wired to the wrong folder.
+      settings['github.copilot.chat.reviewAgent.enabled'] = {
+        effectiveValue: false,
+        defaultValue: true,
+        globalValue: true,
+      }
+      writeFileSync(path.join(appRoot, 'product.json'), JSON.stringify({
+        nameShort: 'Code - Insiders',
+        extensionConfigurationPolicy: {
+          'github.copilot.chat.reviewAgent.enabled': {
+            name: 'CopilotReviewAgent', category: 'InteractiveSession',
+            description: 'Enables the agentic code-review experience.',
+          },
+        },
+      }))
+      createProvider()
+      quickPickResult = (items: any[]) => items[0]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      const content = draftedDocuments[0]?.content ?? ''
+      expect(content).toContain('**NOT YOURS**')
+      expect(content).toContain('Enables the agentic code-review experience.')
+      expect(content).toContain('running false, while your own settings file says true.')
+      expect(content).toContain('## Provably not yours')
+      expect(row('Show Policy Managed by Organization').description).toBe(`1 of ${checked + 1} are not yours`)
+      expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('warning')
+    })
+
+    it('calls a pinned value the user never touched undecidable rather than clean', async () => {
+      // The managed-laptop case: the organization pins the value, the user never
+      // writes the key, and the extension host reports the policy AS the default
+      // (`policy?.value ?? default?.value`). From an extension that is indistinguishable
+      // from nobody having touched it, so the row stays neutral and the report says so.
+      settings['github.copilot.nextEditSuggestions.enabled'] = { effectiveValue: false, defaultValue: false }
+      writeFileSync(path.join(appRoot, 'product.json'), JSON.stringify({
+        nameShort: 'Code',
+        extensionConfigurationPolicy: {
+          'github.copilot.nextEditSuggestions.enabled': {
+            name: 'CopilotNextEditSuggestions', category: 'Edit', description: 'Next edit suggestions.',
+          },
+        },
+      }))
+      createProvider()
+      quickPickResult = (items: any[]) => items[0]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      const content = draftedDocuments[0]?.content ?? ''
+      expect(content).toContain('policy ?? registered default')
+      expect(content).toContain('- **Provably not yours**: 0')
+      expect(content).toContain('this is not a clean bill')
+      expect(row('Show Policy Managed by Organization').description).toContain('not decidable')
+      expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
+    })
+
+    it('writes nothing to any of Microsoft\'s settings on either scope', async () => {
+      createProvider()
+      quickPickResult = (items: any[]) => items[1]
+      await c._run('vllm-copilot.privacy.showOrgPolicy')
+      expect(settingWrites).toEqual([])
+    })
   })
 })

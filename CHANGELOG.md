@@ -2,11 +2,12 @@
 
 ## v1.40.9
 
-Preparatory support for the Unified Mixers gateway - an upcoming highly efficient Rust gateway fronting several model servers behind one URL and one token. The gateway is in internal testing, so there is nothing to enable here: users not behind one see no change at all.
+Preparatory support for the Unified Mixers gateway - an upcoming highly efficient Rust gateway fronting several model servers behind one URL and one token. The gateway is in internal testing, so there is nothing to enable here: users not behind one see no change at all. Plus a privacy-side answer for anyone on a managed machine: a **Show Policy Managed by Organization** row that reports what an organization's policy provably changed in the editor, and names what no extension can decide.
 
 ### Added
 
-- **Manage Gateway Server (umixer).** A gateway renders no Dashboard row of its own - its backend cards replace it - so this Command Palette entry carries what the row's right-click used to own: rename, auth, ordering, and removal (refused while models still reference the entry). Each backend card gains a **Gateway:** row naming the gateway, its URL, and its version; the version row now names the backend that produced the number. The palette entry appears only while a gateway is registered.
+- **Manage Gateway Server (umixer).** A gateway renders no Dashboard row of its own - its backend cards replace it - so this Command Palette entry carries what the row's right-click used to own: rename, auth, ordering, and removal (refused while models still reference the entry). Each backend card gains a **Gateway:** row - the gateway's brand, the entry it answers through, and its version when the gateway reported one - whose click opens the project site; the version row now names the backend that produced the number. The palette entry appears only while a gateway is registered.
+- **Show Policy Managed by Organization.** A row in the **Privacy** sidebar for the question a managed laptop raises: which Copilot and Chat settings run with a value your own `settings.json` does not contain. It reads nothing until you click. The click reads the settings this build's `product.json` declares forceable plus the five egress flags, opens the editor's own policy diagnostics, and - only if you allow it - asks the editor to re-pull the policy GitHub holds for your account. It then says what it cannot prove, which is the load-bearing part: a policy also becomes the default the editor reports, so a value your organization pinned and a value you never touched reach an extension as identical bytes, and nothing a client can read shows what GitHub tells your administrator. A value that contradicts a writable settings file is named and counted. Managed-settings files are read for their entry names only, never their values, and the extension never sees a token: the request to GitHub is the editor's own, with the editor's session.
 
 ### Changed
 

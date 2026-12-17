@@ -408,6 +408,9 @@ export async function activate(context: vscode.ExtensionContext) {
     } else {
       privacyTree = new PrivacyTreeProvider({
         storageDir: context.globalStorageUri.fsPath,
+        // The install folder, because its `product.json` is what names the
+        // settings an organization may force in this particular build.
+        appRoot: vscode.env.appRoot,
       });
       context.subscriptions.push(
         privacyTree,

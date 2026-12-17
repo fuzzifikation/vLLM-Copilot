@@ -33,6 +33,15 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { collectEgressFlags, EGRESS_SETTINGS } from './diagnostics.js';
+import {
+  buildOrgPolicyReport,
+  classifyScope,
+  copilotManagedPaths,
+  readCopilotManagedFile,
+  readProductPolicies,
+  type ExtensionPolicyDefinition,
+  type KeyReading,
+} from './orgPolicy.js';
 import { addVllmToGitignore, checkVllmGitignore } from '../harness/gitignore.js';
 import { bridgePaths } from '../harness/paths.js';
 import { isDshRuntimeInstalled } from '../harness/runtime.js';
@@ -57,6 +66,18 @@ const EGRESS_COMMAND = 'vllm-copilot.privacy.inspectEgress';
 const LOGGING_COMMAND = 'vllm-copilot.privacy.inspectLogging';
 const RECORDING_COMMAND = 'vllm-copilot.privacy.inspectRecording';
 const DATA_MAP_COMMAND = 'vllm-copilot.privacy.showDataMap';
+const ORG_POLICY_COMMAND = 'vllm-copilot.privacy.showOrgPolicy';
+
+/**
+ * VS Code's own organization-policy machinery, run when present and never
+ * assumed: a Copilot-less or third-party build ships neither, and the report
+ * then states which of the two it managed to open. The sync command is the one
+ * that asks GitHub for the policy of the signed-in account — so the network
+ * half of this check is performed by the editor with its own session, and this
+ * extension never holds, sends or sees a token.
+ */
+const ACCOUNT_POLICY_SYNC = 'workbench.action.syncAccountPolicy';
+const POLICY_DIAGNOSTICS = 'workbench.action.showPolicyDiagnostics';
 
 /** The workbench's own settings UI: the only writer of Microsoft's keys. */
 const SETTINGS_COMMAND = 'workbench.action.openSettings';
@@ -352,6 +373,9 @@ export function buildPrivacyDataReport(opts: PrivacyDataReportOptions): string {
 
 export interface PrivacyViewDeps {
   storageDir: string
+  /** The editor's own install folder. Its `product.json` is the only honest
+   *  source for which settings an organization may force in THIS build. */
+  appRoot: string
   isHarnessInstalled?: () => boolean
   tempRoot?: string
   homeDir?: string
@@ -387,6 +411,12 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
   readonly onDidChangeTreeData = this.changed.event;
   private readonly subscriptions: vscode.Disposable[] = [];
   private readonly isHarnessInstalled: () => boolean;
+  /** What the last check proved, for the row's one-line answer. `degraded` means
+   *  the build's own policy list could not be read, which is a gap in the answer,
+   *  not an all-clear. Cleared by any settings change: a policy landing rewrites
+   *  effective values without ever touching a key this extension watches, and a
+   *  stale verdict is the one thing a privacy row may not show. */
+  private orgPolicy: { checked: number; aboveYou: number; undecidable: number; degraded: boolean } | undefined;
 
   constructor(private readonly deps: PrivacyViewDeps) {
     this.isHarnessInstalled = deps.isHarnessInstalled ?? (() => isDshRuntimeInstalled(bridgePaths(deps.storageDir).runtime));
@@ -395,9 +425,23 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       vscode.commands.registerCommand(LOGGING_COMMAND, () => this.guarded('Open Debug File Logging settings', () => this.inspectLogging())),
       vscode.commands.registerCommand(RECORDING_COMMAND, () => this.guarded('Inspect Prompt Recording', () => this.inspectRecording())),
       vscode.commands.registerCommand(DATA_MAP_COMMAND, () => this.guarded('Where My Data Lives', () => this.showDataMap())),
+      vscode.commands.registerCommand(ORG_POLICY_COMMAND, () => this.guarded('Organization Policy Check', () => this.showOrgPolicy())),
       // Render-on-change, never on a timer: these are the only keys a row reads.
+      // A policy landing rewrites effective values without ever touching a key
+      // this extension watches, so the cached verdict is stale after ANY change.
+      // `affectsConfiguration('')` is NOT a wildcard: the extension host looks for
+      // its changed-key list's marker right after the section, so an empty section
+      // matches nothing and always answers false. The event firing at all is the
+      // signal that something moved.
       vscode.workspace.onDidChangeConfiguration(event => {
-        if (WATCHED_SETTINGS.some(key => event.affectsConfiguration(key))) this.refresh();
+        if (this.orgPolicy !== undefined) {
+          this.orgPolicy = undefined;
+          this.refresh();
+          return;
+        }
+        if (WATCHED_SETTINGS.some(key => event.affectsConfiguration(key))) {
+          this.refresh();
+        }
       }),
       // Recording is per workspace folder, so a folder added or dropped moves
       // the `.gitignore` verdict as much as a setting flip does.
@@ -488,6 +532,43 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         { command: EGRESS_COMMAND, title: 'Inspect Editor Egress Flags' },
       );
 
+    // The organization-policy row reads NOTHING, and that is the point: an org
+    // policy check is a survey of other people's machinery, so it runs on the
+    // click that asked for it and its answer is cached for the session.
+    // Green means PROVEN clean, which this check only earns when every key has an
+    // owner it can name. A proven override always warns, whatever else stays unknown;
+    // an unreadable policy list, or keys a policy could be hiding behind, keep the
+    // neutral icon. A shield that flashed green because nothing could be seen is the
+    // exact failure mode this row exists to avoid.
+    const policyIcon = this.orgPolicy === undefined
+      ? new vscode.ThemeIcon('organization')
+      : this.orgPolicy.aboveYou > 0
+        ? WARN()
+        : this.orgPolicy.degraded || this.orgPolicy.undecidable > 0
+          ? new vscode.ThemeIcon('organization')
+          : PASS();
+    const policyRow = makeRow(
+      'Show Policy Managed by Organization',
+      this.orgPolicy === undefined
+        ? 'not checked on this machine'
+        : this.orgPolicy.aboveYou > 0
+          ? `${this.orgPolicy.aboveYou} of ${this.orgPolicy.checked} are not yours`
+          : this.orgPolicy.degraded
+            ? 'this build declared no policy list to check'
+            : this.orgPolicy.undecidable > 0
+              ? `nothing provably overridden, ${this.orgPolicy.undecidable} not decidable`
+              : `nothing provably overridden among ${this.orgPolicy.checked} keys`,
+      policyIcon,
+      [
+        'A policy is a setting someone with power over this machine, or over your GitHub organization, can pin so that your own `settings.json` cannot change it. From inside an extension one question has a real answer: which values are provably NOT yours. Who pinned them does not, and the report says so instead of guessing.',
+        '',
+        'The click asks the editor for its own policy diagnostics — the authoritative table — and, if you choose the account check, to re-pull the policy GitHub holds for your account. That request is the editor\'s, with the editor\'s session: this extension never holds, sends or sees a token. The report then names the policy keys THIS build declares (read from its `product.json`, never copied into an extension), which of them are provably not yours, and which managed-settings locations this platform has. It also states, in as many words, what it cannot see.',
+        '',
+        'Nothing is written, and no other product\'s settings are touched.',
+      ].join('\n'),
+      { command: ORG_POLICY_COMMAND, title: 'Show Policy Managed by Organization' },
+    );
+
     const fileLogging = this.fileLoggingOn();
     const loggingRow = makeRow(
       'Debug File Logging',
@@ -542,6 +623,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
 
     const rows: vscode.TreeItem[] = [
       egressRow,
+      policyRow,
       loggingRow,
       recordingRow,
       makeRow(
@@ -700,4 +782,158 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content });
     await vscode.window.showTextDocument(doc, { preview: true });
   }
+
+  /**
+   * The organization-policy check. Everything in it runs on this click: the
+   * editor's authoritative diagnostics, the product's own policy list, the
+   * managed-settings files, and the scope comparison. It writes nothing.
+   */
+  private async showOrgPolicy(): Promise<void> {
+    type Scope = 'machine' | 'account';
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: '$(device-desktop) This machine only',
+          description: 'settings, product.json and the managed files on disk — but the editor\'s own diagnostics still opens, and that does contact its services',
+          scope: 'machine' as Scope,
+        },
+        {
+          label: '$(cloud) Include my signed-in account',
+          description: 'also asks the EDITOR to re-pull the policy GitHub holds for your account',
+          scope: 'account' as Scope,
+        },
+      ],
+      // The diagnostics tab opens either way, and that tab is the workbench doing
+      // its own work: it queries its account providers and its agent host. Saying
+      // so here is the difference between a consent question and a surprise.
+      { placeHolder: 'How far should the policy check go? Both choices open the editor\'s own policy diagnostics, which contacts its services.' },
+    );
+    if (!picked) return;
+
+    const content = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Reading the policy of this editor\u2026',
+        cancellable: false,
+      },
+      async () => {
+        // Order is the point: the account re-pull happens BEFORE anything is
+        // read, so what follows is the organization's current answer rather than
+        // whatever the editor cached last week. The request is the workbench's
+        // own, with its own session — this extension never holds a token.
+        const account = picked.scope === 'account' ? await runPolicyCommand(ACCOUNT_POLICY_SYNC) : 'declined' as const;
+        const diagnostics = await runPolicyCommand(POLICY_DIAGNOSTICS);
+
+        const read = readProductPolicies(this.deps.appRoot);
+        const config = vscode.workspace.getConfiguration();
+        // `Object.entries` cannot repeat a key, so the only collision possible is an
+        // egress key this build also declares as a policy: the policy reading wins,
+        // because it carries the policy name the egress spec does not know.
+        const declared = new Set<string>();
+        const readings: KeyReading[] = read.definitions.map(definition => {
+          declared.add(definition.key);
+          return readKey(config, definition.key, definition.description, definition);
+        });
+        // The egress keys are the ones that move data, whether or not the build
+        // declares them as policies — an org that forces one of those gets a
+        // feature, not a setting.
+        for (const spec of EGRESS_SETTINGS) {
+          if (!declared.has(spec.key)) {
+            readings.push(readKey(config, spec.key, spec.leaves));
+          }
+        }
+
+        const managed = copilotManagedPaths(process.platform).map(readCopilotManagedFile);
+
+        this.orgPolicy = {
+          checked: readings.length,
+          aboveYou: readings.filter(reading => reading.verdict === 'above-you').length,
+          undecidable: readings.filter(reading => reading.verdict === 'unproven').length,
+          degraded: read.error !== undefined || read.definitions.length === 0,
+        };
+        return buildOrgPolicyReport({
+          editorVersion: vscode.version,
+          ...(vscode.env.remoteName !== undefined ? { remoteName: vscode.env.remoteName } : {}),
+          product: read.product,
+          ...(read.error !== undefined ? { productError: read.error } : {}),
+          ...(read.dropped > 0 ? { droppedPolicyEntries: read.dropped } : {}),
+          readings,
+          managed,
+          platform: process.platform,
+          account,
+          diagnostics,
+        });
+      },
+    );
+
+    const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content });
+    await vscode.window.showTextDocument(doc, { preview: true });
+    this.refresh();
+  }
 }
+
+/**
+ * Read one key's scope facts. `inspect()` is the only way to see the layers
+ * separately: `get()` alone cannot tell a value you wrote from a value the editor
+ * was made to run with. The workspace layers are kept as VALUES, not folded into a
+ * boolean: a value matching no layer at all must not be blamed on whichever layer
+ * happens to exist, and a workspace file - which a cloned repository brings with it
+ * - is not the same accusation as an organization.
+ */
+function readKey(
+  config: vscode.WorkspaceConfiguration,
+  key: string,
+  reason: string,
+  policy?: ExtensionPolicyDefinition,
+): KeyReading {
+  const inspected = config.inspect(key);
+  return classifyScope({
+    key,
+    reason,
+    registered: inspected !== undefined,
+    effective: config.get(key),
+    defaultValue: inspected?.defaultValue,
+    userValue: inspected?.globalValue,
+    workspaceValue: inspected?.workspaceValue,
+    workspaceFolderValue: inspected?.workspaceFolderValue,
+    ...(policy !== undefined
+      ? { policyName: policy.name, category: policy.category, minimumVersion: policy.minimumVersion }
+      : {}),
+  });
+}
+
+/** How a workbench command this build may not ship actually ended. */
+type CommandOutcome = 'done' | 'unavailable' | 'failed';
+
+/** Deadline for one workbench command. The account sync is a forced network
+ *  refresh, so a progress notification may not demand that the user wait it out. */
+const POLICY_COMMAND_TIMEOUT_MS = 8000;
+
+/**
+ * Run one workbench command another build may not ship, and report how it ended.
+ * A command this build never registered is a fact about the build; one that rejects
+ * or stalls is a fact about this run. `executeCommand` answers BOTH with a
+ * rejection, and collapsing them is what let a report tell a user who chose the
+ * account check that they had never asked for one.
+ */
+async function runPolicyCommand(command: string): Promise<CommandOutcome> {
+  const registered = await vscode.commands.getCommands(true);
+  if (!registered.includes(command)) {
+    return 'unavailable';
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      vscode.commands.executeCommand(command),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('policy command timed out')), POLICY_COMMAND_TIMEOUT_MS);
+      }),
+    ]);
+    return 'done';
+  } catch {
+    return 'failed';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
