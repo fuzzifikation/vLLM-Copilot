@@ -15,30 +15,14 @@ import type { RequestLog } from '../../core/shared/trace.js';
 import { readCopilotHarnessMapping } from '../state/config.js';
 
 /**
- * True when `current` (a VS Code version string such as `1.135.0` or
- * `1.136.0-insider`) is at least `minimum` (`major.minor`). Unparsable inputs
- * return false — an unknown runtime is treated as too old, never as capable.
+ * `infoText` has been part of the `chatProvider` surface since VS Code 1.135
+ * (verified: absent in `release/1.130`, present in `release/1.135`) and
+ * `warningText` since 1.128 (verified against `release/1.128`), while
+ * `engines.vscode` is `^1.140.0`. Every host able to install us renders both, so
+ * the banners are emitted unconditionally: the runtime gate that used to check
+ * this could not close (cut 2026-12-17, owner ruling against guards with no true
+ * reason).
  */
-function isVersionAtLeast(minimum: string, current: string): boolean {
-  const min = /^(\d+)\.(\d+)/.exec(minimum);
-  const cur = /^(\d+)\.(\d+)/.exec(current);
-  if (!min || !cur) {
-    return false;
-  }
-  const [minMajor, minMinor] = [Number(min[1]), Number(min[2])];
-  const [curMajor, curMinor] = [Number(cur[1]), Number(cur[2])];
-  return curMajor > minMajor || (curMajor === minMajor && curMinor >= minMinor);
-}
-
-/**
- * `warningText` has been part of the `chatProvider` proposal since VS Code
- * 1.128 (verified against `release/1.128`). `infoText` landed later — it only
- * exists from 1.135 (verified: absent in `release/1.130`, present in
- * `release/1.135`). Older cores silently ignore unknown metadata fields, so
- * emitting `infoText` unconditionally would be harmless but dishonest; the
- * runtime gate keeps the metadata we advertise exactly what the host renders.
- */
-const INFO_TEXT_MIN_VSCODE = '1.135';
 
 /**
  * Derive model-picker banners (`warningText` / `infoText`, shown in the model
@@ -52,13 +36,10 @@ const INFO_TEXT_MIN_VSCODE = '1.135';
  * @param bannerMaxOutput - the output budget the clamp comparison runs
  *   against: the advertised budget raised to the static menu ceiling, so a
  *   deliberate shorter pick is the feature working, not a clamp to warn about.
- * @param supportsInfoText - false suppresses `infoText` (host too old);
- *   `warningText` is never suppressed.
  */
 function buildPickerBanners(
   descriptor: ModelDescriptor,
   bannerMaxOutput: number,
-  supportsInfoText: boolean,
 ): { warningText?: Record<string, string>; infoText?: Record<string, string> } {
   const override = descriptor.override;
   const warningText: Record<string, string> = {};
@@ -112,7 +93,7 @@ function buildPickerBanners(
 
   return {
     warningText: Object.keys(warningText).length > 0 ? warningText : undefined,
-    infoText: supportsInfoText && Object.keys(infoText).length > 0 ? infoText : undefined,
+    infoText: Object.keys(infoText).length > 0 ? infoText : undefined,
   };
 }
 
@@ -326,11 +307,7 @@ export function buildModelInfo(
   // Clamp banners compare against the STATIC ceiling, not the picked budget:
   // a deliberate shorter pick is the feature working, not a clamp to warn about.
   const bannerMaxOutput = Math.max(descriptor.maxOutputTokens, descriptor.outputMenuCeiling);
-  const banners = buildPickerBanners(
-    descriptor,
-    bannerMaxOutput,
-    isVersionAtLeast(INFO_TEXT_MIN_VSCODE, vscode.version),
-  );
+  const banners = buildPickerBanners(descriptor, bannerMaxOutput);
   if (banners.warningText) {
     info.warningText = banners.warningText;
   }

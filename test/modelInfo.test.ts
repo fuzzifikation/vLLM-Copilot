@@ -1,13 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-
-// The shared vscode mock reports an unparseable `version`, which makes the
-// 1.135 infoText gate fall shut and every picker-hover banner invisible to
-// tests. This file's registry pins a hosting version so the routing-banner
-// assertions below can see exactly what a 1.135+ picker renders.
-vi.mock('vscode', async (importOriginal) => {
-  const mod = await importOriginal<Record<string, unknown>>();
-  return { ...mod, version: '1.135.0' };
-});
+import { describe, it, expect } from 'vitest';
 
 import { buildModelInfo as projectDescriptor } from '../src/vscode/copilot/modelInfo.js';
 import { describeModel } from '../src/core/catalog/describe.js';
