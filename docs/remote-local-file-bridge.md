@@ -50,7 +50,7 @@ Real run, 2026-09-25, VS Code 1.139.1, local Windows host plus WSL remote host, 
 | Claim | Evidence |
 |---|---|
 | Local write to local disk | `operation: "local-wrote-token-A"`, `passed: true`, readback matched the written token |
-| Pointer reached both hosts | `configBridgeProbe.localFileUri` resolved to the same `file:///c%3A/Users/diete/vllm-copilot-config-bridge-probe.json` in both the local and WSL reports |
+| Pointer reached both hosts | `configBridgeProbe.localFileUri` resolved to the same `file:///c%3A/Users/<user>/vllm-copilot-config-bridge-probe.json` in both the local and WSL reports (home directory elided; what was proved is that both hosts resolved the SAME uri) |
 | Remote host is workspace-hosted | WSL report context: `extensionKind: "Workspace"`, `appRoot` under `~/.vscode-server/bin/...`, `platform: "linux"` |
 | WSL read the local file | WSL `readBeforeWrite.payload.token` equalled the local token A exactly |
 | WSL altered and saved it | WSL wrote `state: "remote-written"` through a sibling temp file plus atomic rename; `readAfterWrite` matched |

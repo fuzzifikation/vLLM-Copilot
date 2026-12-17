@@ -54,8 +54,8 @@ describe('installerLines', () => {
   it('redacts credentials embedded in a registry URL before anyone sees the line', () => {
     const lines: string[] = []
     const sink = installerLines((l) => lines.push(l))
-    sink.push('npm http fetch GET 200 https://diete:s3cr3t@npm.internal.corp/@deepseek-ai%2fdsh 512ms\n')
-    expect(lines).toEqual(['npm http fetch GET 200 https://***@npm.internal.corp/@deepseek-ai%2fdsh 512ms'])
+    sink.push('npm http fetch GET 200 https://dev:s3cr3t@registry.internal/@deepseek-ai%2fdsh 512ms\n')
+    expect(lines).toEqual(['npm http fetch GET 200 https://***@registry.internal/@deepseek-ai%2fdsh 512ms'])
   })
 
   it('leaves an ordinary registry URL alone', () => {
