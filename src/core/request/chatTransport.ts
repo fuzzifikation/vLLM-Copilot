@@ -47,9 +47,14 @@ function buildChatBody(
  * Pre-flight wire validation: message array shape, role strings, system-messages-first.
  *
  * This is an intentional REGRESSION TRIPWIRE, not input handling (CR-94). It is
- * unreachable by production input: the sole caller feeds it `convertMessages()`
- * output, which is an array of literal roles with system messages first by
- * construction, plus an optional trailing assistant prefill. It stays anyway:
+ * unreachable by production input: both producers project system-first by
+ * construction - Copilot's `messageConverter` (literal roles, system first,
+ * optional trailing assistant prefill), and the harness's
+ * `dsh/plugin/project.js` `toWireMessages`, which hoists every transcript
+ * system message to the front because dsh keeps mid-session prompt
+ * re-renders (a personality change) INSIDE retained history - the tripwire
+ * caught exactly that on 2026-12-20, and the hoist is what restored it. It
+ * stays anyway:
  * vLLM-compatible servers reject a misordered envelope with an opaque 400, and
  * a future messageConverter refactor that breaks system-first would otherwise
  * surface as "Copilot silently stopped working". Loud failure at our own

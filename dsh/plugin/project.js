@@ -99,24 +99,37 @@ function blocksToContent(blocks, resolveImage) {
  * @param resolveImage - optional (block) => { url: string } to forward one
  * image block as a data URL, { text: string } to render it with honest text,
  * or undefined for the generic placeholder. Absent resolver = text-only bridge.
- * @returns {{ messages: object[], notice?: string }} fresh wire messages; a
- * leading one-shot `system` string becomes the first system message.
+ * @returns {{ messages: object[] }} fresh wire messages: the leading one-shot
+ * `system` string first, then every `system` message the transcript carries
+ * hoisted up in transcript order, then the conversation untouched.
  */
 export function toWireMessages(options, resolveImage) {
-  const out = []
+  // Every system message lands before the conversation: the OpenAI wire
+  // admits the role only ahead of the first user/assistant turn, and a
+  // mid-array one trips the core's system-first validation and kills the
+  // whole session. dsh re-renders its system prompt mid-session - a persona
+  // change, a runtime-context refresh - and keeps the refreshed `system`
+  // message INSIDE retained history, so its position must not be preserved.
+  // Transcript order among hoisted prompts is kept; an empty re-render adds
+  // nothing, and a re-render byte-identical to a prompt already up front is
+  // the same prompt.
+  const lead = []
   if (typeof options.system === 'string' && options.system.length > 0) {
-    out.push({ role: 'system', content: options.system })
+    lead.push({ role: 'system', content: options.system })
   }
+  const body = []
   for (const message of options.messages ?? []) {
     const blocks = blocksOf(message.content)
     switch (message.role) {
-      case 'system':
-        out.push({ role: 'system', content: blocksToText(blocks, resolveImage) })
+      case 'system': {
+        const text = blocksToText(blocks, resolveImage)
+        if (text && !lead.some((entry) => entry.content === text)) lead.push({ role: 'system', content: text })
         break
+      }
       case 'user':
       case 'developer':
         // The wire has no developer role; instruction-shaped context stays model-visible as user text.
-        out.push({ role: 'user', content: blocksToContent(blocks, resolveImage) })
+        body.push({ role: 'user', content: blocksToContent(blocks, resolveImage) })
         break
       case 'assistant': {
         let text = ''
@@ -136,14 +149,14 @@ export function toWireMessages(options, resolveImage) {
         const wire = { role: 'assistant', content: text }
         if (reasoningParts.length > 0) wire.reasoning = reasoningParts.join('\n\n')
         if (toolCalls.length > 0) wire.tool_calls = toolCalls
-        out.push(wire)
+        body.push(wire)
         break
       }
       case 'tool': {
         // Images in tool results (read_image, screenshots) forward as parts,
         // mirroring dsh's own pi-ai route, which admits user and tool images.
         const text = blocksToContent(blocks, resolveImage)
-        out.push({
+        body.push({
           role: 'tool',
           tool_call_id: message.toolCallId,
           content: message.isError ? withErrorPrefix(text) : text,
@@ -155,7 +168,7 @@ export function toWireMessages(options, resolveImage) {
         break
     }
   }
-  return { messages: out }
+  return { messages: [...lead, ...body] }
 }
 
 /** dsh ToolSchema[] → core RequestTool[] (`parameters` is the harness name for `inputSchema`). */

@@ -1675,6 +1675,62 @@ describe('supervisor lifecycle around window close', () => {
     expect(swept.length).toBe(2)
   })
 
+  it('starts a boot that died before announcing once more instead of failing the restart', async () => {
+    // The observed 2026-12-20 restart failure: a personality-triggered drained
+    // restart spawned while the previous process family was still dying, the
+    // child exited code 1 with a second, and the manual Start a minute later
+    // booted fine. One automatic retry covers exactly that race, and the dead
+    // boot's stderr survives it instead of being truncated away.
+    writeFileSync(
+      join(dir, 'stutter-launcher.js'),
+      [
+        "const fs = require('node:fs')",
+        'const marker = process.env.DSH_STUTTER_MARKER',
+        "if (!fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); console.error('boot crashed beside a dying predecessor'); process.exit(1) }",
+        "console.log('dsh web: http://127.0.0.1:59995/?token=fake')",
+        'setInterval(() => {}, 1000)',
+        '',
+      ].join('\n'),
+    )
+    const warns = []
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'stutter-launcher.js'),
+      sweep: () => {},
+      env: { DSH_STUTTER_MARKER: join(dir, 'stuttered') },
+      log: { info() {}, warn: (message) => warns.push(message) },
+    })
+    const url = await supervisor.start()
+    expect(url).toContain('59995')
+    expect(warns.some((line) => line.includes('starting it once more'))).toBe(true)
+    // The evidence question the failed restart could not answer: the first
+    // boot's output is still on disk after the retry replaced it.
+    expect(readFileSync(join(dir, 'harness.stderr.log.prev'), 'utf8')).toContain('boot crashed beside a dying predecessor')
+    await supervisor.stop()
+  })
+
+  it('reports the second early death honestly and never loops the retry', async () => {
+    writeFileSync(
+      join(dir, 'dead-launcher.js'),
+      [
+        "const fs = require('node:fs')",
+        "fs.appendFileSync(process.env.DSH_DEATH_COUNTER, 'x')",
+        "console.error('profile refused')",
+        'process.exit(1)',
+        '',
+      ].join('\n'),
+    )
+    const counter = join(dir, 'deaths.txt')
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'dead-launcher.js'),
+      sweep: () => {},
+      env: { DSH_DEATH_COUNTER: counter },
+    })
+    await expect(supervisor.start()).rejects.toThrow(/exited before reporting a URL[\s\S]*full output: .*harness\.stdout\.log/)
+    expect(readFileSync(counter, 'utf8')).toBe('xx')
+    expect(readFileSync(join(dir, 'harness.stderr.log.prev'), 'utf8')).toContain('profile refused')
+    expect(readFileSync(join(dir, 'harness.stderr.log'), 'utf8')).toContain('profile refused')
+  })
+
   it('a harness that never announces its URL dies with its pid record instead of holding the home', async () => {
     // The silent boot: `dsh.pid` said "live pid, no URL", so no window could
     // adopt the harness, none could show it, and the next window refused to
