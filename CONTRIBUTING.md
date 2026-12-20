@@ -24,7 +24,7 @@ See the architecture section in [`AGENTS.md`](AGENTS.md) - it's there for a reas
 
 - **ESM throughout.** All imports use `.js` extensions.
 - **No global server settings.** Server connection data lives in the `vllm-copilot.servers` registry; models reference an entry by `server` id. Nothing may resolve a server unless a model references its entry, and no global connection field may be introduced.
-- **Config ownership.** `VllmClient` owns the **config** cache (the parsed settings). Don't add a second config cache. Runtime probe caches (resolver memos, OpenRouter catalog/provider lists, engine metrics) each have one owner and a documented flush hook; the full inventory lives in `docs/complexity-audit.md` (Path 16 cache inventory).
+- **Config ownership.** `VllmClient` owns the **config** cache (the parsed settings). Don't add a second config cache. Runtime probe caches (resolver memos, OpenRouter catalog/provider lists, engine metrics) each have one owner and a documented flush hook. The owning module's header is the live reference; the retired per-path inventory is not kept in the audit document.
 - **Types live in `types.ts`.** Wire-format types and SSE events only. No business logic there.
 - **Tests match source files.** `test/*.test.ts` mirrors `src/*.ts`.
 - **Webview JS is NOT checked by TypeScript.** Validate with `npm run validate-webview-js`.

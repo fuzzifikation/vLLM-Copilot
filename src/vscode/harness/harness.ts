@@ -1,34 +1,29 @@
 /**
- * Editor glue. Everything with an `import * as vscode` lives here, in
- * `settings.ts`, or in `editor-tools.ts` (the MCP tool implementations),
- * which is what keeps the bridge's logic testable in plain node.
+ * Editor glue for harness activation and lifecycle. This module owns the
+ * live state shared by commands, status, and the bridge. Cohesive editor-only
+ * work lives in promptCommands.ts, copilotCommands.ts, sessionCommands.ts,
+ * stale-tabs.ts, and uninstall.ts; everything without vscode stays testable
+ * under plain Node.
  */
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
-import { acquireStartLock, isStartLockHeld } from './start-lock.js'
+import { acquireStartLock } from './start-lock.js'
 import { INSTALL_STAMP_FILE, installedRuntimeVersion, isDshRuntimeInstalled, isExactVersionSpec, isSafeVersionSpec } from './runtime.js'
-import {
-  findHarnessProcesses,
-  listLiveEditorWindows,
-  probeHarness,
-  readPidRecord,
-  registerEditorWindow,
-  sweepDetachedHarnesses,
-  unregisterEditorWindow,
-} from './supervisor.js'
-import { deletableWithin, directorySize, formatBytes, removeTree } from './disk.js'
+import { listLiveEditorWindows, probeHarness, readPidRecord, registerEditorWindow, unregisterEditorWindow } from './supervisor.js'
+import { deletableWithin } from './disk.js'
 import { spawn } from 'node:child_process'
 import { ControlServer } from './control-server.js'
 import { EmbedProxy } from './embed-proxy.js'
 import { createEditorTools } from './editor-tools.js'
+import { createStaleTabSweep } from './stale-tabs.js'
+import { createUninstallHarness } from './uninstall.js'
 import { readBridgeSettings } from './settings.js'
 import { harnessBundledPersonalitiesDir, resolveHarnessPersonality } from './harnessPersonalities.js'
 import { drainActiveRequests, isProcessAlive } from './ingest.js'
-import { originAnswers, readServedHostPorts, servedUrlsFile } from './served-urls.js'
 import { runPreflight, type PrereqCheck } from './preflight.js'
 import { registryAdmission } from './snapshot.js'
 import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
@@ -488,6 +483,7 @@ export async function activateHarness(
   const logger = log()
   const version = String(context.extension.packageJSON.version ?? '0.0.0')
   const paths = bridgePaths(context.globalStorageUri.fsPath)
+  const { sweepStaleTabs, sweepNow, closeOwnEmbeddedTabs } = createStaleTabSweep(paths.vllmc, logger)
   panelResources = vscode.Uri.joinPath(context.extensionUri, 'resources')
 
   // Dormant until installed: activation creates no folders, shows no pill and
@@ -923,119 +919,8 @@ export async function activateHarness(
     vscode.workspace.onDidChangeWorkspaceFolders(() => publishEditorWindow()),
   )
 
-  /**
-   * Stale embedded tabs kill the window's menus, and the harness manufactures
-   * them by design: port and token are reissued every boot, so a harness tab
-   * restored after a restart can never connect. In VS Code 1.140 the browser
-   * tab is a native Electron child view, and a restored fail-load one breaks
-   * the window's menu layer (owner-reproduced 2026-10-11: tab open across a
-   * restart equals dead menus; closing the tab afterwards does NOT heal the
-   * menus, only a window reload does; upstream sibling
-   * microsoft/vscode#317715). The bridge cannot prevent the restore and
-   * cannot heal the latched damage, so this sweep is prevention for future
-   * boots, executed the moment the bridge wakes: it closes exactly its own
-   * zombies, and a closed tab is never restored. Nothing else is ever
-   * touched: tabs match on loopback host:ports we ourselves served, and
-   * never while the origin answers anything.
-   */
-  async function sweepStaleTabs(): Promise<number> {
-    const hostPorts = readServedHostPorts(servedUrlsFile(paths.vllmc))
-    let closed = 0
-    for (const hostPort of hostPorts) {
-      for (;;) {
-        if (!tabGroupShowing(hostPort)) break
-        if (await originAnswers(hostPort)) {
-          logger.info(`keeping the browser tab on ${hostPort}: something answers there now`)
-          break
-        }
-        if (!(await closeStaleTab(hostPort))) {
-          logger.warn(`could not close the stale harness tab on ${hostPort}: close it by hand, then reload the window to bring its menus back`)
-          break
-        }
-        closed += 1
-        logger.info(`closed the stale harness tab on ${hostPort}: its URL died with the last session`)
-      }
-    }
-    if (closed)
-      logger.info(
-        `stale-tab sweep: closed ${closed} dead harness tab(s); the next session starts clean, and if this window's menus are hidden, one "Developer: Reload Window" brings them back`,
-      )
-    return closed
-  }
-
-  /**
-   * Browser tabs carry the origin as label, so `127.0.0.1:port` IS the match -
-   * proven by the e2e rail, which opens a real browser tab and waits for exactly
-   * that label. A RESTORED tab is a different story: the editor may name it after
-   * the page (`DeepSeek Harness`) and keep the address only in the URL it
-   * re-navigates to. So a label that merely CONTAINS the host:port counts too.
-   * Nothing looser is safe or needed: a loopback `host:port` substring means the
-   * tab points at an address this extension itself served, and the sweep still
-   * refuses to close one while that origin answers.
-   */
-  function tabShows(label: string, tab: vscode.Tab): boolean {
-    return tab.label === label || tab.label.includes(label)
-  }
-
-  function tabGroupShowing(label: string): vscode.TabGroup | undefined {
-    for (const group of vscode.window.tabGroups.all) {
-      if (group.tabs.some((tab) => tabShows(label, tab))) return group
-    }
-    return undefined
-  }
-
-  /**
-   * 1.140 ships no command that closes one NAMED tab (`workbench.action.closeTabs`
-   * is absent from the build, verified against every bundle chunk), so the
-   * close walks to the tab: cycle groups until the target's group is active,
-   * cycle tabs inside it until the target is active, close the active editor.
-   * Focus is a suggestion, not a promise, so reality is re-read after every
-   * step and the walk is bounded. This dance is Microsoft's fault, not ours.
-   */
-  async function closeStaleTab(label: string): Promise<boolean> {
-    const nap = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-    for (let step = 0; step < 24; step += 1) {
-      const group = tabGroupShowing(label)
-      if (!group) return true
-      const active = vscode.window.tabGroups.activeTabGroup
-      if (active.viewColumn === group.viewColumn && active.activeTab?.label === label) {
-        await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
-        await nap(400)
-      } else {
-        await vscode.commands.executeCommand(
-          active.viewColumn === group.viewColumn ? 'workbench.action.nextEditorInGroup' : 'workbench.action.focusNextGroup',
-        )
-        await nap(60)
-      }
-    }
-    return !tabGroupShowing(label)
-  }
-
-  /** Fire the sweep without ever blocking or rejecting a caller. */
-  function sweepNow(): void {
-    void sweepStaleTabs().catch((err: Error) => logger.warn(`stale-tab sweep failed: ${err.message}`))
-  }
-
-  // The sweep runs before anything else spends time: every second a fail-load
-  // view sits in the window is a second the user cannot open a menu.
+  // Close stale harness tabs before anything else spends time.
   sweepNow()
-
-  /**
-   * Shutdown variant: close this window's harness tabs whether or not the
-   * origin still answers, because no server will own that URL in the NEXT
-   * session, and only a tab that was never restored cannot poison a boot.
-   * Best effort: the host may not wait for the focus walk, and whatever
-   * survives is exactly what the next activation's sweep was built for.
-   */
-  async function closeOwnEmbeddedTabs(): Promise<void> {
-    for (const hostPort of readServedHostPorts(servedUrlsFile(paths.vllmc))) {
-      for (;;) {
-        if (!tabGroupShowing(hostPort)) break
-        if (!(await closeStaleTab(hostPort))) break
-        logger.info(`closed the harness tab on ${hostPort} before shutdown: dead URLs must not survive into the next session`)
-      }
-    }
-  }
 
   /**
    * Machine prerequisites, asked once per window. The extension host's PATH is
@@ -1631,275 +1516,12 @@ export async function activateHarness(
     return guardedStart()
   }
 
-  /**
-   * Take the harness off the machine, never the bridge: paths.ts promises one
-   * directory holds everything the harness owns, so uninstall is stop,
-   * confirm, and one recursive delete. What SURVIVES is the promise the
-   * confirmation makes out loud - the vLLM-Copilot registry, its usage
-   * totals, and this extension's settings all live elsewhere by design.
-   *
-   * The report reads the folder, not the error code: a delete that took every
-   * file and lost only the shell is the finished uninstall it is, never a
-   * failure. The running harness stops on this window's word even when another
-   * window started it - behind its own confirmation - because "stop it there"
-   * is a dead end when "there" no longer exists.
-   */
-  async function uninstallHarness(): Promise<void> {
-    if (starting) {
-      void vscode.window.showWarningMessage('A harness start is in flight; let it finish (or stop it) before uninstalling.')
-      return
-    }
-    // Nothing on disk to delete. A second window's palette keeps offering
-    // Uninstall from a context key that predates another window's delete (the
-    // same stale-key family that once pulled a deleted harness back down
-    // through "Open"), and "Try Again" can land after the folder finally gave
-    // way. Either way `deletableWithin` reads the missing folder exactly like
-    // a planted junction, and screaming "something replaced that folder" at a
-    // finished uninstall is a lie with a threat in it.
-    if (!existsSync(paths.root)) {
-      syncInstalledState()
-      void vscode.window.showInformationMessage('The DeepSeek Harness is not installed on this machine; there is nothing to uninstall.')
-      return
-    }
-    // Another window is installing or booting THIS home right now: a start lock
-    // with a live, fresh holder is its signature. Taking the harness over, or
-    // sweeping processes, under that window would kill its boot mid-flight and
-    // then refuse to delete anything, so the honest refusal arrives before
-    // either. `isStartLockHeld` is the same steal law `acquireStartLock`
-    // follows: a dead holder or a lock past the cold-prepare budget names nobody
-    // and is walked past.
-    if (isStartLockHeld(paths.startLock)) {
-      void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
-      return
-    }
-    // A harness this window never spawned answers through the pid record long
-    // before this window would adopt it, and Windows denies deleting files a
-    // live process has open: force-deleting under it yields a half-deleted
-    // tree nobody can finish removing. A booting harness has no URL to probe,
-    // so a live pid counts even while the record still says `url: ''`.
-    // The harness is taken over HERE, on this uninstall's own word: the
-    // window that started it may have reloaded or died without running its
-    // dispose, and "stop it there first" then sent the user to a window that
-    // no longer exists - the dead end this refusal used to be. `Supervisor.stop()`
-    // recognises exactly this takeover (a borrowing window may stop what it
-    // adopted on an explicit request, and re-verifies the pid record first);
-    // declining the modal below hands the harness straight back, untouched.
-    let tookOver = false
-    if (!bridge.supervisor.running) {
-      const record = readPidRecord(paths.pid)
-      if (record && (isProcessAlive(record.pid) || (await probeHarness(record.url)))) {
-        try {
-          bridge.supervisor.adopt(record)
-          tookOver = true
-        } catch {
-          // This window owns a child that has only just exited; the holders
-          // scan and the sweep below are its reapers, as before.
-        }
-      }
-    }
-    if (bridge.supervisor.running || bridge.supervisor.adopted) {
-      const adopted = bridge.supervisor.adopted
-      const active = bridge.activeRequests()
-      const go = await vscode.window.showWarningMessage(
-        `Uninstall the DeepSeek Harness?` +
-          (adopted ? ' It runs in a window that is not this one, or was left running by one that has closed, and it stops here.' : '') +
-          ` ${active ? `Its ${active} in-flight request(s) end with it.` : 'The running harness stops first.'}`,
-        { modal: true },
-        'Stop and continue',
-      )
-      if (go !== 'Stop and continue') {
-        // A takeover made for this modal goes back the way it came: the
-        // harness, its pid record and its detached servers all untouched.
-        if (tookOver) bridge.supervisor.release()
-        return
-      }
-      const result = await bridge.stop()
-      if (!result.drained) {
-        void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by the uninstall stop.`)
-      }
-      render()
-      // Read the served-URL history and close the tabs while the record still
-      // exists: a harness tab that outlives the delete is tomorrow's poisoned
-      // restore, and the sweep is the only thing that knows these URLs.
-      await sweepStaleTabs()
-    }
-    const pendingUsage = pendingUsageRecords()
-    const confirm = await vscode.window.showWarningMessage(
-      'Uninstall the DeepSeek Harness?',
-      {
-        modal: true,
-        detail:
-          `This deletes the harness runtime, its profile and every saved session` +
-          `${pendingUsage ? `, plus ${pendingUsage} usage record(s) your dashboard has not received yet` : ''} from:\n${paths.root}\n\n` +
-          'Workspace prompt recordings (.vllm/dsh-system-messages.json) and harness personality files live OUTSIDE this folder and survive the uninstall. ' +
-          'Only recording files older versions left inside this folder go with it. ' +
-          'Your vLLM-Copilot servers, models, and usage totals are untouched - vLLM-Copilot itself stays installed. ' +
-          '"Install or Update Harness…" brings the harness back with fresh sessions.',
-      },
-      'Uninstall',
-    )
-    if (confirm !== 'Uninstall') return
-    // Recursive delete only where the bytes are truly ours: a junction
-    // planted at the harness home would hand rmSync whatever it points at.
-    if (!deletableWithin(paths.root, path.dirname(paths.root))) {
-      void vscode.window.showErrorMessage('Refusing to delete the harness home: it does not resolve inside vLLM-Copilot\'s storage directory. Something replaced that folder - look into it before deleting anything by hand.')
-      return
-    }
-    // The pid record cannot say whether anything still runs in that folder. It
-    // names one launcher, and it is deliberately cleared BEFORE the kill it
-    // authorises, while dsh servers and session processes detach from that
-    // launcher entirely - so a home can be full of live processes no record
-    // mentions. The process table is the only witness, and naming what it finds
-    // is what turns "permission denied" into a decision the user can make.
-    const holders = await findHarnessProcesses(paths.root)
-    // The image name rides along because a command-line match is a candidate and
-    // not a verdict: anything started with this path in its arguments answers it.
-    const label = (proc: { pid: number; name: string }): string => (proc.name ? `${proc.name} (pid ${proc.pid})` : `pid ${proc.pid}`)
-    if (holders.length) {
-      logger.info(`uninstall found processes naming that folder: ${holders.map(label).join(', ')}`)
-      const go = await vscode.window.showWarningMessage(
-        `${holders.length} process(es) name that folder in their command line: ${holders.map(label).join(', ')}. A harness launcher is usually among them, and so is any program merely started with that path in its arguments, so read the names before agreeing. Ending them is what lets the delete proceed.`,
-        { modal: true },
-        'End them and continue',
-      )
-      if (go !== 'End them and continue') return
-    }
-    // The same lock a start or an install takes, held across the delete. Holding
-    // it here means no window can be mid-install or mid-boot while we delete,
-    // which the pid record cannot promise: it names one launcher and says nothing
-    // about the processes that detached from it. A prior partial uninstall (e.g.
-    // "Try Again" after `removeChildren` deleted `vllmc` while `runtime` refused)
-    // or an empty shell leaves `paths.root` without `paths.vllmc`, so ensure the
-    // lock's parent exists before opening it; `removeTree` deletes it right after.
-    mkdirSync(path.dirname(paths.startLock), { recursive: true })
-    const held = await acquireStartLock({ lockFile: paths.startLock, pidFile: paths.pid, log: logger, waitMs: 15_000, isAdoptable: async () => true })
-    if (held.kind === 'adopt') {
-      void vscode.window.showWarningMessage('The DeepSeek Harness is running; stop it before uninstalling. Nothing was deleted.')
-      return
-    }
-    if (held.kind === 'busy') {
-      void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
-      return
-    }
-    let freed = 0
-    let failure: Error | undefined
-    try {
-      if (holders.length) {
-        await sweepDetachedHarnesses(paths.root)
-        logger.info(`ended the harness processes this window had no record of: ${holders.map(label).join(', ')}`)
-      }
-      await Promise.resolve(
-        vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: 'Uninstalling the DeepSeek Harness', cancellable: false },
-          async (progress) => {
-            // A 1.1 GB home is a hundred-thousand-file walk before the first
-            // byte goes; a silent card across that stretch reads as a hang.
-            progress.report({ message: 'measuring the folder' })
-            freed = directorySize(paths.root)
-            progress.report({ message: 'deleting' })
-            try {
-              await removeTree(paths.root, {
-                // Private bytes first, the re-downloadable 1.1 GB package tree
-                // last. Every child is attempted on every pass, so this is not what
-                // makes the delete finish; it is what makes an uninstall that never
-                // finishes, this window closed mid-walk, leave packages behind
-                // instead of credentials, session transcripts, and uploads.
-                prioritize: ['.credentials.yaml', 'sessions', 'attachments', 'storages', 'profiles'],
-                onAttempt: (message) => progress.report({ message }),
-              })
-            } catch (err) {
-              // Caught here, or the command runner turns it into VS Code's generic
-              // "A system error occurred (EPERM …)" toast: no cause, no next step,
-              // and not one line in the harness log. What is actually left is
-              // judged from the folder afterwards, not from this error.
-              failure = err as Error
-            }
-          },
-        ),
-      )
-    } finally {
-      held.lock.release()
-    }
-    // Whatever the delete achieved, the installed state on disk just changed.
-    syncInstalledState()
-    const done = `DeepSeek Harness uninstalled (${formatBytes(freed)} freed). vLLM-Copilot stays installed; "Install or Update Harness…" brings the harness back.`
-    if (failure) {
-      // What is ACTUALLY left, judged from the folder now rather than from the
-      // error code. The failure mode this command keeps meeting on Windows is a
-      // program standing in the folder: the child-by-child walk takes every
-      // file first, the last delete is the one refused, and telling a person
-      // their uninstall FAILED when every byte of the harness is gone sends
-      // them to restart the editor over nothing - which is exactly what
-      // happened, measured, on 2026-12-11.
-      const stillThere = existsSync(paths.root)
-      let left: string[] | undefined
-      if (stillThere) {
-        try {
-          left = readdirSync(paths.root)
-        } catch {
-          /* contents unreadable: assume the failure is real */
-        }
-      }
-      // The honest success reports first: gone is gone, and an empty shell
-      // holds nothing of the user's - no credentials, no transcripts, no
-      // uploads. Only the name is still on disk, and the next activation
-      // deletes it (or the button below does, now).
-      if (!stillThere) {
-        logger.info(`uninstall: ${paths.root} is gone although the last delete attempt reported "${failure.message}"; nothing is left to delete`)
-        void vscode.window.showInformationMessage(done)
-        return
-      }
-      if (left !== undefined && left.length === 0) {
-        logger.info(`uninstall emptied ${paths.root} (${formatBytes(freed)} freed); only the empty folder itself refused to go: ${failure.message}`)
-        const choice = await vscode.window.showWarningMessage(
-          `DeepSeek Harness uninstalled: every file under ${paths.root} is gone (${formatBytes(freed)} freed). ` +
-            'Only the empty folder itself is left, and a program standing INSIDE it - a terminal or an Explorer window - is holding it; that holder never appears in the process scan and no delete succeeds while it stands. ' +
-            'Close what is opened there and take the folder now, or leave it: the next editor start deletes it. Nothing of yours remains.',
-          'Remove Empty Folder',
-          'Show Log',
-        )
-        if (choice === 'Remove Empty Folder') {
-          if (deletableWithin(paths.root, path.dirname(paths.root))) {
-            try {
-              rmSync(paths.root, { recursive: true, force: true })
-              void vscode.window.showInformationMessage('The empty harness folder is gone.')
-            } catch (err) {
-              void vscode.window.showWarningMessage(`The empty folder is still held (${(err as Error).message}). The next editor start removes it.`)
-            }
-          }
-        } else if (choice === 'Show Log') void output?.show()
-        return
-      }
-      // A real failure: files are still inside. Name them, name the holders the
-      // process table can see, and describe the holder it cannot.
-      const survivors = left === undefined ? [] : left.slice(0, 8)
-      const remaining = await findHarnessProcesses(paths.root)
-      const inside =
-        left === undefined
-          ? ' The folder is there, but its contents cannot even be read.'
-          : ` What is left in it: ${survivors.join(', ')}${survivors.length === 8 ? ', among others' : ''}.`
-      logger.error(
-        `uninstall could not delete ${paths.root}: ${failure.message}${inside}` +
-          (remaining.length ? `; still naming that folder: ${remaining.map(label).join(', ')}` : '; nothing in the process table names that folder'),
-      )
-      const choice = await vscode.window.showErrorMessage(
-        `DeepSeek Harness was NOT fully uninstalled; the folder is still at ${paths.root}.${inside} ` +
-          (remaining.length
-            ? `Still naming it in their command lines: ${remaining.map(label).join(', ')}.`
-            : 'Nothing in the process table names that folder, which is not the same as nothing holding it: a program standing INSIDE the folder, a terminal or an Explorer window, blocks the delete and is invisible from here. Close anything opened in it and try again.'),
-        'Try Again',
-        'Show Log',
-      )
-      // Through the command, not a recursive call: a user who clicks "Try Again"
-      // ten times must not stack ten uninstalls behind each other.
-      if (choice === 'Try Again') void vscode.commands.executeCommand('vllm-copilot.harness.uninstall')
-      else if (choice === 'Show Log') void output?.show()
-      return
-    }
-    // Gone is gone: the pill hides, the ingest timer stops, the sidebar section
-    // falls back to the pitch.
-    void vscode.window.showInformationMessage(done)
-  }
+  const uninstallHarness = createUninstallHarness({
+    paths, bridge, logger,
+    isStarting: () => starting !== undefined,
+    render, syncInstalledState, pendingUsageRecords, sweepStaleTabs,
+    showOutput: () => output?.show(),
+  })
 
   // Ingestion runs on a timer rather than on a file watch: the outbox is a
   // directory the harness writes into from another process, and polling a

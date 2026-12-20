@@ -4,6 +4,7 @@
  * Fetches /health, /version, /v1/models, /metrics from a vLLM server,
  * parses the Prometheus text format, and aggregates into structured metrics.
  * Used by both the sidebar dashboard (dashboard.ts) and the deep-dive webview.
+ * /load is fetched separately, only when a Deep-Dive takes its reading.
  *
  * ## Polling Engine
  *
@@ -727,7 +728,7 @@ class ServerMetricsEngine {
         // OpenRouter optimization: the relay's `/v1/models` probe IS the model
         // catalog (every variant is its own full entry). Reuse that SAME
         // response to resolve all models' limits in one pass — no per-model
-        // catalog re-download (the catalog is ~500KB for ~415 models).
+        // catalog re-download (the catalog is hundreds of models and several hundred KB).
         const openRouterCatalog = this.serverType === 'openrouter'
           ? raw.models as OpenRouterModelData[]
           : undefined;
@@ -1082,18 +1083,12 @@ async function fetchAllEndpoints(
     ? fetchOpenRouterCredits(requestHeaders)
     : Promise.resolve(undefined);
 
-  // Vary the inquiry by backend. vLLM exposes the full set: /health, /v1/models,
-  // /version, /metrics, /load. Non-vLLM backends (LM Studio, llama.cpp, Ollama,
-  // OpenRouter) share only the OpenAI-compatible /v1/models — the other endpoints
-  // 404 / don't exist, so probing them is pointless. /v1/models doubles as the
-  // reachability probe for those backends (chat already relies on it).
-  // A umixer gateway speaks the vLLM surface: /health (empty 200), /v1/models
-  // (catalog with the operator-stated windows) and /version all answer;
-  // /metrics and /load honestly 404 on the gateway ITSELF (its telemetry plane
-  // is per-backend, /servers/{id}/* — rendered as virtual cards by the
-  // dashboard, not here), and the 404 collapses to '' exactly like a vLLM
-  // without per-request metrics. Result: a gateway card shows health,
-  // catalog, and version — no invented queue rows.
+  // Vary the inquiry by backend. vLLM polls /health, /v1/models, /version and
+  // /metrics. /load is only for the one-shot Deep-Dive and is fetched there,
+  // never on this timer. Non-vLLM backends (LM Studio, llama.cpp, Ollama,
+  // OpenRouter) share only the OpenAI-compatible model list as their reachability
+  // probe. A umixer gateway answers health, catalog and version; its own
+  // /metrics 404 collapses to '' because telemetry is relayed per backend.
   const isVllm = serverType === 'vllm' || serverType === 'umixer';
   const isRelay = serverType === 'openrouter';
   // The OpenRouter catalog is fetched ONCE per session via the shared memo
@@ -1114,13 +1109,12 @@ async function fetchAllEndpoints(
   // (ECONNREFUSED/ENOTFOUND) from a timeout. Both probe candidates report
   // here; the first failure wins.
   const probeTransport: { code?: string } = {};
-  const [healthRes, v1ModelsRes, versionText, metricsText, loadText] = isVllm
+  const [healthRes, v1ModelsRes, versionText, metricsText] = isVllm
     ? await Promise.all([
         safeFetch(buildEndpoint(baseUrl, 'health'), { signal: controller.signal, headers }, probeTransport),
         safeFetch(buildEndpoint(baseUrl, 'v1/models'), { signal: controller.signal, headers }, probeTransport),
         safeFetch(buildEndpoint(baseUrl, 'version'), { signal: controller.signal, headers }).then(r => r?.ok ? r.text() : ''),
         safeFetch(buildEndpoint(baseUrl, 'metrics'), { signal: controller.signal, headers }).then(r => r?.ok ? r.text() : ''),
-        safeFetch(buildEndpoint(baseUrl, 'load'), { signal: controller.signal, headers }).then(r => r?.ok ? r.text() : ''),
       ])
     : await Promise.all([
         Promise.resolve(new Response(null, { status: 404 })), // no /health for non-vLLM
@@ -1131,7 +1125,6 @@ async function fetchAllEndpoints(
           : safeFetch(buildEndpoint(baseUrl, 'v1/models'), { signal: controller.signal, headers }, probeTransport),
         Promise.resolve(''), // no /version
         Promise.resolve(''), // no /metrics
-        Promise.resolve(''), // no /load
       ]);
   // The 5 s deadline stays ARMED across the remaining body reads (CR-41):
   // Promise.all on fetch resolves at HEADERS, and clearing the timer here left
@@ -1201,13 +1194,6 @@ async function fetchAllEndpoints(
   if (versionText) {
     parsedVersion = parseJsonSafe<Record<string, unknown>>(versionText);
     version = parsedVersion?.version as string | undefined;
-  }
-
-  // ── Parse Server Load (only for deep-dive) ──
-  let serverLoad: number | undefined;
-  if (loadText) {
-    const loadData = parseJsonSafe<{ server_load?: number }>(loadText);
-    serverLoad = loadData?.server_load;
   }
 
   // ── OpenRouter relay probes — awaited BEFORE the verdict: for a relay the
@@ -1320,13 +1306,37 @@ async function fetchAllEndpoints(
     raw.healthStatus = healthRes.status;
     if (healthBody) raw.healthBody = healthBody;
     if (parsedVersion) raw.version = parsedVersion;
-    if (serverLoad != null) raw.serverLoad = serverLoad;
     if (metricsText) {
       try { parseRawMetrics(metricsText, raw.metrics); } catch { /* non-critical */ }
     }
   }
 
   return { aggregated: serverMetrics, raw, offlineKind };
+}
+
+/**
+ * One-shot `/load` reading for the Deep-Dive panel. Kept out of the dashboard
+ * poll because only that panel displays server_load. Neither retries nor throws:
+ * an absent value renders as "-" alongside the rest of the raw reading.
+ */
+export async function fetchVllmServerLoad(
+  serverUrl: string,
+  requestHeaders: Record<string, string>,
+): Promise<number | undefined> {
+  try {
+    const response = await fetch(buildEndpoint(serverUrl.replace(/\/+$/, ''), 'load'), {
+      method: 'GET',
+      headers: buildRequestHeaders(undefined, requestHeaders),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return undefined;
+    const payload = await response.json() as { server_load?: unknown };
+    return typeof payload.server_load === 'number' && Number.isFinite(payload.server_load)
+      ? payload.server_load
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -18,7 +18,7 @@ vLLM-Copilot handles those settings automatically when at least one model is con
 | Setting | Why |
 |---|---|
 | `chat.agentHost.byokModels.enabled: true` | Lets Agent Host sessions use BYOK / extension-provider models. VS Code 1.146 ships it on by default, but the setting is tagged experimental and experiment-controlled, so the extension pins it to `true` rather than trusting the rollout. Without it the model picker never asks us for models. |
-| `extensions.supportAgentsWindow: { "System-Sciences.vllm-copilot": true }` | The Agents window only activates extensions it considers supported. VS Code 1.137 and newer read our `capabilities.agentsWindow.supported` declaration in the manifest, so this entry is the door for 1.135 and 1.136 and the guarantee that outranks any product or experiment default on newer builds. |
+| `extensions.supportAgentsWindow: { "System-Sciences.vllm-copilot": true }` | Explicit extension opt-in where the editor still reads this map. Current supported builds also read our `capabilities.agentsWindow.supported` manifest declaration; the entry preserves the explicit opt-in on builds that expose the legacy setting. |
 
 Rules the bootstrap follows:
 
@@ -29,7 +29,7 @@ Rules the bootstrap follows:
 
 ## Requirements
 
-1. **VS Code 1.135 or newer** for the current Agents-window extension bridge used by this feature.
+1. **VS Code 1.140 or newer**, the extension's published minimum. Older Agents-window builds are outside the supported floor.
 2. **A tool-calling model.** Agent sessions hide models that do not declare tool calling. Serve the model with the matching vLLM tool parser and chat template, as described in the [Copilot CLI guide](./copilot-cli.md#vllm-server-requirements).
 3. **Roomy context.** Agents accumulate file contents and tool results quickly; 128k or more tokens is recommended.
 

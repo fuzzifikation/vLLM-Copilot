@@ -38,6 +38,7 @@ import type { ServerEntry } from '../config/serverRegistry.js';
 import { buildRequestHeaders, fetchWithRetry, transportErrorCode } from '../shared/fetchRetry.js';
 import { buildOutputLengthLadder, OUTPUT_TOKEN_CAP, OUTPUT_TOKEN_FACTOR } from '../shared/tokenBudget.js';
 import type { RuntimeModelLimits } from '../types.js';
+import { hasConfiguredCost } from '../usage/money.js';
 
 /**
  * A context-window resolve failure that retrying can never fix — the model
@@ -1014,7 +1015,7 @@ export function openRouterInfoDetailLines(info: OpenRouterModelInfo): string[] {
     lines.push(`Modes: ${Object.keys(info.modelModes).join(', ')}`);
     if (info.defaultMode) lines.push(`Default mode: ${info.defaultMode}`);
   }
-  if (info.cost) {
+  if (hasConfiguredCost(info.cost)) {
     lines.push(`Estimated rates: in ${formatUsdRate(info.cost.input)} · out ${formatUsdRate(info.cost.output)} per 1M tokens`);
   }
   if (info.expirationDate) lines.push(`Expires: ${info.expirationDate}`);

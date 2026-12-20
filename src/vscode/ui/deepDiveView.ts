@@ -10,7 +10,7 @@
  */
 
 import * as vscode from 'vscode';
-import { getMetricsEngine } from './vllmMetrics.js';
+import { fetchVllmServerLoad, getMetricsEngine } from './vllmMetrics.js';
 import type { ServerRawData, ServerMetrics } from './vllmMetrics.js';
 import { normalizeServerUrl, sanitizeRequestHeaders, type ServerType } from '../../core/config/serverCore.js';
 import { readServers } from '../state/configStore.js';
@@ -189,6 +189,8 @@ export function openDeepDive(
   let disposed = false;
   /** In-flight one-shot subscription, if a reading is pending. */
   let reading: { dispose: () => void } | undefined;
+  /** Discards a late /load answer when a newer reading replaced this one. */
+  let readEpoch = 0;
 
   /** `error` is the probe failure reason — it lives on the aggregated metrics,
    *  never in the raw payload, so without it an unreachable server renders as a
@@ -209,7 +211,8 @@ export function openDeepDive(
     // this handler running — subscribing then would leave a poller nobody owns.
     if (!isReady || disposed) return;
     // A re-take while one is pending (double click) replaces it, so the earlier
-    // subscription can't be orphaned by the second `subscribe`.
+    // subscription cannot be orphaned by the second `subscribe`.
+    const epoch = ++readEpoch;
     reading?.dispose();
     reading = undefined;
 
@@ -223,11 +226,22 @@ export function openDeepDive(
     // The callback disposes its OWN subscription, never whatever `reading` holds
     // at the time — a re-take may already have replaced it.
     const sub = engine.subscribe((aggregated, raw) => {
-      // One cycle only — this leaves the engine, and it stops polling once this
-      // panel was the last viewer (the engine is reference-counted).
+      // One cycle only: this leaves the engine, and it stops polling once this
+      // panel was the last viewer. /load rides only this explicit reading.
       sub.dispose();
       if (reading === sub) reading = undefined;
-      pushData(raw, offlineError(aggregated), Date.now());
+      if (!aggregated.online) {
+        pushData(raw, offlineError(aggregated), Date.now());
+        return;
+      }
+      void fetchVllmServerLoad(args.serverUrl, args.requestHeaders).then((serverLoad) => {
+        if (disposed || epoch !== readEpoch) return;
+        pushData(
+          serverLoad === undefined ? raw : { ...raw, serverLoad },
+          undefined,
+          Date.now(),
+        );
+      });
     });
     reading = sub;
     // The engine may already be polling for the dashboard, whose next tick can be

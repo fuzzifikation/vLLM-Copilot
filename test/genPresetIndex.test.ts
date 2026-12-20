@@ -9,7 +9,7 @@ import { buildIndex, stripComments as genStrip, PRESET_CONFIG_KEYS as GEN_KEYS }
  * Guards the dependency-free index generator (scripts/gen-preset-index.mjs),
  * which runs standalone WITHOUT the strict suite — so it must refuse
  * presets the runtime guard would reject, and its mirrored allow-list must
- * never drift from the real one in src/commands/presets.ts.
+ * never drift from the real one in src/vscode/commands/presets.ts.
  */
 const tmp = mkdtempSync(join(tmpdir(), 'preset-index-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));

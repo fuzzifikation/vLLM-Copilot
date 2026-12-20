@@ -7,7 +7,7 @@
  * runtime resolver — kept display-only.
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { getMetricsEngine, type ServerMetrics } from '../src/vscode/ui/vllmMetrics.js';
+import { fetchVllmServerLoad, getMetricsEngine, type ServerMetrics } from '../src/vscode/ui/vllmMetrics.js';
 import { resetOpenRouterCaches } from '../src/core/backends/openRouter.js';
 
 /** The engine surface as production hands it out - the class itself is module-private. */
@@ -135,6 +135,36 @@ describe('ServerMetricsEngine — configured contextWindow fallback (vLLM displa
       expect(seen[0].maxModelLen).toBe(131072);
     } finally {
       engine.dispose();
+    }
+  });
+});
+
+describe('ServerMetricsEngine — /load is a Deep-Dive read, not a poll', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('ordinary dashboard polling never requests /load', async () => {
+    const fetchSpy = stubFetch([{ id: 'poll-model', object: 'model', owned_by: 'vllm', max_model_len: 8192 }]);
+    const engine = getMetricsEngine('poll-vllm', 'http://poll-vllm:8000', {}, 'vllm', ['poll-model']);
+    const seen: ServerMetrics[] = [];
+    try {
+      await firstTick(engine, seen);
+      expect(fetchSpy.mock.calls.filter(([input]) => String(input).endsWith('/load'))).toHaveLength(0);
+      expect(engine.getCachedRaw()?.serverLoad).toBeUndefined();
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('the explicit Deep-Dive read fetches /load with the server headers', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ server_load: 0.42 }));
+    try {
+      expect(await fetchVllmServerLoad('http://load-read:8000', { Authorization: 'Bearer test' })).toBe(0.42);
+      expect(String(fetchSpy.mock.calls[0][0])).toBe('http://load-read:8000/load');
+      expect((fetchSpy.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe('Bearer test');
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 });

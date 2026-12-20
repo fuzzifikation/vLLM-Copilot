@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/fuzzifikation/vLLM-Copilot/blob/main/schemas/vllm-copilot-models.schema.json",
   "title": "vLLM-Copilot Model Entry",
-  "description": "One entry of the `vllm-copilot.models` array in VS Code settings. Each entry references its server from the `vllm-copilot.servers` registry via the required `server` field and carries its own params, budgets, and modes. Server facts (URL, auth, type, label) live ONLY on the registry entry. There is NO global server. This schema mirrors `ModelConfig` in src/state/config.ts. NOTE: a rare migration-orphan entry (a pre-registry model the registry migration could not adopt, kept verbatim with inline server facts and no `server` ref) intentionally violates the required `server` field — the extension's warnings and the editor squiggle are the prompt to complete the migration, not a schema bug.",
+  "description": "One entry of the `vllm-copilot.models` array in VS Code settings. Each entry references its server from the `vllm-copilot.servers` registry via the required `server` field and carries its own params, budgets, and modes. Server facts (URL, auth, type, label) live ONLY on the registry entry. There is NO global server. This schema mirrors `ModelConfig` in src/core/config/config.ts. NOTE: a rare migration-orphan entry (a pre-registry model the registry migration could not adopt, kept verbatim with inline server facts and no `server` ref) intentionally violates the required `server` field — the extension's warnings and the editor squiggle are the prompt to complete the migration, not a schema bug.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "server"],
@@ -182,19 +182,19 @@
         },
         "model": {
           "not": {},
-          "description": "FORBIDDEN — reserved by the runtime (chatProtocol.ts strips it); the model id is derived from the entry, never from params."
+          "description": "FORBIDDEN — reserved by the runtime (chatTransport.ts strips it); the model id is derived from the entry, never from params."
         },
         "messages": {
           "not": {},
-          "description": "FORBIDDEN — reserved by the runtime (chatProtocol.ts strips it); messages are built by the extension."
+          "description": "FORBIDDEN — reserved by the runtime (chatTransport.ts strips it); messages are built by the extension."
         },
         "stream": {
           "not": {},
-          "description": "FORBIDDEN — reserved by the runtime (chatProtocol.ts always forces stream: true)."
+          "description": "FORBIDDEN — reserved by the runtime (chatTransport.ts always forces stream: true)."
         },
         "stream_options": {
           "not": {},
-          "description": "FORBIDDEN — reserved by the runtime (chatProtocol.ts sets stream_options.include_usage)."
+          "description": "FORBIDDEN — reserved by the runtime (chatTransport.ts sets stream_options.include_usage)."
         }
       }
     }

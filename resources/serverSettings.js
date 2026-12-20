@@ -396,7 +396,7 @@
     h += '<label>Model (vllmModelId)</label>';
     // Enhanced into a searchable dropdown right after the form is wired
     // (Choices.js below): type to narrow, arrows to move, Enter/click to
-    // commit - required for OpenRouter's ~415-model catalog, applied to every
+    // commit - required for OpenRouter's catalog of hundreds of models, applied to every
     // backend so the model picker is one code path.
     h += '<select id="mSel">';
     // Option VALUE is the extension `id` (the key for personalities/settings);

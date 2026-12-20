@@ -6,7 +6,7 @@ import type { OpenAIChatMessage, VllmChatOptions } from '../src/core/types.js';
 /**
  * Wire-format canary (formerly chatProtocol.test.ts). The body builder,
  * message validator, and content-type gate are module-private in
- * `chatTransport.ts` (U3: chatProtocol.ts annihilated), so every pin here
+ * `chatTransport.ts`, so every pin here
  * drives the real `stream()` path with a mocked `fetch` and asserts on the
  * captured request body or the surfaced error. This is the tripwire for:
  * protected keys overwritten by options, vLLM-only flags leaking to other

@@ -52,7 +52,7 @@ vLLM-Copilot puts your own vLLM servers inside GitHub Copilot, for teams that ru
 - **Full request control**: model modes give you any vLLM parameter, such as thinking effort, sampling, and structured output. A dedicated **Output Length** dropdown caps response length without a settings edit. Switch both per model from the Copilot picker.
 - **Your model, your rules (uncensoring)**: personality presets strip Copilot's hidden Microsoft safety and identity rules from every request - like serving an abliterated model, but at request time. You own the policy. See [Personalities & System Prompts](#personalities--system-prompts).
 - **Bring your own personality**: write your own find/replace personality file (a template is one click away in Model Settings), keep it wherever you want, even in your repo, attach it with "Load", and every edit applies on the next request.
-- **OpenRouter**: add any of **~415 cloud models** in a few clicks. Useful for teams without GPU capacity. Real context window, capabilities, pricing, and **actual spend** (`usage.cost`) show on the dashboard. See [Using OpenRouter](#using-openrouter).
+- **OpenRouter**: add any of **hundreds of cloud models** in a few clicks. Useful for teams without GPU capacity. Real context window, capabilities, pricing, and **actual spend** (`usage.cost`) show on the dashboard. See [Using OpenRouter](#using-openrouter).
 - **Other backends supported**: llama.cpp, LM Studio, and Ollama alongside vLLM, each with core features like chat, streaming, tools, personalities, and usage tracking.
 - **Two interfaces, one registry**: Copilot is the first one. The second is the built-in [DeepSeek Harness](#deepseek-harness), an optional agent that runs the same servers, models, modes and personalities in its own editor tab and answers to you instead of to Microsoft's picker. It is dormant until you install it, and it is the whole product in an editor with no Copilot, VSCodium included.
 
@@ -259,7 +259,7 @@ Copilot keeps taking controls away, and editors such as VSCodium ship no Copilot
 3. **Open:** press **Open Harness** in the section, or click the whale pill in the status bar. The harness arrives as a tab in the editor with no browser chrome, its tab named after the conversation it shows. A registry or harness-setting change reaches it through a draining restart that waits for your in-flight request; **Open Another Harness View** gives you a second conversation on the same harness, and **Show Harness Logs** shows what it is doing.
 4. **It needs no Copilot:** in VSCodium, installed from Open VSX, the same four steps give you a complete agent on your own servers.
 
-**What it is.** Plain `@deepseek-ai/dsh`, never forked and never patched, running in its own Node process and loading its plugins from this extension: the model adapter, the web-search provider, default any-to-any subagent model routing across all configured providers (the switch is dsh's own: **Plugins → Official → Subagent** inside the harness UI), and the editor-open bridge (so files you click in the harness open directly in this VS Code / VSCodium window as pinned tabs beside the chat, configurable via `vllm-copilot.harness.openFilesInEditor`). That adapter routes every generation through the same request pipeline Copilot uses, which is where your model modes, sampling parameters, output budgets, headers and token accounting live - plus the harness's own session personality: one of the four bundled voices or your own persona template file, assembled natively inside dsh so it applies across every provider in the harness (GitHub Copilot models and custom BYOK providers included; find/replace rules files stay supported as a dormant `vllmc`-route option), session-wide and independent of Copilot's per-model presets, which are never selected automatically for dsh (**Set Harness Personality…**). The agent can also reach your editor: open files and diffs, read diagnostics, run commands in your terminal, ask you a question. It reaches the web too, with no account and no API key: **web search** asks DuckDuckGo first and Bing behind it, and a query goes to that one engine and never to DeepSeek. It is in alpha, and **Report an Issue** in that section is what it runs on. Architecture, owner rulings and verification gates: [docs/harness.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness.md).
+**What it is.** Plain `@deepseek-ai/dsh`, never forked and never patched, running in its own Node process and loading its plugins from this extension: the model adapter, the web-search provider, default any-to-any subagent model routing across all configured providers (the switch is dsh's own: **Plugins → Official → Subagent** inside the harness UI), and the editor-open bridge (so files you click in the harness open directly in this VS Code / VSCodium window as pinned tabs beside the chat, configurable via `vllm-copilot.harness.openFilesInEditor`). That adapter routes every generation through the same request pipeline Copilot uses, which is where your model modes, sampling parameters, output budgets, headers and token accounting live - plus the harness's own session personality: one of the four bundled voices or your own persona template file, assembled natively inside dsh so it applies across every provider in the harness (GitHub Copilot models and custom BYOK providers included; find/replace rules files stay supported as a dormant `vllmc`-route option), session-wide and independent of Copilot's per-model presets, which are never selected automatically for dsh (**Set Harness Personality…**). The agent can also reach your editor: open files and diffs, read diagnostics, run commands in your terminal, ask you a question. It reaches the web too, with no account and no API key: **web search** asks DuckDuckGo first and Bing behind it, and a query goes to that one engine and never to DeepSeek. It is in beta, and **Report an Issue** in that section is what it runs on. Architecture, owner rulings and verification gates: [docs/harness.md](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness.md).
 
 #### Can I add other providers inside the harness?
 
@@ -418,7 +418,7 @@ Beyond the basics, vLLM request-body parameters give you full request control: `
 | **llama.cpp** | ✅ Core | OpenAI-compatible `/v1/chat/completions`; context window from `/v1/models` |
 | **LM Studio** | ✅ Core | Same as llama.cpp |
 | **Ollama** | ✅ Core | Same as llama.cpp; `tool_choice` values are dropped (the parameter isn't supported by Ollama's API), tool calling itself works |
-| **OpenRouter** | ✅ Managed remote | Fixed endpoint `https://openrouter.ai/api`; host-only detection; model picked from the ~415-model catalog |
+| **OpenRouter** | ✅ Managed remote | Fixed endpoint `https://openrouter.ai/api`; host-only detection; model picked from the live OpenRouter catalog |
 | **Unified Mixers gateway** (`umixer`) | ✅ Core (gateway in internal testing) | One OpenAI-compatible URL and one bearer token fronting many model servers; recognized by the gateway's own `/version` self-description, with each backend behind it shown as its own Dashboard card carrying that backend's real metrics, relayed under `/servers/<id>/`. Support shipped so the gateway's own internal testing can run against this extension |
 
 The backend is auto-detected on Add Server and in Model Settings; set it explicitly per server via the registry entry's `serverType`.
@@ -429,7 +429,7 @@ The backend is auto-detected on Add Server and in Model Settings; set it explici
 
 ### Using OpenRouter
 
-OpenRouter is a managed remote: no server to run, nothing to install. Add one fixed endpoint and pick from ~415 cloud models. Setup is covered in [Quick Start](#quick-start) above. A `:free` suffix is a routing variant and always stays on the free model. Full guide, manual config, and attribution headers: [OpenRouter guide](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/openrouter.md).
+OpenRouter is a managed remote: no server to run, nothing to install. Add one fixed endpoint and pick from hundreds of cloud models. Setup is covered in [Quick Start](#quick-start) above. A `:free` suffix is a routing variant and always stays on the free model. Full guide, manual config, and attribution headers: [OpenRouter guide](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/openrouter.md).
 
 ### Server Deep-Dive (vLLM)
 
@@ -443,7 +443,7 @@ Right-click a **vLLM** server node → **vLLM Deep-Dive** opens a per-server web
 
 <img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Server-Stats-Webview.png" width="100%" alt="Server Deep-Dive webview showing full live metrics with histograms">
 
-<em>Full per-server metrics with live polling, histogram breakdowns, and raw metric dump.</em>
+<em>A fresh per-server metrics reading with histogram breakdowns and raw metric dump.</em>
 
 </td>
 </tr>

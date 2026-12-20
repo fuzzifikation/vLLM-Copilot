@@ -10,7 +10,7 @@
 
 import * as vscode from 'vscode';
 import type { ModelDescriptor } from '../../core/catalog/describe.js';
-import { formatCostRate } from '../../core/usage/money.js';
+import { formatCostRate, hasConfiguredCost } from '../../core/usage/money.js';
 import type { RequestLog } from '../../core/shared/trace.js';
 import { readCopilotHarnessMapping } from '../state/config.js';
 
@@ -240,9 +240,7 @@ function buildConfigurationSchema(
  */
 function buildPickerPrice(descriptor: ModelDescriptor): string {
   const cost = descriptor.cost;
-  if (!cost || (cost.input === undefined && cost.output === undefined && cost.cachedInput === undefined)) {
-    return '';
-  }
+  if (!hasConfiguredCost(cost)) return '';
 
   const parts: string[] = [];
   if (cost.input !== undefined) parts.push(`${formatCostRate(cost.input, cost.currency)} in`);

@@ -1,6 +1,6 @@
 # Using OpenRouter
 
-OpenRouter is a **managed remote**. There is no server to run and nothing to install. You add one fixed endpoint, then pick from **~415 cloud models**. You pay per use, and many models have **free** routes. The Add flow detects any `openrouter.ai` URL and routes you into the OpenRouter branch (server → key → model pick, like every backend).
+OpenRouter is a **managed remote**. There is no server to run and nothing to install. You add one fixed endpoint, then pick from **hundreds of cloud models**. You pay per use, and many models have **free** routes. The Add flow detects any `openrouter.ai` URL and routes you into the OpenRouter branch (server → key → model pick, like every backend).
 
 ## What server URL do I enter?
 
@@ -18,7 +18,7 @@ If you have OpenRouter open in a browser tab, copy the URL from the address bar.
 
 1. **Server URL:** paste `https://openrouter.ai` (or any model page from the table above).
 2. **API key:** enter your key from [openrouter.ai/keys](https://openrouter.ai/keys). It is stored in the server entry's `requestHeaders` as `Authorization: Bearer <your-key>` and never leaves the extension.
-3. **Pick the model:** choose from the ~415-model catalog (filter-as-you-type). The extension resolves each model's metadata from OpenRouter's **public model catalog** (`/api/v1/models`) by matching the id exactly: real context window, output ceiling, tool calling, pricing, and reasoning modes.
+3. **Pick the model:** choose from the live catalog (filter-as-you-type). The extension resolves each model's metadata from OpenRouter's **public model catalog** (`/api/v1/models`) by matching the id exactly: real context window, output ceiling, tool calling, pricing, and reasoning modes.
 
 ## Free routes and the `:free` suffix
 

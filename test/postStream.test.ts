@@ -253,4 +253,11 @@ describe('empty-response chat warning gate', () => {
     expect(progress.reports).toHaveLength(1);
     expect(String((progress.reports[0] as any).value)).toContain('only producing reasoning/thinking tokens');
   });
+
+  it('warns when visible output ends without a finish reason', () => {
+    const { output, progress } = run(outcome({ hadContent: true, contentBuffer: 'partial answer' }), 1);
+    expect(lines(output)).toContain('ended without a finish reason');
+    expect(progress.reports).toHaveLength(1);
+    expect(String((progress.reports[0] as any).value)).toContain('may be incomplete');
+  });
 });

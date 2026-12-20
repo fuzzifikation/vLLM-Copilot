@@ -25,10 +25,11 @@
  *      the 200): replay the SAME request shape — a fresh request re-enters
  *      the server's routing.
  *   1. Empty response (reasoning only, then stop): re-ask with an empty
- *      assistant prefill under the DEFAULT chat-template flags (a nudge).
- *   2. Truncated mid-sentence (content ends with ':'): CONTINUE the streamed
- *      text — vLLM-only (continue_final_message); secondary backends retry
- *      in nudge mode.
+ *      assistant prefill under the default chat-template flags (a nudge).
+ *   2. Colon-ending content on vLLM: continue the already-streamed text with
+ *      continue_final_message. Secondary backends do not retry this shape,
+ *      because replaying it as a complete assistant turn would regenerate
+ *      output or duplicate what the user already saw.
  * All retry eligibility is judged from what the CONSUMER has made visible
  * (`hadContent`/`hadToolCalls`/`hadVisibleReasoning` on the shared outcome),
  * never from what the server merely emitted. `openaiMessages` is COPIED once

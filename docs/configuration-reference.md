@@ -20,11 +20,11 @@ All settings are under `vllm-copilot` in VS Code Settings (`Ctrl+,`, search `vll
 |-------|:-------:|-------------|
 | `id` | - | **Required.** Unique key referenced by each model's `server`. The Add flow generates a slug from the host/port (e.g. `localhost-8000`; colliding slugs get `-2`, `-3`, …). The id is the server's identity (dashboard node, metrics engine, Deep-Dive panel) and its stable write target. |
 | `serverUrl` | - | **Required.** Server URL (OpenAI-compatible). |
-| `serverType` | `vllm` | Backend protocol. `vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter` \| `umixer`. **Set automatically by Add Server**, and auto-detected in Model Settings for unconfigured servers. Missing always means `vllm`. Manual third-party entries must set this - the extension never probes at runtime. `umixer` is a [Unified Mixers gateway](https://unifiedmixers.org) - an upcoming highly efficient Rust gateway in internal testing - one URL and one bearer token fronting many model servers; the gateway itself gets no Dashboard row: each backend behind it appears as its own card (labeled `… (via <gateway>)`), polled through the gateway's own relay. |
+| `serverType` | `vllm` | Backend protocol. `vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter` \| `umixer`. **Set automatically by Add Server**, and auto-detected in Model Settings for unconfigured servers. Missing means `vllm` unless the temporary gateway rollout finds an untyped entry that identifies itself as umixer during its once-per-window check. Set `serverType` explicitly to pin routing and skip that check. `umixer` is a [Unified Mixers gateway](https://unifiedmixers.org) - an upcoming highly efficient Rust gateway in internal testing - one URL and one bearer token fronting many model servers; the gateway itself gets no Dashboard row: each backend behind it appears as its own card (labeled `… (via <gateway>)`), polled through the gateway's own relay. |
 | `displayName` | - | Optional **server label** shown in the Dashboard tree and the Model Settings server dropdown instead of the raw URL (e.g. `"IT Server for GLM5.2"`). Set with **Rename** (right-click a server node in the Dashboard; for a `umixer` gateway, which has no row, use **Manage Gateway Server (umixer)** in the Command Palette): the label belongs to exactly the registry entry you address, so entries sharing one URL (two OpenRouter keys, two gateway tenants) each carry their own. Empty/omitted shows the URL. |
 | `requestHeaders` | `{}` | HTTP headers for this server (auth, routing). **Isolated** - never shared across entries. |
 
-Two entries may share one URL: identity is the URL + sanitized-headers pair, so the same endpoint behind different credentials is two distinct servers, each probed and tracked with its own auth.
+Entry `id` is the identity used by models, dashboard cards, and commands. Two entries may share one URL under different ids, including the same endpoint behind different credentials. The normalized URL plus sanitized headers only answers whether a proposed entry matches an existing connection during add or migration.
 
 ## Model Entry Fields
 
@@ -176,7 +176,7 @@ Under each server, a collapsible **Token Usage and Cost** node shows **cumulativ
 | **Overall** | All-time tokens plus `· started 5d ago` (when recording began). |
 | **Reset Usage** | Right-click the **Token Usage and Cost** node → clear all usage for this server (all-time, daily, started-at). The Last Request node is kept. |
 
-The price sits on the **model line** (its collapsed summary: `$11.51 today and $31.13 total`); the **Today / Overall** rows are token-only - `800k in · 200k cached · 500k out`, where `in` **excludes** cache and `in + cached = total input` (cached = cache-*read* input tokens). Costs use **fine precision** - sub-cent amounts keep up to 6 decimals (`$0.0007`) rather than collapsing to `$0.00`. **OpenRouter models prefer their actual reported cost (`usage.cost`) when present**, falling back to the configured per-1M rates; the two are never summed. Token counts round to whole thousands. **There is no server-level cost sum** - each model carries its own rate, and summing them is the user's call. Currency is USD only; an unrecognised hand-edited `currency` falls back to its raw label so a non-dollar amount never renders as a wrong `$`; no currency library is bundled.
+The price sits on the **model line** (its collapsed summary: `$11.51 today and $31.13 total`); the **Today / Overall** rows are token-only - `800k in · 200k cached · 500k out`, where `in` **excludes** cache and `in + cached = total input` (cached = cache-*read* input tokens). Costs use **fine precision** - sub-cent amounts keep up to 6 decimals (`$0.0007`) rather than collapsing to `$0.00`. **OpenRouter models prefer their actual reported cost (`usage.cost`) when present**, falling back to the configured per-1M rates; the two are never summed. Token counts abbreviate to three significant figures. **There is no server-level cost sum** - each model carries its own rate, and summing them is the user's call. Currency is USD only; an unrecognised hand-edited `currency` falls back to its raw label so a non-dollar amount never renders as a wrong `$`; no currency library is bundled.
 
 **Entry points (right-click the Token Usage and Cost node):** **Set Cost…** configures the per-1M rates through guided prompts (model → input/output/cached-input → currency) and writes the `cost` block for you; **Reset Usage** clears the server's counters. The dashboard re-renders immediately after either.
 
@@ -502,7 +502,7 @@ The harness is optional and dormant until you install it from the **DeepSeek Har
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `dshVersion` | `""` | Run a specific `@deepseek-ai/dsh` version instead of the certified one in `dsh/dsh.json`. Accepts `latest` or an exact version such as `0.3.0-rc.4`; anything else is ignored. dsh's semver is decorative, so an uncertified version can change its config rows under us. An exact version other than the certified one cannot load the plugin this build stages, so **Start Harness** names the mismatch and offers to clear the pin instead of booting a harness with no models. **Install or Update Harness…** sets it for you |
+| `dshVersion` | `""` | Run a specific `@deepseek-ai/dsh` version instead of the certified one in `dsh/dsh.json`. Accepts `latest` or an exact semantic version; anything else is ignored. The certified version is shown in the extension and owned by `dsh/dsh.json`. dsh's semver is decorative, so an uncertified version can change its config rows under us. An exact version other than the certified one cannot load the plugin this build stages, so **Start Harness** names the mismatch and offers to clear the pin instead of booting a harness with no models. **Install or Update Harness…** sets it for you |
 | `compactionModel` | `""` | Registry model id for context-compaction calls. Empty uses the default model. dsh offers no compaction model anywhere in its UI, which is why this one is ours to offer |
 | `compactionMaxTokens` | `0` | Output cap for context-compaction calls. `0` leaves it to the model's own limit |
 | `openIn` | `"panel"` | Where the harness UI opens: `panel` is the chromeless editor tab fed by the local embed proxy, `appWindow` a bar-less Edge/Chrome `--app` window, `embedded` the built-in Browser view, `external` the system browser. A door that cannot be honored says so and hands you the next one |
@@ -534,7 +534,7 @@ Harness commands and the migration from the old bridge extension: [Manual → De
 
 | If… | Run this |
 |---|---|
-| You want to know whether your configured servers are reachable and which models loaded | **Test & Refresh Models** - pings `GET /v1/models` per configured server, lists models, surfaces full error causes for failed servers, and warns if VS Code's network gating settings (`http.proxySupport`, `http.fetchAdditionalSupport`, `http.systemCertificates`) are non-default. TLS failures get a conditional certificate-trust suggestion appended. On failure it offers to escalate to **Diagnose Connection**. |
+| You want to know whether your configured servers are reachable and which models loaded | **Test & Refresh Models** - probes each configured server, lists models, confirms an OpenRouter entry's credential through its authenticated key endpoint before showing success, surfaces error causes for failed servers, and warns if VS Code's network gating settings (`http.proxySupport`, `http.fetchAdditionalSupport`, `http.systemCertificates`) are non-default. TLS failures get a conditional certificate-trust suggestion appended. On network failure it offers to escalate to **Diagnose Connection**; a rejected credential is reported without that detour. |
 | A model or server won't connect and you need to find out **why** (TLS, proxy, DNS, cert chain) | **Diagnose Connection** - runs a deep multi-test report against one URL. See below for what it gathers. |
 
 **What Diagnose Connection gathers (goes to its own Output channel - copy-paste to share):**
@@ -590,7 +590,7 @@ This extension surfaces this automatically: when an error looks like a certifica
 | Command | Description |
 |---------|-------------|
 | **Add or Reconfigure Server/Model** | Guided flow: enter a server URL + optional API key/headers, discover its models, then apply a bundled preset (if one fits) or auto-configure from HuggingFace, and save |
-| **Test & Refresh Models** | Verify every configured server is reachable, list models. If any connection fails, shows the full error cause and offers to run a deep diagnostic. TLS failures get a conditional certificate-trust suggestion (which may include `http.systemCertificatesNode`). Also checks VS Code's network gating settings (`http.proxySupport`, `http.fetchAdditionalSupport`, `http.systemCertificates`) and warns if any are non-default |
+| **Test & Refresh Models** | Verify every configured server, list served models, and confirm an OpenRouter entry's key through the authenticated key endpoint before reporting success. If any connection or credential check fails, shows the cause and offers a deep diagnostic for network failures. TLS failures get a conditional certificate-trust suggestion. Also checks VS Code's network gating settings (`http.proxySupport`, `http.fetchAdditionalSupport`, `http.systemCertificates`) and warns if any are non-default |
 | **Diagnose Connection** | Deep network diagnostic: compares PowerShell (SChannel) vs Node `fetch` (OpenSSL), checks DNS/TCP, dumps VS Code settings + env vars, builds SChannel cert chain (Windows). Report goes to a dedicated Output channel for copy-pasting |
 | **Open Log File** | Open today's debug log |
 | **Configure Utility Model** | Switch the utility model used for MCP servers and Copilot agent mode (`mainAgent`, `copilot`, or `none`) |
@@ -617,6 +617,10 @@ Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` com
 | **Restart Harness (drains in-flight requests)** | `vllm-copilot.harness.restart` |
 | **Install or Update Harness…** | `vllm-copilot.harness.installOrUpdate` |
 | **Add GitHub Copilot Models…** | `vllm-copilot.harness.addCopilotModels` |
+| **Set Harness Personality…** | `vllm-copilot.harness.setPersonality` |
+| **Toggle Harness Prompt Recording** | `vllm-copilot.harness.toggleRecording` |
+| **Open Harness Recording** | `vllm-copilot.harness.openRecording` |
+| **Clean Sessions…** | `vllm-copilot.harness.cleanSessions` |
 | **Show Harness Logs** | `vllm-copilot.harness.showLogs` |
 | **Show Harness Status** | `vllm-copilot.harness.report` |
 | **Close Stale Harness Browser Tabs** | `vllm-copilot.harness.sweepStaleTabs` |

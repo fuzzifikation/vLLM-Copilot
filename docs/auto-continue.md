@@ -15,7 +15,7 @@ Auto-continue handles four observable failure cases:
 
 The first two otherwise surface as a ⚠️ "model produced only reasoning tokens" warning (or a silent `\n` to avoid VS Code's "no response returned" popup). The fourth otherwise fails the turn immediately. All are retried transparently within the same budget.
 
-A retry is attempted only while no answer text or tool call has reached Copilot. Reasoning-only output is still considered replayable because no answer or action has been committed. Once answer text or a tool call has been reported, retrying could duplicate or disconnect output, so the partial turn stands and the error surfaces normally.
+Empty-response nudges and identical replays run only while no answer text or tool call has reached Copilot. Reasoning shown as a collapsible thinking block is still replayable; reasoning rendered as plain text is visible output and is not. Once answer text has been reported, the only retry is vLLM's colon continuation, which appends new tokens to the same open assistant message. Tool-call output is never replayed. Other failures after visible output surface normally instead of duplicating or disconnecting the partial turn.
 
 ---
 
@@ -34,7 +34,7 @@ For a normally completed model stream, auto-continue fires when **all** of the f
 
 The `!hadToolCalls` guard is deliberate, not redundant: in the OpenAI/vLLM convention, `finish_reason: 'stop'` *after* a tool call means "done, here's my tool call" - a pure tool-call turn is a complete turn and must not be retried.
 
-An explicitly recognized mid-stream server error is handled separately while consuming the stream: it retries when no answer text or finalized tool call has reached Copilot, the user has not cancelled, and budget remains. A normally completed stream excluded by design is `content_filter` (blocked content) or `finish_reason: 'length'` (token limit - different fix, still shows the truncation warning). A null/missing finish reason without a recognized server error is treated as an abnormal stream end and is not auto-retried.
+An explicitly recognized mid-stream server error is handled separately while consuming the stream: it retries when no answer text or finalized tool call has reached Copilot, the user has not cancelled, and budget remains. A normally completed stream excluded by design is `content_filter` (blocked content) or `finish_reason: 'length'` (token limit - different fix, still shows the truncation warning). A null or missing finish reason without a recognized server error is treated as an abnormal stream end and is not auto-retried. If output was already visible, post-stream diagnostics adds an incomplete-response warning instead of presenting it as complete.
 
 ### Three retry shapes
 
@@ -80,9 +80,9 @@ Post-stream diagnostics receive the actual attempt count, so the failure message
 
 - **Retry loop:** `runChatResponse` in `src/vscode/copilot/streamOrchestrator.ts` - a `for` loop from `attempt = 0` to `attempt <= maxRetries`. Iteration 0 is the normal request. Empty/continuation retries update the assistant prefill before the next attempt; an early server-error retry keeps the request unchanged. Every retry resets the per-attempt `StreamOutcome` while preserving the request-wide fact that output was previously visible.
 - **Continuation flags:** vLLM-only; injected into the request options in `streamOrchestrator.ts` (`continue_final_message: true`, `add_generation_prompt: false`) and stripped for non-vLLM backends in `src/core/request/chatTransport.ts`.
-- **Config:** `autoContinueRetries` on `ModelConfig` in `src/vscode/state/config.ts`, resolved by `resolveModelSettings()` against `DEFAULT_MODEL_SETTINGS.autoContinueRetries` (default `1`), floored and validated (finite integer ≥ 0). Schema declared per-model in `package.json` and `schemas/vllm-copilot-models.schema.json`.
+- **Config:** `autoContinueRetries` on `ModelConfig` in `src/core/config/config.ts`, resolved by `resolveModelSettings()` against `DEFAULT_MODEL_SETTINGS.autoContinueRetries` (default `1`), floored and validated (finite integer >= 0). Schema declared per-model in `package.json` and `schemas/vllm-copilot-models.schema.json`.
 - **Diagnostics:** `reportPostStreamDiagnostics` in `src/vscode/copilot/postStream.ts` receives `actualAttempts` to fold attempt counts into user-facing hints.
-- **Tests:** `test/providerAutoContinue.test.ts` covers empty-prefill nudges, vLLM colon continuation, non-vLLM colon no-ops, retry-disabled behavior, same-shape mid-stream replay before committed output, and no replay after answer text.
+- **Tests:** `test/providerAutoContinue.test.ts` covers empty-prefill nudges, vLLM colon continuation, non-vLLM colon no-ops, retry-disabled behavior, same-shape mid-stream replay before committed output, and no replay after answer text. `test/postStream.test.ts` pins the incomplete-response warning when output ends without a finish reason.
 
 ---
 

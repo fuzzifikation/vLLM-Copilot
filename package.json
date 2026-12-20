@@ -1069,7 +1069,6 @@
     "test:e2e:compile": "node -e \"require('fs').rmSync('out-e2e',{recursive:true,force:true})\" && tsc -p test/e2e/tsconfig.json",
     "test:e2e": "npm run compile && npm run test:e2e:compile && node -e \"require('fs').mkdirSync('.vscode-test/e2e-workspace',{recursive:true})\" && node node_modules/@vscode/test-cli/out/bin.mjs",
     "test:e2e:live": "npm run compile && npm run test:e2e:compile && node scripts/run-live-e2e.mjs",
-    "test:bridge": "node scripts/run-local-file-bridge-check.mjs",
     "harness:stage": "node scripts/harness/stage-core.mjs",
     "harness:boot-check": "npm run compile && node scripts/harness/stage-core.mjs && node scripts/harness/step2-boot-check.mjs",
     "harness:bridge-check": "npm run compile && node scripts/harness/stage-core.mjs && node scripts/harness/step3-bridge-check.mjs",

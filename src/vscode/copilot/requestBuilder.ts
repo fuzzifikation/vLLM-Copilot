@@ -12,7 +12,6 @@ import { readPickerSelection } from '../state/config.js';
 import {
   assembleRequest,
   resolveOverrideForModel,
-  type AssembleRequestInput,
   type BuildRequestResult,
   type VllmConfig,
 } from '../../core/index.js';

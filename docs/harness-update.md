@@ -1,6 +1,6 @@
 # The harness runtime adoption, and the rails to run after a swap
 
-Updated 2026-12-20, the day the 0.3 line reached `main`. A session that starts after a harness runtime swap has no memory of the session that did the swapping, so this file is what it reads first. It states the state, the gates a human still has to run, and the traps that cost a day each. It does not argue: the argument for every change is its commit message, plus `v1.40.10` in [CHANGELOG.md](../CHANGELOG.md), plus the `0.3.0` entry in [feature-ideas.md](./feature-ideas.md#adopt-dsh-030-migrate-the-plugin-bundle-to-the-new-extension-apis).
+Updated 2026-12-20, the day the 0.3 line reached `main`. A session that starts after a harness runtime swap has no memory of the session that did the swapping, so this file is what it reads first. It states the state, the gates a human still has to run, and the traps that cost a day each. It does not argue: the argument for every change is its commit message and the `v1.40.10` section in [CHANGELOG.md](../CHANGELOG.md).
 
 **Retire or rewrite this file when an adoption ships** (tag, push, release). It describes a migration mid-flight, not law; law lives in [harness.md](./harness.md).
 

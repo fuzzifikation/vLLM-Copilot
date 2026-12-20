@@ -18,7 +18,7 @@ import { clearRuntimeLimitsCache, listServerModels, MissingContextWindowError, r
 import { clearGatewayTopologies, gatewayCatalogId } from '../../core/backends/gateway.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
 import { runDiagnostics, formatReport } from '../ui/diagnostics.js';
-import { resetOpenRouterCaches } from '../../core/backends/openRouter.js';
+import { probeOpenRouterKey, resetOpenRouterCaches } from '../../core/backends/openRouter.js';
 
 /**
  * Result of testing a single unique server (grouped by URL + auth).
@@ -41,6 +41,8 @@ export interface ServerTestResult {
   /** Models whose vllmModelId was NOT found on the server (parked). */
   parked: Array<{ config: ModelConfig; vllmModelId: string }>;
   errorMessage?: string;
+  /** A reachable server rejected credentials; do not offer network diagnostics. */
+  credentialError?: boolean;
   /** The full model list returned by the server (for picker/diagnostic). */
   serverModelList?: ServerModelEntry[];
 }
@@ -170,9 +172,10 @@ export function registerTestAndRefreshModelsCommand(
       // Shared error skeleton: every model parked with its resolved wire id.
       // Three failure buckets (dead server reference, probe/auth failure,
       // network/TLS failure) built this identically — one builder now.
-      const errorResult = (errorMessage: string): ServerTestResult => ({
+      const errorResult = (errorMessage: string, credentialError = false): ServerTestResult => ({
         serverUrl: group.serverUrl,
         status: 'error',
+        credentialError,
         modelConfigs: group.models,
         matched: [],
         parked: group.models.map(m => ({
@@ -188,14 +191,29 @@ export function registerTestAndRefreshModelsCommand(
       }
 
       try {
-        // Group probe through the shared backend-aware lister (audit P13-2):
-        // one documented endpoint per backend instead of assuming the OpenAI
-        // shape for everything. The per-model context resolves below now hit
-        // the resolver's short-TTL memo, so a group costs ONE probe, not 1+N.
+        const effectiveType = await resolveEffectiveServerType(group.models[0], servers);
+        if (effectiveType === 'openrouter') {
+          // The catalog is public and says nothing about this entry's credential.
+          // A refresh is a usability check, so verify the key before reporting OK.
+          const key = await probeOpenRouterKey(group.requestHeaders);
+          if (!key.responded) {
+            return errorResult(`OpenRouter key check failed: ${key.transportCode ?? 'no response'}`);
+          }
+          if (key.status === 401 || key.status === 403) {
+            return errorResult(`Authentication failed (HTTP ${key.status})`, true);
+          }
+          if (key.status !== 200 || key.data === undefined) {
+            return errorResult(`OpenRouter key check failed: HTTP ${key.status ?? 'unknown'} - credential not verified`, true);
+          }
+        }
+
+        // Group probe through the shared backend-aware lister: one documented
+        // endpoint per backend. The per-model context resolves below hit the
+        // resolver's short-TTL memo, so a group costs ONE list probe, not 1+N.
         let serverModels: ServerModelEntry[];
         try {
           serverModels = await listServerModels(
-            await resolveEffectiveServerType(group.models[0], servers),
+            effectiveType,
             group.serverUrl,
             group.requestHeaders,
           );
@@ -206,6 +224,7 @@ export function registerTestAndRefreshModelsCommand(
             status === 401 || status === 403
               ? `Authentication failed (HTTP ${status})`
               : describeError(probeErr),
+            status === 401 || status === 403,
           );
         }
 
@@ -309,7 +328,7 @@ export function registerTestAndRefreshModelsCommand(
     // must not trigger the network-gating warning or the deep-diagnostic offer.
     const errResults = serverResults.filter(r => r.status === 'error' && r.serverUrl);
     const serverlessResults = serverResults.filter(r => r.status === 'error' && !r.serverUrl);
-    const anyFailure = errResults.length > 0;
+    const anyFailure = errResults.some(r => !r.credentialError);
     // Reachable servers that matched nothing. Includes servers whose /v1/models
     // returned zero models — that is still a condition the user must hear about,
     // so it is reported (3c) rather than silently dropped.

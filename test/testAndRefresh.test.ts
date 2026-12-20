@@ -212,16 +212,20 @@ describe('testAndRefreshModels — context-window repair', () => {
     // Upstream adds the model — the live catalog now lists it, but the memo
     // still serves v1. The old finally-block reset meant THIS pass probed the
     // stale snapshot and reported the fresh model as gone.
-    const liveFetch = vi.fn(async () => new Response(JSON.stringify({
-      data: [
-        { id: 'acme/other', context_length: 8192, per_request_limits: null },
-        { id: 'acme/new-kid', context_length: 32768, per_request_limits: null },
-      ],
-    }), { status: 200, headers: { 'content-type': 'application/json' } }));
-    vi.stubGlobal('fetch', liveFetch);
+    const catalogFetch = vi.fn(async (input: unknown) => {
+      if (String(input).endsWith('/v1/key')) return new Response(JSON.stringify({ data: { label: 'test-key', usage: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (String(input).endsWith('/v1/models')) return new Response(JSON.stringify({
+        data: [
+          { id: 'acme/other', context_length: 8192, per_request_limits: null },
+          { id: 'acme/new-kid', context_length: 32768, per_request_limits: null },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('fetch', catalogFetch);
     seedConfig(
       [{ id: 'new-kid', vllmModelId: 'acme/new-kid', server: 'or' }],
-      [{ id: 'or', serverUrl: 'https://openrouter.ai/api', serverType: 'openrouter' }],
+      [{ id: 'or', serverUrl: 'https://openrouter.ai/api', serverType: 'openrouter', requestHeaders: { Authorization: 'Bearer valid' } }],
     );
 
     const infoSpy = vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined as any);
@@ -231,14 +235,32 @@ describe('testAndRefreshModels — context-window repair', () => {
     expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining(
       '✓ https://openrouter.ai/api: acme/new-kid (32,768 ctx)'
     ));
-    // And within the pass the refilled memo serves the context resolver too —
-    // exactly ONE catalog download for the whole Test & Refresh.
-    expect(liveFetch).toHaveBeenCalledTimes(1);
-    // The refill is the SESSION's memo, not a throwaway: the very next catalog
-    // consumer reuses what Test & Refresh just downloaded instead of paying for
-    // a second full models list (this used to be a fresh download, because the
-    // reset ran in a finally block AFTER the pass).
+    // One authenticated key check and exactly one catalog download. The refilled
+    // catalog memo serves the context resolver and the next consumer too.
+    expect(catalogFetch.mock.calls.filter(([input]) => String(input).endsWith('/v1/key'))).toHaveLength(1);
+    expect(catalogFetch.mock.calls.filter(([input]) => String(input).endsWith('/v1/models'))).toHaveLength(1);
     await fetchOpenRouterCatalog();
-    expect(liveFetch).toHaveBeenCalledTimes(1);
+    expect(catalogFetch.mock.calls.filter(([input]) => String(input).endsWith('/v1/models'))).toHaveLength(1);
+  });
+
+  it('does not report OpenRouter success when the configured key is rejected', async () => {
+    const fetchSpy = vi.fn(async (input: unknown) => {
+      if (String(input).endsWith('/v1/key')) return new Response('', { status: 401 });
+      return new Response(JSON.stringify({ data: [{ id: 'acme/new-kid', context_length: 32768, per_request_limits: null }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    seedConfig(
+      [{ id: 'new-kid', vllmModelId: 'acme/new-kid', server: 'or' }],
+      [{ id: 'or', serverUrl: 'https://openrouter.ai/api', serverType: 'openrouter', requestHeaders: { Authorization: 'Bearer expired' } }],
+    );
+
+    const infoSpy = vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined as any);
+    const warnSpy = vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined as any);
+    await run();
+
+    expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('✓ https://openrouter.ai/api'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Authentication failed (HTTP 401)'));
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('Run a deep diagnostic?'), 'Run Diagnostic');
+    expect(fetchSpy.mock.calls.filter(([input]) => String(input).endsWith('/v1/models'))).toHaveLength(0);
   });
 });

@@ -37,7 +37,7 @@ import {
 // reached by host-only routing (isOpenRouterUrl). The flow follows the same
 // ordering as every backend: server → key & headers → model pick. A pasted
 // model-page URL names the model directly (the typeahead is skipped); anything
-// else is PICKED from the ~415-model catalog. Metadata resolves
+// else is picked from the live catalog. Metadata resolves
 // UNAUTHENTICATED after the pick, then the model is saved with the fixed API
 // base.
 

@@ -322,6 +322,15 @@ describe('buildModelInfo picker price (detail + tooltip)', () => {
     const info = build({ id: 'sb', vllmModelId: 'zai-org/GLM-5.3', server: 'srv', cost: {} });
     expect(info.detail).toBeUndefined();
   });
+
+  it('hides an all-zero cost block, matching the dashboard', () => {
+    const info = build({
+      id: 'sb', vllmModelId: 'zai-org/GLM-5.3', server: 'srv',
+      cost: { input: 0, output: 0, cachedInput: 0, currency: 'USD' },
+    });
+    expect(info.detail).toBeUndefined();
+    expect(info.tooltip).toBeUndefined();
+  });
 });
 
 // The public catalog boundary must apply the SAME pick normalization the

@@ -20,7 +20,7 @@ import {
   getModelStartedAt,
   type UsageCounts, type CostRates, type LastRequestData,
 } from '../state/usageStore.js';
-import { formatCost, formatCostFine, formatCostRate, formatCostSummary } from '../../core/usage/money.js';
+import { formatCost, formatCostFine, formatCostRate, formatCostSummary, hasConfiguredCost } from '../../core/usage/money.js';
 import { firstEntryById } from '../../core/config/serverRegistry.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
 import { GATEWAY_NAME, getCachedGatewayTopology, getGatewayTopology, getGatewayVersion, pruneGatewayTopologies, projectGatewayServers, type GatewayConfig } from '../../core/backends/gateway.js';
@@ -82,11 +82,10 @@ export function fmtCount(n: number): string {
  * math (cluster finding C-1).
  */
 export function computeCost(counts: UsageCounts, rates: CostRates | undefined): number | undefined {
-  if (!rates) return undefined;
+  if (!hasConfiguredCost(rates)) return undefined;
   const input = rates.input ?? 0;
   const output = rates.output ?? 0;
   const cachedInput = rates.cachedInput ?? 0;
-  if (input === 0 && output === 0 && cachedInput === 0) return undefined;
   const freshInput = Math.max(0, counts.prompt - counts.cached);
   return (freshInput / 1e6) * input
     + (counts.cached / 1e6) * cachedInput
