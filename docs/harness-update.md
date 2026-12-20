@@ -1,12 +1,12 @@
-# The harness adoption currently in flight
+# The harness runtime adoption, and the rails to run after a swap
 
-Updated 2026-12-19, evening, Berlin. A session that starts after a harness runtime swap has no memory of the session that did the swapping, so this file is what it reads first. It states the state, the gates a human still has to run, and the traps that cost a day each. It does not argue: the argument for every change is its commit message, plus `v1.40.10` in [CHANGELOG.md](../CHANGELOG.md), plus the `0.3.0` entry in [feature-ideas.md](./feature-ideas.md#adopt-dsh-030-migrate-the-plugin-bundle-to-the-new-extension-apis).
+Updated 2026-12-20, the day the 0.3 line reached `main`. A session that starts after a harness runtime swap has no memory of the session that did the swapping, so this file is what it reads first. It states the state, the gates a human still has to run, and the traps that cost a day each. It does not argue: the argument for every change is its commit message, plus `v1.40.10` in [CHANGELOG.md](../CHANGELOG.md), plus the `0.3.0` entry in [feature-ideas.md](./feature-ideas.md#adopt-dsh-030-migrate-the-plugin-bundle-to-the-new-extension-apis).
 
 **Retire or rewrite this file when an adoption ships** (tag, push, release). It describes a migration mid-flight, not law; law lives in [harness.md](./harness.md).
 
 ## Where the work stands
 
-- Branch `harness-0.3.0`, `HEAD` = `a70720f`, ten commits over `main` (`19b5a2e`), tree clean, **nothing pushed, no tag, no release**: an outside action needs a live word (WP9).
+- The 0.3 line is on `main` as `1.40.10`, **no tag, no release**: a tag or a publish still needs a live word (WP9). Commit hashes are not cited here on purpose, because a history tidy erases them; `git log --grep="dsh 0.3"` is the index, and `dsh/dsh.json` is the record.
 - The certified pin is `dsh/dsh.json`: `pinned 0.3.0-rc.4`, `requiresNode ^24.22.3 || >=26.13.1`, both read from that release's own manifest. The only writer of that file is `node scripts/harness/dsh-fresh.mjs --adopt <ver>`, which boots a real harness through our composition and refuses to write the number until the boot passes.
 - Rollback is one act, not a revert chain: `node scripts/harness/dsh-fresh.mjs --adopt 0.2.2-rc.5` re-certifies and rewrites the pin. The 0.3-targeting plugin commits go back out with it. There is no dual support on purpose: `dsh/plugin/package.json` declares `engines.dsh` at the exact pin, so old dsh plus new plugin means dsh's plugin manager refuses our adapter and the harness runs with no model catalog. `npm run harness:boot-check` catches that pair; a human who pinned `dshVersion` by hand now gets asked at Start.
 
@@ -15,7 +15,7 @@ Updated 2026-12-19, evening, Berlin. A session that starts after a harness runti
 1. `npm run build`. About a minute, and the only gate that matters (WP25).
 2. `npm run harness:boot-check`. Offline boot of the staged composition against the pin, against a loopback wiretap. Never while `npm test` runs: the rails restage manifests and the suite then reports a false pin or peer failure.
 3. `npm run harness:bridge-check`. The one gate over the browser half, and it needs a live editor window.
-4. Manual, in the harness panel: one **Open** on a file row or a Document Preview toolbar button, watched landing in this window. That is the native `desktopFiles.open` gesture, which ignored `openFilesInEditor` from 1.40.3 until this branch. `test/harness/editorOpen.test.js` proves the plugin asks the live mode over a real control channel; only a click proves the file lands. Then the same click with `openFilesInEditor: off`: the file must stay with the operating system handler.
+4. Manual, in the harness panel: one **Open** on a file row or a Document Preview toolbar button, watched landing in this window. That is the native `desktopFiles.open` gesture, which ignored `openFilesInEditor` from 1.40.3 until 1.40.10. `test/harness/editorOpen.test.js` proves the plugin asks the live mode over a real control channel; only a click proves the file lands. Then the same click with `openFilesInEditor: off`: the file must stay with the operating system handler.
 5. Manual: toggle one plugin row in the harness **Plugins** panel and confirm the live profile reload takes without a restart. The ruling it re-measures is ruling 10 in [harness.md](./harness.md), last measured on the 0.2 line.
 6. Owner's open call, not a bug: keep the honest persona the overlay invents for the vendor's Chat preset, or drop the `persona` child from that preset entirely. The reason it exists is in `sanitizePresetPersonaLines` in [overlay.mjs](../dsh/shared/overlay.mjs).
 
