@@ -37,7 +37,7 @@ import { ensureAdapterInstalled } from '../../src/vscode/harness/dsh-cli.js'
 import { ControlServer } from '../../src/vscode/harness/control-server.js'
 import { EmbedProxy } from '../../src/vscode/harness/embed-proxy.js'
 import { connect as netConnect } from 'node:net'
-import { buildOverlay, mergePatchLayer, patchStatesDefaultModel, PATCH_LAYER_START, PATCH_LAYER_END } from '../../dsh/shared/overlay.mjs'
+import { buildOverlay, mergePatchLayer, decideDefaultModel, patchStatesDefaultModel, PATCH_LAYER_START, PATCH_LAYER_END } from '../../dsh/shared/overlay.mjs'
 import { editorsDirFrom, resolveEditorCandidates, resolveEditorEndpoint } from '../../dsh/plugin/editor-registry.js'
 import { apply as applyEditorTools } from '../../dsh/plugin/editor-tools.js'
 import * as plugin from '../../dsh/plugin/snapshot.js'
@@ -2925,6 +2925,65 @@ describe('overlay: the default model is dsh\'s row, and ours is a bootstrap', ()
     expect(patchStatesDefaultModel('- id: agent-default-model\n  config:\n    model: v4-pro\n')).toBe(null)
     // A nested child of the same name is somebody else's row.
     expect(patchStatesDefaultModel('- id: preset-standard\n  config:\n    plugins:\n      - id: agent-default-model\n        config:\n          provider: x\n          model: y\n')).toBe(null)
+  })
+
+  // The write that lands inside our own fence. dsh persists a plugin config by
+  // splicing that row's `config` into the layer that DECLARES it (its config
+  // editor's own contract), and after a bootstrap aim the declaring layer is our
+  // generated block - so every model switch in a session header, which the session
+  // controller also saves as the default, rewrote the row somewhere the reader was
+  // built not to look and `mergePatchLayer` deleted. A harness restart used to put
+  // the user's model back. Reading only outside the fence cannot see that write at
+  // all, which is why `decideDefaultModel` asks about the whole file.
+  const bridgeDecision = (file) =>
+    decideDefaultModel(file, '', { provider: 'vllmc', model: 'm-1', modelIds: ['m-1', 'm-2'] })
+  const composeLikeTheBridge = (file) => {
+    const owned = bridgeDecision(file)
+    return mergePatchLayer(file, buildOverlay(dump, {
+      model: 'm-1',
+      stateDefaultModel: owned.action !== 'leave',
+      ...(owned.action === 'echo' ? { defaultModelRow: owned.lines } : {}),
+    }).yml)
+  }
+  // What dsh's serializer leaves behind when it edits the row we declared: the
+  // same position inside the fence, its own quoting, its own values.
+  const editedByDsh = (file, provider, model) =>
+    file.replace(/^ {4}provider: "vllmc"\n {4}model: "m-1"$/m, `    provider: ${provider}\n    model: ${model}`)
+  const oursAimed = mergePatchLayer(
+    '# rows the plugin manager keeps\n- id: something-else\n',
+    buildOverlay(dump, { model: 'm-1' }).yml,
+  )
+
+  it('echoes the model dsh chose when its write landed inside our own fence', () => {
+    const touched = editedByDsh(oursAimed, 'deepseek', 'v4-pro')
+    expect(touched).not.toBe(oursAimed)
+    // The trap, stated as an assertion: the old reader still cannot see this write.
+    expect(patchStatesDefaultModel(touched)).toBe(null)
+    expect(bridgeDecision(touched)).toEqual({
+      action: 'echo',
+      lines: ['- id: agent-default-model', '  config:', '    provider: deepseek', '    model: v4-pro'],
+    })
+    const merged = composeLikeTheBridge(touched)
+    expect(merged).toMatch(/ {4}provider: deepseek\n {4}model: v4-pro/)
+    expect(merged).not.toMatch(/model: "m-1"/)
+    // And it stays: the next restart sees the same row and echoes it again, rather
+    // than deciding its own last output was the user's decision.
+    expect(composeLikeTheBridge(merged)).toBe(merged)
+  })
+
+  it('re-aims the row when the model dsh chose has left the registry', () => {
+    // Silence here would strand every new session on a model that does not exist,
+    // so this is the one case where overriding their row is the kind thing.
+    const touched = editedByDsh(oursAimed, 'vllmc', 'ghost-model')
+    expect(bridgeDecision(touched)).toEqual({ action: 'aim' })
+    expect(composeLikeTheBridge(touched)).toMatch(/ {4}model: "m-1"/)
+  })
+
+  it('refuses to echo a row it did not ask for', () => {
+    expect(() => buildOverlay(dump, {
+      model: 'm-1',
+      defaultModelRow: ['- id: something-else', '  config:', '    model: v4-pro'],
+    })).toThrow(/must start with/)
   })
 
   it('names a privacy row this release stopped composing, and excuses a tree that never mounted it', () => {

@@ -496,9 +496,12 @@ export function rowConfigLines(dumpText, rowId) {
  * @param opts.stateDefaultModel whether this compose owns the `agent-default-model`
  *   row: true (the default, and what the rails get) aims the harness at `model`;
  *   false leaves the row to the profile's own rows, which is what the user set in
- *   dsh's Models page. The CALLER decides, from `patchStatesDefaultModel` on the
- *   patch layer - never from the composed dump, where our own previous row would
- *   pose as the user's choice.
+ *   dsh's Models page. The CALLER decides, from `decideDefaultModel` on the patch
+ *   layer - never from the composed dump, where our own previous row would pose as
+ *   the user's choice.
+ * @param opts.defaultModelRow verbatim lines of an `agent-default-model` row that
+ *   a dsh write left inside our own fence, re-emitted untouched instead of aimed
+ *   (see `decideDefaultModel`). Only meaningful with `stateDefaultModel`.
  * @param opts.expectPrivacyRows whether this composition is one we certify the
  *   privacy law against: true (the default) reports a named privacy row that the
  *   dump no longer carries as `drift`. false reports it as a skip, for a
@@ -509,7 +512,7 @@ export function rowConfigLines(dumpText, rowId) {
  *   and it is giving up the one check that catches a privacy row moving house, so
  *   nothing that ships to a user may pass it.
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled, stateDefaultModel = true, expectPrivacyRows = true } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled, stateDefaultModel = true, defaultModelRow, expectPrivacyRows = true } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -558,28 +561,39 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
     if (!present.has(DEFAULT_MODEL_ROW)) {
       throw new Error(`row '${DEFAULT_MODEL_ROW}' not found in the dump; cannot aim the default model at ${provider}/${model}`)
     }
-
-    // Drop only the row's OWN provider/model keys (exactly the row config's
-    // indent). A deeper provider/model belongs to a nested map and must travel
-    // verbatim; an indent-blind filter used to delete those silently.
-    const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
-    const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
-    // The thinking level travels through its own gate: it names a mode of a
-    // model, and this row is about to name a different one. See
-    // `restateDefaultModelEffort`.
-    level = restateDefaultModelEffort(carried, efforts)
-    lines.push(
-      `- id: ${DEFAULT_MODEL_ROW}`,
-      '  config:',
-      ...level.lines,
-      // JSON quoting is YAML quoting: the model is a user-chosen display name,
-      // and an unquoted "gpt: fast" turns the row into a broken mapping while
-      // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
-      // model; neither is acceptable for a name typed by a user.
-      `    provider: ${JSON.stringify(provider)}`,
-      `    model: ${JSON.stringify(model)}`,
-      ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
-    )
+    if (defaultModelRow !== undefined) {
+      // Somebody decided this route inside our own fence (see
+      // `decideDefaultModel`), so their bytes travel, not ours: the quoting, the
+      // thinking level, and any key that plugin gained in between. One guard,
+      // because a caller that hands us the wrong row would silently re-home it.
+      const echo = defaultModelRow.map((l) => String(l).replace(/\s+$/, ''))
+      if (echo[0] !== `- id: ${DEFAULT_MODEL_ROW}`) {
+        throw new Error(`defaultModelRow must start with '- id: ${DEFAULT_MODEL_ROW}'`)
+      }
+      lines.push(...echo)
+    } else {
+      // Drop only the row's OWN provider/model keys (exactly the row config's
+      // indent). A deeper provider/model belongs to a nested map and must travel
+      // verbatim; an indent-blind filter used to delete those silently.
+      const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
+      const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
+      // The thinking level travels through its own gate: it names a mode of a
+      // model, and this row is about to name a different one. See
+      // `restateDefaultModelEffort`.
+      level = restateDefaultModelEffort(carried, efforts)
+      lines.push(
+        `- id: ${DEFAULT_MODEL_ROW}`,
+        '  config:',
+        ...level.lines,
+        // JSON quoting is YAML quoting: the model is a user-chosen display name,
+        // and an unquoted "gpt: fast" turns the row into a broken mapping while
+        // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
+        // model; neither is acceptable for a name typed by a user.
+        `    provider: ${JSON.stringify(provider)}`,
+        `    model: ${JSON.stringify(model)}`,
+        ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
+      )
+    }
   }
 
   // State the Preview Notice acknowledgement (owner ruling 2026-10-05, see
@@ -703,6 +717,37 @@ export function mergePatchLayer(existing, overlayYml) {
  * @param rowId the row to read, unquoted
  */
 export function patchUserRowConfig(patchText, rowId) {
+  return scanRowConfig(patchText, rowId, false)
+}
+
+/**
+ * The same row read from INSIDE the generated block, with its lines. This is the
+ * half `patchUserRowConfig` refuses to read, and it needs a different answer
+ * because the file's declared row and its effective row are the same text here:
+ * dsh's `configEditor` splices a write into the layer that declares the row, so
+ * after a bootstrap aim every write it makes lands inside our fence.
+ *
+ * @returns `{ provider, model, lines }` with the `- id:` line first, or null
+ */
+export function patchGeneratedRowConfig(patchText, rowId) {
+  const lines = scanRowConfig(patchText, rowId, true)
+  if (lines.length === 0) return null
+  let provider
+  let model
+  for (const line of lines) {
+    const kv = /^ {4}(provider|model):\s*(.*?)\s*$/.exec(line)
+    if (!kv) continue
+    const value = kv[2].replace(/^["']|["']$/g, '')
+    if (!value) continue
+    if (kv[1] === 'provider') provider = value
+    else model = value
+  }
+  // The `- id:` line is what the scan stopped at, and the config lines follow it.
+  const row = [`- id: ${rowId}`, ...lines]
+  return provider !== undefined && model !== undefined ? { provider, model, lines: row } : null
+}
+
+function scanRowConfig(patchText, rowId, insideFence) {
   const isRow = new RegExp(`^- id: '?${rowId}'?\\s*$`)
   const lines = []
   let inGenerated = false
@@ -711,7 +756,7 @@ export function patchUserRowConfig(patchText, rowId) {
     const line = raw.trimEnd()
     if (line === PATCH_LAYER_START) { inGenerated = true; continue }
     if (line === PATCH_LAYER_END) { inGenerated = false; continue }
-    if (inGenerated) continue
+    if (inGenerated !== insideFence) continue
     // Top level only: rows live at column 0, and a nested `- id:` (a preset
     // child) is somebody else's row wearing the same key.
     if (/^- /.test(line)) {
@@ -745,4 +790,44 @@ export function patchStatesDefaultModel(patchText) {
     else model = value
   }
   return provider !== undefined && model !== undefined ? { provider, model } : null
+}
+
+/**
+ * Whose turn it is to state the default model, asked of the WHOLE file.
+ *
+ * `patchStatesDefaultModel` alone was not enough, and the hole was invisible for
+ * a good reason. dsh's `configEditor` persists a config by splicing that row's
+ * `config` into the layer that declares the row, and after our bootstrap aim the
+ * declaring layer is our own generated block. So every model switch in a session
+ * header - the session controller calls `agentDefaultModel.saveSelection` on
+ * every one - rewrote the row inside our fence, where the reader could not see
+ * it and `mergePatchLayer` deleted it. The user's pick came back the other way
+ * after a restart, silently, which is exactly what ruling 12 forbids.
+ *
+ * A row inside our fence is therefore ours only while it still says what we
+ * would write. Comparing the route rather than the bytes is deliberate: our own
+ * rendering quotes, dsh's does not, and a route that matches ours matches no
+ * matter who typed the last byte.
+ *
+ * @param patchText the current profile `cordis.patch.yml` ('' when absent)
+ * @param homeText the current home-level `cordis.patch.yml` ('' when absent)
+ * @param opts.provider, opts.model the route this compose would aim at
+ * @param opts.modelIds the registry's current vllmc ids; a named model missing
+ *   from them strands every new session, so that one row is ours to correct
+ * @returns `{ action: 'aim' }` to write our route, `{ action: 'leave' }` to say
+ *   nothing, or `{ action: 'echo', lines }` to re-emit their row verbatim
+ */
+export function decideDefaultModel(patchText, homeText, { provider, model, modelIds }) {
+  const named = patchStatesDefaultModel(patchText) ?? patchStatesDefaultModel(homeText)
+  if (named !== null) {
+    return stranded(named, modelIds) ? { action: 'aim' } : { action: 'leave' }
+  }
+  const generated = patchGeneratedRowConfig(patchText, DEFAULT_MODEL_ROW)
+  if (generated === null) return { action: 'aim' }
+  if (generated.provider === provider && generated.model === model) return { action: 'aim' }
+  return stranded(generated, modelIds) ? { action: 'aim' } : { action: 'echo', lines: generated.lines }
+}
+
+function stranded(route, modelIds) {
+  return route.provider === 'vllmc' && !modelIds.includes(route.model)
 }

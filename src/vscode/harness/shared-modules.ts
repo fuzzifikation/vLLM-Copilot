@@ -37,6 +37,12 @@ export interface OverlayModule {
      * is what the user chose in dsh's Models page (standing ruling 12).
      */
     stateDefaultModel?: boolean
+    /**
+     * Verbatim lines of an `agent-default-model` row a dsh write left inside our
+     * own generated block, re-emitted untouched instead of aimed. Only meaningful
+     * with `stateDefaultModel`; see `decideDefaultModel`.
+     */
+    defaultModelRow?: readonly string[]
   }): {
     yml: string
     disabled: number
@@ -58,6 +64,17 @@ export interface OverlayModule {
   patchUserRowConfig(patchText: string, rowId: string): string[]
   /** The route the profile's own rows aim the default model at, or null. */
   patchStatesDefaultModel(patchText: string): { provider: string; model: string } | null
+  /**
+   * Whose turn it is to state the default model, asked of the whole file: dsh
+   * persists a config into the layer that DECLARES the row, so after a bootstrap
+   * aim its writes land inside our generated block. `echo` hands those bytes back
+   * untouched. See `decideDefaultModel` in `dsh/shared/overlay.mjs`.
+   */
+  decideDefaultModel(
+    patchText: string,
+    homeText: string,
+    opts: { provider: string; model: string; modelIds: readonly string[] },
+  ): { action: 'aim' } | { action: 'leave' } | { action: 'echo'; lines: string[] }
   PATCH_LAYER_START: string
   PATCH_LAYER_END: string
   PRIVACY_ROWS: readonly string[]

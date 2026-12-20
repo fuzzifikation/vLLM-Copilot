@@ -517,26 +517,33 @@ export class Bridge {
     const patchFile = path.join(this.deps.paths.profile, 'cordis.patch.yml')
     const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
     // Whose default model is this? dsh's Models page writes `agent-default-model`
-    // itself, and a choice made inside dsh composes untouched (standing ruling 12)
-    // - which is why this extension has no `defaultModelId` setting any more. Two
-    // situations still need a word from us: a profile that has never named a
-    // model, so a fresh install boots usable with no clicks, and a row naming a
-    // vllmc model the registry no longer holds, where silence would leave every
-    // New Session pointed at a model that does not exist. A row naming ANOTHER
-    // provider is never ours to touch, however our registry moves.
-    // The question goes to BOTH patch files a Save can land in. The editor writes
-    // the profile patch it shows, but names a home-level patch as the target when
-    // one already holds the override, and a profile row outranks that one - so a
-    // route we failed to read there is a route we would quietly overrule.
+    // itself, and so does every model switch in a session header (the session
+    // controller saves the selection as the default), and a choice made inside dsh
+    // composes untouched (standing ruling 12) - which is why this extension has no
+    // `defaultModelId` setting any more. Two situations still need a word from us:
+    // a profile that has never named a model, so a fresh install boots usable with
+    // no clicks, and a row naming a vllmc model the registry no longer holds, where
+    // silence would leave every New Session pointed at a model that does not exist.
+    // A row naming ANOTHER provider is never ours to touch, however our registry
+    // moves.
+    // The question goes to the WHOLE file, including our own generated block, and
+    // it has to: dsh's config editor writes into the layer that DECLARES the row,
+    // so after a bootstrap aim its writes land inside our fence, where reading only
+    // outside it read "nobody decided" and the regenerate deleted their row. A row
+    // in our fence that no longer says what we would write is therefore a decision
+    // we echo, not an output we own. `decideDefaultModel` says which of the three.
     const homePatch = path.join(this.deps.paths.root, 'cordis.patch.yml')
     const homeText = homePatch !== patchFile && existsSync(homePatch) ? readFileSync(homePatch, 'utf8') : ''
-    const chosen = overlay.patchStatesDefaultModel(existing) ?? overlay.patchStatesDefaultModel(homeText)
-    const aimOurs = chosen === null
-      || (chosen.provider === 'vllmc' && !snapshot.modelIds.includes(chosen.model))
+    const owned = overlay.decideDefaultModel(existing, homeText, {
+      provider: 'vllmc',
+      model: snapshot.defaultModelId,
+      modelIds: snapshot.modelIds,
+    })
     const result = overlay.buildOverlay(dump, {
       provider: 'vllmc',
       model: snapshot.defaultModelId,
-      stateDefaultModel: aimOurs,
+      stateDefaultModel: owned.action !== 'leave',
+      ...(owned.action === 'echo' ? { defaultModelRow: owned.lines } : {}),
       // Restated preset children must name packages THIS runtime holds. The
       // mount feeds its own previous output back through the dump, so a child
       // a runtime swap removed would echo forever - and since 0.3 validates
@@ -561,9 +568,11 @@ export class Bridge {
     // print wire ids and display names only.
     this.deps.log.info(
       `patch layer regenerated: ${result.disabled} rows disabled, ` +
-        (aimOurs
+        (owned.action === 'aim'
           ? `default model "${snapshot.wireLabel}"`
-          : `default model left as dsh's own settings state it (provider "${chosen?.provider}")`) + ', ' +
+          : owned.action === 'echo'
+            ? 'default model left to dsh: its own write landed inside our generated block, echoed verbatim'
+            : 'default model left to the profile rows outside our layer') + ', ' +
         (mountEditorTools ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (this caller has no editor)'),
     )
     // Each dropped name is a package a runtime swap removed while the profile's
