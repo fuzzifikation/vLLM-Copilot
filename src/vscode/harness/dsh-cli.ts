@@ -13,6 +13,7 @@
  * stops every other extension AND the UI protocol messages routed through it.
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { resolveHarnessNode } from './supervisor.js'
@@ -171,6 +172,11 @@ function profileManifestUsable(manifestFile: string): boolean {
  * therefore compared against vendor/ on every prepare, a stale copy is
  * deleted before the reinstall (the only thing that makes pnpm re-materialise
  * it), and the result is re-verified or the boot stops.
+ *
+ * Profiles from before the package dropped its @fuzzifikation scope can also
+ * register BOTH names. Updating the unscoped copy leaves the scoped 0.0.4
+ * bundle on an old dsh-llm peer requirement, and dsh then skips it at startup.
+ * Remove that retired bundle through the plugin manager before installing.
  */
 export async function ensureAdapterInstalled(opts: {
   binPath: string
@@ -186,13 +192,34 @@ export async function ensureAdapterInstalled(opts: {
   const stagedVersion = readStagedAdapterVersion(opts.adapterDir)
   const stamp = readStamp(opts.stampFile)
   const copies = profileCopies(opts.profileModules, opts.adapterDir, opts.coreDir)
-  if (stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
+  const legacyDir = path.join(opts.profileModules, '@fuzzifikation', ADAPTER_PACKAGE)
+  const legacyRegistered = hasLegacyAdapter(opts.profileModules)
+  if (!legacyRegistered && !existsSync(legacyDir) && stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
   const run = opts.run ?? requireDsh
+  if (legacyRegistered) {
+    let result: DshResult
+    try {
+      result = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], timeoutMs: 120_000, onLine: opts.onLine })
+    } catch (err) {
+      throw new Error(`could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}: ${(err as Error).message}`)
+    }
+    if (result.code !== 0) {
+      throw new Error(`could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}: ${(result.stderr || result.stdout).trim().slice(-800) || `exit ${result.code}`}`)
+    }
+  }
+  if (existsSync(legacyDir)) rmSync(legacyDir, { recursive: true, force: true })
+  if (hasLegacyAdapter(opts.profileModules)) {
+    throw new Error(`profile ${opts.profile} still registers the retired ${LEGACY_ADAPTER_PACKAGE} bundle; refusing to start beside the current adapter`)
+  }
   for (const c of copies) {
     // Only ours: the guard refuses to delete anything not named for our pair.
     if (existsSync(c.copyDir)) rmSync(c.copyDir, { recursive: true, force: true })
   }
-  await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000, onLine: opts.onLine })
+  const added = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000, onLine: opts.onLine })
+  if (added.code !== 0) {
+    // requireDsh throws on a nonzero exit; a custom runner must not be mistaken for success.
+    throw new Error(`dsh plugin add failed (exit ${added.code}): ${(added.stderr || added.stdout).trim().slice(-800) || 'no output'}`)
+  }
   for (const c of copies) {
     if (!manifestsMatch(c.vendorDir, c.copyDir)) {
       throw new Error(
@@ -204,6 +231,16 @@ export async function ensureAdapterInstalled(opts: {
 }
 
 const ADAPTER_PACKAGE = 'dsh-adapter-vllmc'
+const LEGACY_ADAPTER_PACKAGE = '@fuzzifikation/dsh-adapter-vllmc'
+
+/** The retired scoped name predates the unscoped package and used a stale dsh peer range. */
+function hasLegacyAdapter(profileModules: string): boolean {
+  try {
+    return readFileSync(path.join(path.dirname(profileModules), 'package.json'), 'utf8').includes(LEGACY_ADAPTER_PACKAGE)
+  } catch {
+    return false
+  }
+}
 
 /** Our two `file:` trees inside the profile's node_modules, beside their vendor sources. */
 function profileCopies(profileModules: string, adapterDir: string, coreDir: string): Array<{ vendorDir: string; copyDir: string }> {
@@ -213,14 +250,18 @@ function profileCopies(profileModules: string, adapterDir: string, coreDir: stri
   ]
 }
 
-/** Sorted `name:size` list of every file, `node_modules` excluded. Cheap, and size lies are rare between our own trees. */
+/** Sorted name, size, and content digest for every file, excluding nested `node_modules`. */
 function fileManifest(dir: string): string[] {
   const out: string[] = []
   const walk = (d: string, rel: string): void => {
     for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name === 'node_modules') continue
-      if (entry.isDirectory()) walk(path.join(d, entry.name), `${rel}${entry.name}/`)
-      else out.push(`${rel}${entry.name}:${statSync(path.join(d, entry.name)).size}`)
+      const full = path.join(d, entry.name)
+      if (entry.isDirectory()) walk(full, `${rel}${entry.name}/`)
+      else {
+        const digest = createHash('sha256').update(readFileSync(full)).digest('hex')
+        out.push(`${rel}${entry.name}:${statSync(full).size}:${digest}`)
+      }
     }
   }
   if (existsSync(dir)) walk(dir, '')

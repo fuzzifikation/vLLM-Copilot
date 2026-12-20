@@ -1481,6 +1481,75 @@ describe('ensureAdapterInstalled', () => {
     writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
     await expect(ensureAdapterInstalled(opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })))).resolves.toBeUndefined()
   })
+
+  it('reinstalls when a staged file changes but keeps the same name and byte length', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    const oldManifest = JSON.stringify({
+      name: 'dsh-adapter-vllmc', version: '0.0.1',
+      peerDependencies: { '@deepseek-ai/dsh-llm': '0.2.2-rc.5' },
+    })
+    const newManifest = oldManifest.replace('0.2.2-rc.5', '0.3.0-rc.4')
+    expect(newManifest).not.toBe(oldManifest)
+    expect(newManifest.length).toBe(oldManifest.length)
+    writeFileSync(join(s.vendor, 'package.json'), newManifest)
+    writeFileSync(join(s.copy, 'package.json'), oldManifest)
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    let ran = 0
+    await ensureAdapterInstalled(opts(s, () => {
+      ran++
+      if (!existsSync(s.copy)) mkdirSync(s.copy, { recursive: true })
+      for (const file of ['package.json', 'index.js', 'extra.js']) {
+        writeFileSync(join(s.copy, file), readFileSync(join(s.vendor, file)))
+      }
+      mkdirSync(s.copyCore, { recursive: true })
+      writeFileSync(join(s.copyCore, 'package.json'), readFileSync(join(s.vendorCore, 'package.json')))
+      return { code: 0, stdout: '', stderr: '' }
+    }))
+    expect(ran).toBe(1)
+    expect(readFileSync(join(s.copy, 'package.json'), 'utf8')).toBe(newManifest)
+  })
+
+  it('removes the retired scoped adapter from a profile that also has the current unscoped copy', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    const legacy = join(s.modules, '@fuzzifikation', 'dsh-adapter-vllmc')
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, 'package.json'), JSON.stringify({
+      name: '@fuzzifikation/dsh-adapter-vllmc', version: '0.0.4',
+      peerDependencies: { '@deepseek-ai/dsh-llm': '0.2.2-rc.5' },
+    }))
+    const manifestFile = join(dir, 'profiles', 'vllmc', 'package.json')
+    writeFileSync(manifestFile, JSON.stringify({
+      dependencies: {
+        '@fuzzifikation/dsh-adapter-vllmc': 'file:../../vendor/dsh-adapter-vllmc',
+        'dsh-adapter-vllmc': 'file:../../vendor/dsh-adapter-vllmc',
+      },
+      dsh: { profile: { bundles: ['@fuzzifikation/dsh-adapter-vllmc', 'dsh-adapter-vllmc'] } },
+    }))
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    const calls = []
+    await ensureAdapterInstalled(opts(s, (o) => {
+      calls.push(o.args)
+      if (o.args.includes('remove')) {
+        const profile = JSON.parse(readFileSync(manifestFile, 'utf8'))
+        delete profile.dependencies['@fuzzifikation/dsh-adapter-vllmc']
+        profile.dsh.profile.bundles = profile.dsh.profile.bundles.filter(name => name !== '@fuzzifikation/dsh-adapter-vllmc')
+        writeFileSync(manifestFile, JSON.stringify(profile))
+      }
+      if (o.args.includes('add')) {
+        mkdirSync(s.copy, { recursive: true })
+        for (const file of ['package.json', 'index.js', 'extra.js']) {
+          writeFileSync(join(s.copy, file), readFileSync(join(s.vendor, file)))
+        }
+        mkdirSync(s.copyCore, { recursive: true })
+        writeFileSync(join(s.copyCore, 'package.json'), readFileSync(join(s.vendorCore, 'package.json')))
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }))
+    expect(calls[0]).toEqual(['plugin', '--profile', 'vllmc', 'remove', '@fuzzifikation/dsh-adapter-vllmc'])
+    expect(calls.some(args => args.includes('add'))).toBe(true)
+    expect(existsSync(legacy)).toBe(false)
+    expect(readFileSync(manifestFile, 'utf8')).not.toContain('@fuzzifikation/dsh-adapter-vllmc')
+  })
 })
 
 describe('startup lock', () => {
