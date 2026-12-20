@@ -1,6 +1,5 @@
 // MiniMax M3 — Model configuration
 // Model card: https://huggingface.co/MiniMaxAI/MiniMax-M3
-// vLLM recipe: https://recipes.vllm.ai/MiniMaxAI/MiniMax-M3 (updated 2026-08-03)
 // Verified 2026-08-27. Re-checked 2026-11-06: family corrected to the repo's
 // config.json model_type, "minimax_m3_vl" (it previously said "minimax_m3").
 // The separate MiniMax-M3.1-Flash.json preset covers the M3.1 line.
@@ -18,8 +17,8 @@
 //                  Card recommends this for complex reasoning and agents.
 //   - "adaptive" — model decides per turn (server default when unset).
 //   - "disabled" — direct answers, lowest latency.
-// The same value tunes the minimax_m3 reasoning parser, so reasoning/content
-// split correctly in every mode. vLLM exposes the block as `reasoning`.
+// The same value labels the reasoning trace, so reasoning and content
+// split correctly in every mode.
 //
 // Sampling (card, local deployment): temperature = 1.0, top_p = 0.95,
 // top_k = 40. Applied in all modes.

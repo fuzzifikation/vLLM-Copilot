@@ -1,6 +1,6 @@
 // GLM-5.3-Flash (Z.ai) — Model configuration
-// Source: https://huggingface.co/zai-org/GLM-5.3-Flash + vLLM recipe
-// (recipes.vllm.ai/zai-org/GLM-5.3-Flash). Verified 2026-08-27.
+// Source: https://huggingface.co/zai-org/GLM-5.3-Flash
+// Verified 2026-08-27.
 //
 // Keyed "GLM-5.3-Flash" (longer than "GLM-5.3"): the longest-match rule
 // routes every served id containing "GLM-5.3-Flash" here, while the full
@@ -21,7 +21,7 @@
 // GLM-5.2, which has enable_thinking:false). Reasoning depth is controlled
 // ONLY through `reasoning_effort`.
 //
-// Reasoning effort (vLLM recipe + card):
+// Reasoning effort (card):
 //   - low | high | max. Template resolves to "max" unless reasoning_effort is
 //     explicitly "low" or "high" — any other value falls back to "max".
 //   - Card: keep the default "max" for benchmark/leaderboard reproduction.

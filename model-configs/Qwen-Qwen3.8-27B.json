@@ -6,8 +6,7 @@
 //
 // Dense 27B causal LM with a native vision encoder: image AND video input
 // (card pipeline_tag image-text-to-text). Context: 262,144 tokens natively,
-// extensible to 1M with RoPE (yarn) scaling — the server's --max-model-len
-// decides what you actually get.
+// extensible to 1M with RoPE (YaRN) scaling, which the server configures.
 //
 // NOTE: These params work for ANY quantization variant (FP8, GGUF, AWQ, etc.).
 // Preset matching is substring-based, so a preset for the base model applies to

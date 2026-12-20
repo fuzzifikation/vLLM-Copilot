@@ -1,6 +1,5 @@
 // MiniMax M3.1-Flash — Model configuration
 // Model card: https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash
-// vLLM recipe: https://recipes.vllm.ai/MiniMaxAI/MiniMax-M3.1-Flash (updated 2026-11-02)
 // Verified 2026-11-06 against the model card, config.json (model_type
 // "minimax_m3_vl"), generation_config.json (temp=1.0, top_p=0.95, no top_k)
 // and chat_template.jinja.
@@ -8,10 +7,8 @@
 // Vision-language MoE (~428B total / 23B active per card), MiniMax Sparse
 // Attention (MSA) in every layer, 1M-token context, native multimodal
 // (image + video), built-in DSpark speculative-decoding draft. Quantization-
-// aware trained: MXFP8 dense layers + NVFP4 experts (~285 GB). Served with
-// the same vLLM parsers as M3 (--tool-call-parser minimax_m3,
-// --reasoning-parser minimax_m3, vLLM 0.33+). DeepSWE v1.1: 73.7,
-// BankerToolBench: 76.2, CyberGym: 82.2.
+// aware trained: MXFP8 dense layers + NVFP4 experts (~285 GB).
+// Benchmarks: DeepSWE v1.1 73.7, BankerToolBench 76.2, CyberGym 82.2.
 // The "MiniMax-M3.1-Flash" id below substring-matches quant variants; the
 // longer pattern wins over the M3 preset's "MiniMax-M3" for these ids.
 //
@@ -30,10 +27,8 @@
 // Keep that entry's id, server and actual server model ID unchanged.
 //
 // Token budgets:
-//   - Context window: 1M tokens (card; recipe states 1,048,576). The ladder
-//     below adopts M3's curated ladder with head 131072 — the card states no
-//     output default. On smaller serve windows pick a shorter length in the
-//     Output Length dropdown to keep input headroom.
+//   - Context window: 1,048,576 tokens (card). The ladder adopts M3's head of 131072.
+// Pick a shorter Output Length on smaller windows to keep input headroom.
 //
 // Modes (adaptive thinking, effort hint only — deeper = slower):
 //   - max / xhigh / high / medium / low

@@ -1,7 +1,6 @@
 // Kimi K3.1 Pro — Model configuration
 // Model card: https://huggingface.co/moonshotai/Kimi-K3.1-Pro
 // API limits:   https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
-// vLLM recipe: https://recipes.vllm.ai/moonshotai/Kimi-K3.1-Pro (updated 2026-11-05)
 // Verified 2026-11-06 against the model card, the API quickstart "Important
 // limits", config.json (model_type "kimi_k31") and generation_config.json
 // (max_length 1048576, ships no sampling values).
@@ -10,8 +9,6 @@
 // 896 experts), Kimi Delta Attention + Gated DSA sparse attention on 24 of the
 // 93 layers, native vision (MoonViT-V2), 1,048,576-token context. Natively
 // MXFP4-weighted / MXFP8-activation (quantization-aware trained), ~1.56 TB on
-// disk. Served with the same vLLM parsers as K3 (--tool-call-parser kimi_k3,
-// --reasoning-parser kimi_k3, vLLM 0.34+).
 // Terminal-Bench 4.0: 65.7, DeepSWE v1.1: 75.5, GPQA-Diamond: 94.2.
 //
 // Thinking: ALWAYS ON — cannot be disabled (the effort vocabulary has no off
@@ -22,12 +19,12 @@
 // must return the COMPLETE assistant message, including reasoning content and
 // tool_calls, not just `content`. This extension forwards VS Code's thinking
 // parts back as the `reasoning` field on assistant messages
-// (messageConverter.ts), which matches vLLM's wire name.
+// (messageConverter.ts), which matches the current wire name.
 //
 // Sampling (card + API "Important limits", the setting every published
 // benchmark used): temperature = 1.0, top_p = 0.95. The API additionally
 // fixes n = 1, presence_penalty = 0 and frequency_penalty = 0 and asks
-// clients to omit them; local vLLM applies sampling params, so the modes
+// clients to omit them; a self-hosted server applies sampling params, so the modes
 // below pin exactly these values.
 //
 // To apply manually, merge "config" into an existing model entry.

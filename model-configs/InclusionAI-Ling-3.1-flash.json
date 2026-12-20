@@ -26,7 +26,6 @@
 // (temperature=1.0, top_p=0.95, top_k=20) and set enable_thinking to true for
 // better performance." Those three values are applied to every mode.
 //
-// Serving: card uses `--tool-call-parser ling3`. Context 262,144 (config.json).
 // Text-only: config.json has no vision keys, so imageInput stays false.
 //
 // To apply manually, merge "config" into an existing model entry.

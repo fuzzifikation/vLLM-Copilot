@@ -1,6 +1,5 @@
 // Kimi K3 — Model configuration
 // Model card: https://huggingface.co/moonshotai/Kimi-K3
-// vLLM recipe: https://recipes.vllm.ai/moonshotai/Kimi-K3 (updated 2026-08-15)
 // API docs:   https://platform.kimi.ai/docs/guide/kimi-k3-quickstart
 // Verified 2026-08-27. Weights are fully open (Kimi K3 License, safetensors).
 //
@@ -18,14 +17,14 @@
 // multi-turn and tool-call requests must return the COMPLETE assistant
 // message, including reasoning content and tool_calls, not just `content`.
 // This extension forwards VS Code's thinking parts back as the `reasoning`
-// field on assistant messages (messageConverter.ts), which matches vLLM's
-// current wire name (`reasoning_content` was renamed to `reasoning` in vLLM).
+// field on assistant messages (messageConverter.ts), which matches the
+// current wire name.
 // Thinking history round-trips only when the VS Code host replays
 // LanguageModelThinkingPart in the request history.
 //
 // Sampling (official, fixed for K3): temperature = 1.0, top_p = 0.95,
 // presence_penalty = 0, frequency_penalty = 0. Moonshot's cloud API fixes
-// these and asks clients to omit them; local vLLM applies sampling params,
+// these and asks clients to omit them; a self-hosted server applies sampling params,
 // so the modes below set exactly these values.
 //
 // To apply manually, merge "config" into an existing model entry.

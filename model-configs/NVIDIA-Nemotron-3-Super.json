@@ -4,8 +4,7 @@
 // config.json and generation_config.json.
 //
 // model_type "nemotron_h", 120B total / 12B active MoE, text-only. Context
-// 262,144 in config.json; the card serves 256K by default and documents 1M via
-// VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 --max-model-len 1048576, which this preset
+// 262,144 in config.json; the card documents a 1M path that this preset
 // deliberately does not assume.
 //
 // Chat template parameters (chat_template_kwargs):

@@ -5,27 +5,17 @@
 // Tech report: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf
 //
 // NOT the same model as DeepSeek-V4-Flash. Distinct architecture
-// (DeepseekV41ForCausalLM / model_type "deepseek_v41") with its own vLLM
-// tokenizer mode, reasoning parser and tool parser. The V4-Flash preset
+// (DeepseekV41ForCausalLM / model_type "deepseek_v41") with its own effort
+// vocabulary. The V4-Flash preset
 // does NOT match this model (substring match breaks on the ".").
 //
-// SERVE REQUIREMENTS (heavier than V4 — verified via vLLM recipes,
-// https://github.com/vllm-project/recipes/blob/main/models/deepseek-ai/DeepSeek-V4.1-Flash.yaml
-// and tracking issue vllm-project/vllm#56400):
-//   - vLLM 0.30.0+; no pip wheel serves this architecture — use the
-//     dedicated image: vllm/vllm-openai:deepseekv41-flash
-//   - --tokenizer-mode deepseek_v41  (use vLLM's built-in V4.1 encoder;
-//     the HF Jinja template has a different effort vocabulary)
-//   - --reasoning-parser deepseek_v41
-//   - --tool-call-parser deepseek_v41 --enable-auto-tool-choice
-//     (tool calls use DSML tag blocks, not JSON fences — server-side,
-//     invisible to this client)
+// Tool calls use DSML tag blocks, not JSON fences.
 //
 // Sampling recommendations (both cards' "Minimal Inference" tables, re-read
 // 2026-11-06): the base DeepSeek-V4.1-Flash card says temperature = 1.0 with
 // top_p "0.95 or 1.0" (undecided hedge); the DeepSeek-V4.1-Flash-1017
-// refresh card (2026-10-17, "a minor update", same deepseek_v41 arch and
-// vLLM encoder) pins top_p = 1.0. All modes below therefore use
+// refresh card (2026-10-17, "a minor update") pins top_p = 1.0. All modes
+// below therefore use
 // top_p = 1.0 — the only value both cards endorse. Earlier versions of this
 // preset used 0.95 in thinking modes, which the -1017 card does not carry.
 //   temperature = 1.0, top_p = 1.0
@@ -36,17 +26,16 @@
 // model_type deepseek_v41, native vision_config — and its card keeps the
 // numeric-reasoning-effort encoding and the 1M window.
 //
-// Thinking mode — vLLM behavior (differs from V4!):
+// Thinking mode:
 //   V4.1 uses a NUMERIC reasoning budget (integer 1-100), rendered into the
 //   prompt as a "Reasoning Effort: N" prefix on the first turn. Top-level
-//   reasoning_effort accepts: "low"=25, "high"=50, "xhigh"=75, "max"=100, or
-//   an int 1-100 (vLLM deepseek_v41 tokenizer). "none" disables thinking.
-//   "minimal" and "medium" are REJECTED (ValueError) — unlike other families.
-//   NOTE the mismatch with DeepSeek's own API tiers (tech report Table 2:
-//   max=100, high=75, low=50): vLLM's "high" is 50, NOT DeepSeek's 75.
-//   This preset therefore uses "xhigh" (=75, DeepSeek's "high") for the
-//   standard thinking mode.
-//   TRAP: with no thinking/effort set, thinking is ON at effort 50 — a
+//   reasoning_effort takes an int 1-100 or a name. The -1214 chat template
+//   maps minimal=50, low=50, medium=75, high=75, xhigh=75, max=100, and
+//   "none" turns thinking off. The modes below send max (100), xhigh (75)
+//   and none only, so the tiers this family disagrees about never reach
+//   the wire. DeepSeek's own API tiers (tech report Table 2) are max=100,
+//   high=75, low=50, so this preset's "xhigh" is DeepSeek's "high" tier.
+//   TRAP: with no effort set, thinking is ON at the template default, so a
 //   request with a small max_tokens spends its budget on the trace and
 //   returns empty content with finish_reason=length. The explicit modes
 //   below always pin the effort, so this cannot happen via the picker.
@@ -73,7 +62,7 @@
   "meta": {
     "source": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
     "verified": "2026-11-06",
-    "notes": "1M-context multimodal MoE (native vision). Numeric reasoning budget via reasoning_effort (max=100/xhigh=75/none, vLLM deepseek_v41); card sampling temp=1.0, top_p=1.0 (endorsed by the base and -1017 cards). Needs vLLM 0.30+ docker image with --tokenizer-mode/--reasoning-parser/--tool-call-parser deepseek_v41."
+    "notes": "1M-context multimodal MoE (native vision). Numeric reasoning budget via reasoning_effort (max=100/xhigh=75/none); card sampling temp=1.0, top_p=1.0 (endorsed by the base and -1017 cards). Matches the dated checkpoints -1017 and -1214 by substring; the effort tiers were re-checked against the -1214 chat template on 2026-12-20."
   },
   "config": {
     "displayName": "DeepSeek V4.1 Flash",

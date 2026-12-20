@@ -10,8 +10,8 @@
 // any served variant whose id contains it. The user model entry keeps
 // its exact server model id; the preset does not rename it.
 //
-// Reasoning depth (per-request parameter, exactly as the card's own vLLM example
-// passes it — NOT a chat_template_kwarg):
+// Reasoning depth (top-level request parameter, NOT a chat_template_kwarg,
+// sent exactly as the card's examples pass it):
 //   - `reasoning_effort`: "high" | "medium" | "low".
 //     Card: use "high" for complex prompts and agentic usage, "low" for fast chat
 //     replies, "medium" for day to day usage. Undefined defaults to "high".

@@ -21,26 +21,25 @@
 //     in the Output Length dropdown — output + input must fit max_model_len.
 //   - maxInputTokens: auto-computed from server max_model_len
 //
-// Thinking mode — vLLM behavior:
-//   vLLM auto-injects chat_template_kwargs.enable_thinking from reasoning_effort:
-//     "high"/"max" → enable_thinking=true   (DeepSeekV3ReasoningWithThinkingParser)
-//     "none"        → enable_thinking=false  (IdentityReasoningParser, no thinking tokens)
-//   ref: https://docs.vllm.ai/en/stable/features/reasoning_outputs (auto-inject section)
+// Thinking mode:
+//   The server derives thinking on/off from reasoning_effort:
+//     "high"/"max" → enable_thinking=true   
+//     "none"        → enable_thinking=false  (no thinking tokens generated)
 //   No separate "thinking" parameter is needed — reasoning_effort alone suffices.
 //
 // DeepSeek API (cloud) reference: https://api-docs.deepseek.com/guides/thinking_mode
 //   temperature/top_p are silently ignored in thinking mode on their API.
-//   This does NOT apply to local vLLM — those params DO take effect there.
+//   This does NOT apply to a self-hosted server — those params DO take effect there.
 //
 // Model card sampling recommendations: https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731
 //   "temperature = 1.0, top_p = 0.95 for agentic scenarios, top_p = 1.0 otherwise"
 //   Evaluation uses temperature=1.0, top_p=0.95 with max reasoning effort.
-//   These are authoritative for local vLLM and applied in all modes.
+//   These are authoritative for a self-hosted server and applied in all modes.
 //
 // Modes:
 //   - max:    Maximum reasoning effort
 //   - high:   Standard deep reasoning (default)
-//   - none:       Direct responses, no thinking tokens (IdentityReasoningParser)
+//   - none:       Direct responses, no thinking tokens 
 
 {
   "presetVersion": 1,
@@ -48,7 +47,7 @@
   "meta": {
     "source": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731",
     "verified": "2026-11-10",
-    "notes": "1M-context MoE. Thinking depth via top-level reasoning_effort (max/high/none, auto-injected by vLLM); card sampling temp=1.0, top_p=0.95."
+    "notes": "1M-context MoE. Thinking depth via top-level reasoning_effort (max/high/none); card sampling temp=1.0, top_p=0.95."
   },
   "config": {
     "displayName": "DeepSeek V4 Flash",

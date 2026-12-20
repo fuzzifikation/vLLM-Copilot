@@ -26,8 +26,6 @@
 // for the colder Chat-Fast sampling. Both are SAMPLING choices, not reasoning
 // rungs; the mapping only makes both recipes reachable from the Agents window.
 //
-// Serving: the card uses `--reasoning-parser step3p5`.
-//
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.
 

@@ -12,7 +12,7 @@
 //
 // Chat template parameters (chat_template_kwargs):
 //   - `enable_thinking: true/false` — card, verbatim: "Thinking is enabled by
-//     default by both the chat template and the `ling3` reasoning parser.
+//     default by the chat template.
 //     Disable it per request with \"chat_template_kwargs\": {\"enable_thinking\": false}."
 //   - Historical thinking is preserved by the template, not by a kwarg.
 //

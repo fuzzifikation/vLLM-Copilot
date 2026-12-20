@@ -20,7 +20,7 @@
 // Keep that entry's id, server and actual server model ID unchanged.
 //
 // Token budgets:
-//   - Context window: 262,144 tokens (fixed by vLLM)
+//   - Context window: 262,144 tokens (vendor-published window)
 //   - maxOutputTokens ladder [32768, 16384, 8192] — default 32,768 (official
 //     recommendation for "most queries"), 8,192 for quick answers
 //   - maxInputTokens: auto-computed as ~229,376 (context window minus output)

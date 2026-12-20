@@ -21,8 +21,6 @@
 // generation_config.json ships temperature=0.9, top_p=1 (with top_k=-1, i.e.
 // top-k disabled — left alone rather than sent explicitly).
 //
-// Serving: card uses `--tool-call-parser hy_v4`.
-//
 // Token budgets (1,048,576 native context): ladder [65536, 32768, 16384, 8192].
 // The head is this extension's output budget for a 1M window (input = context −
 // output leaves ~983K); the card publishes no output-length recommendation.

@@ -4,9 +4,8 @@
 // config.json and generation_config.json.
 //
 // model_type "nemotron_h", 550B total / 55B active MoE, text-only. Context
-// 262,144 in config.json; card serves 256K by default and documents 1M behind
-// VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 --max-model-len 1048576.
-//
+// 262,144 in config.json; the card documents a 1M window that this preset does
+// not assume.
 // ⚠️ NO "NO-THINK" MODE ON PURPOSE. The card is explicit: "when calling the chat
 // completions endpoint with `tools`, you **must** set
 // \"chat_template_kwargs\": {\"enable_thinking\": true,

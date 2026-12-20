@@ -40,10 +40,9 @@
 //   "Think-Code" is the exception: temperature=0.6, top_p=0.95, top_k=20 is the
 //   identical precise-coding recipe on every card that states one.
 //
-// Token budgets: config.json gives 262,144 for 1.5-35B-A3B and the cards' vLLM
-// recipes serve --context-length 262144. Ladder [32768, 16384, 8192]; the head is
-// this extension's budget default for a 256K window, and the runtime clamps it to
-// whatever your server actually reports.
+// Token budgets: config.json gives 262,144 for 1.5-35B-A3B. Ladder [32768,
+// 16384, 8192]; the head is this extension's budget default for a 256K window,
+// and the runtime clamps it to whatever your server actually reports.
 //
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.

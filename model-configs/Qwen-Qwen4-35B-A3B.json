@@ -1,7 +1,7 @@
 // Qwen4-35B-A3B (Qwen): Model configuration
 // Source: https://huggingface.co/Qwen/Qwen4-35B-A3B (uploaded 2026-12-03)
 // Verified 2026-12-10 against the model card, config.json, generation_config.json
-// and the vLLM recipe. 35B total / 3B active MoE, model_type "qwen4_moe",
+// for the shipped checkpoints. 35B total / 3B active MoE, model_type "qwen4_moe",
 // vision encoder, 1,048,576 tokens natively.
 //
 // NOTE: Substring matching means this preset also covers the quantized serving
@@ -28,9 +28,7 @@
 // final response, and the ladder's default 131,072 matches the response
 // recommendation while leaving ~917K input on the native 1M window.
 //
-// Serving: vLLM needs `--tool-call-parser qwen4 --reasoning-parser qwen4` and
-// `--trust-remote-code` (recipe; vLLM 0.36+). Video input works too, but the
-// capability surface here only tracks image input.
+// Video input works too, but the capability surface here tracks image input only.
 //
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.
@@ -42,7 +40,7 @@
   "meta": {
     "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
     "verified": "2026-12-10",
-    "notes": "Qwen4-35B-A3B (qwen4_moe, vision, 1M context). chat_template_kwargs reasoning_effort xhigh/high/low with enable_thinking=false as the off switch; card sampling for thinking and no-think. Serves with --tool-call-parser qwen4 --reasoning-parser qwen4."
+    "notes": "Qwen4-35B-A3B (qwen4_moe, vision, 1M context). chat_template_kwargs reasoning_effort xhigh/high/low with enable_thinking=false as the off switch; card sampling for thinking and no-think."
   },
   "config": {
     "displayName": "Qwen4-35B-A3B",
