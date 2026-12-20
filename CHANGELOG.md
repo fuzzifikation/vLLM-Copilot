@@ -2,7 +2,7 @@
 
 ## v1.40.10
 
-The harness install stopped judging machines it cannot be right about. One prerequisite in that check was a verdict about a version number rather than a missing tool, and it was the least informed opinion in the chain - the vendor of the thing being installed treats that number as advice.
+The harness install stopped judging machines it cannot be right about. One prerequisite in that check was a verdict about a version number rather than a missing tool, and it was the least informed opinion in the chain - the vendor of the thing being installed treats that number as advice. The release also moves the harness onto the vendor's 0.3 line, which is where every upstream fix of the past month lives.
 
 ### Fixed
 
@@ -10,6 +10,7 @@ The harness install stopped judging machines it cannot be right about. One prere
 
 ### Changed
 
+- **The DeepSeek Harness runs the vendor's 0.3 line.** **Install or Update Harness…** downloads `@deepseek-ai/dsh@0.3.0-rc.4`, the version this build was certified against by booting a real harness through our own composition before the pin moved. The certification file and the Node range the install row quotes both come from that version's manifest, so the row now states `^24.22.3 || >=26.13.1` where it stated `>=24.9.0`; as before it states the number and does not enforce it. Three things read differently inside the harness: a native file-open gesture goes through the vendor's desktop file service and still lands in the VS Code window that owns the file; the **Plugins → Official → Subagent** model-selection card is the whole mechanism now that the vendor reads it on every delegation, so its contents come from the model list in your harness snapshot; and a session on the vendor's Chat preset gets a usable system prompt, because our generated profiles restate that preset's persona, which upstream ships as a one-line prompt declaring the assistant to be DeepSeek and suppressing everything else with it.
 - **The install row now promises what the check does.** "Checks that Node.js 24.9.0 or newer, npm and pnpm are available" reads "Checks that Node.js, npm and pnpm are available", and the manual and the update page say the same thing.
 
 ## v1.40.9

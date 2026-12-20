@@ -285,7 +285,11 @@ try {
   fail(`prepare with dsh ${DSH_VERSION} against vLLM-Copilot ${mainVersion}`, err.message)
 }
 ok('prepare', `dsh ${prepared.dshVersion}, core ${prepared.coreVersion}, snapshot v${prepared.snapshotVersion}, ${prepared.rowsDisabled} rows disabled`)
-if (prepared.rowsDisabled < 8) fail('overlay disabled fewer privacy rows than certified', prepared.rowsDisabled)
+// The web composition is the only one that carries the privacy rows this count
+// covers: 9 DeepSeek and telemetry rows plus the two that exist only to serve them,
+// plus `deepseek-auth` and `deepseek-chat-import`, which the 0.3 line adds. A row
+// whose id moved is disabled by nobody, so the count going down IS the drift.
+if (prepared.rowsDisabled < 11) fail('overlay disabled fewer privacy rows than certified', prepared.rowsDisabled)
 
 const snapshot = JSON.parse(readFileSync(paths.snapshot, 'utf8'))
 // Snapshot ids are display keys since 0.0.12 (dsh prints the id as the active

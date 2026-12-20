@@ -21,9 +21,20 @@
  */
 
 /**
- * Rows that reach a DeepSeek service or export telemetry. Verified against the
- * 0.2.0-rc.2 packages, not against their names: each maps to a bundle holding
- * `deepseek.com` endpoints or an OTLP exporter.
+ * Rows that reach a DeepSeek service or export telemetry. Each maps to a package
+ * that either names a `deepseek.com` endpoint in its shipped code or asks the
+ * `deepseekAuth` credential service to open one, which is the derivation that
+ * matters: `dsh-speech-to-text-deepseek` and `dsh-text-to-speech-deepseek` carry
+ * no URL string of their own and would pass a host scan as local.
+ * Re-derived against the 0.3.0-rc.4 packages on 2026-12-19, and against the
+ * 0.2.0-rc.2 packages before that.
+ *
+ * Voice input and read-aloud are absent on purpose. They arrive only through the
+ * optional `dsh-experimental-voice-input-bundle` and `dsh-read-aloud-bundle`,
+ * which a profile has to install, and no row exists to disable until someone
+ * installs one. Upstream defaults that bundle's recognizer to its cloud service,
+ * so a user who installs it chose the network; forcing a local recognizer from
+ * our overlay would be a guard over a row we do not mount.
  *
  * `otel` and `credentials` stay enabled on purpose: the first is the SDK the
  * exporters plug into (no exporter, no egress, and disabling it breaks rows
@@ -31,6 +42,7 @@
  */
 export const PRIVACY_ROWS = [
   'deepseek-account', // dsh-deepseek-account-platform: account/login platform endpoints
+  'deepseek-auth', // dsh-deepseek-auth (0.3 base row): the credential door every row below asks to open
   'llm-deepseek', // api-key-backed DeepSeek provider: must not be reachable at all
   'llm-deepseek-account', // same provider, account-bound
   'session-log-deepseek', // session transcripts to DeepSeek
@@ -39,6 +51,7 @@ export const PRIVACY_ROWS = [
   'web-deepseek-api', // the Search/Fetch API rows: api.deepseek.com/v1/tools, inert only while no DeepSeek key exists
   'session-telemetry-otel', // OTLP session telemetry exporter
   'desktop-product-telemetry', // OTLP product telemetry (present only in web/desktop compositions)
+  'deepseek-chat-import', // dsh-deepseek-chat-import (0.3 web row): imports chats from the DeepSeek app
 ]
 
 /**
@@ -187,10 +200,14 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
  * session on `preset-ptc` saw zero editor tools while the overlay logged a
  * successful mount on its one preset). `preset-cordis` authors presets and
  * must be able to test the editor surface it composes. `preset-minimal` is
- * deliberately read-only-by-design and stays unmounted. Absent rows skip
+ * deliberately read-only-by-design and stays unmounted. `preset-chat` arrives
+ * with 0.3.0 and is the ordinary conversation mode, so its users get the same
+ * editor surface as everyone else; upstream's own declaration of it limits the
+ * model's tools to search and fetch, which is their choice about what the model
+ * may call and does not remove what our children mount. Absent rows skip
  * gracefully, so a composition without the web-app presets is unaffected.
  */
-export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis']
+export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis', 'preset-chat']
 
 /** The preset child ids spliced into each row above. Double as dedupe needles. */
 export const EDITOR_TOOLS_CHILD_ID = 'vllmc-editor-tools'
@@ -239,6 +256,80 @@ export function stripManagedChildLines(cfgLines) {
       i-- // a sibling or a dedent: it survives; this loop ate only the child
       break
     }
+  }
+  return out
+}
+
+/** The identity a preset persona gets when it claims the assistant IS DeepSeek. */
+const HONEST_PRESET_PERSONA = 'You are a helpful assistant powered by the {{model}} model.'
+
+/**
+ * An assistant's own identity claim, not a sentence that happens to contain the
+ * brand. `preset-cordis` legitimately says the user is customizing DeepSeek Harness,
+ * which is the name of the application this product runs; rewriting that would be
+ * editing upstream's prose about a fact. What cannot ship here is a persona that
+ * tells the model it IS DeepSeek: `preset-chat` says so in as many words, and no
+ * user of ours has a DeepSeek account or a DeepSeek model.
+ */
+const ASSISTANT_IS_DEEPSEEK =
+  /深度求索|助手\s*[为是]\s*DeepSeek|(?:I am|this assistant is|the assistant is|created by|developed by|made by|built by)\s+DeepSeek/i
+
+/**
+ * Restate a preset's `persona` child so the emitted composition never ships two
+ * things it cannot stand behind. dsh's `preset-chat` sets the prefix
+ * `该助手为DeepSeek，由深度求索公司创造。` together with `complete: true`, and
+ * `@deepseek-ai/dsh-persona` documents `complete` as "make the prefix the complete
+ * system prompt, suppressing the suffix and every other section": in a Chat session
+ * that one sentence replaces our persona row, the instruction law and every tool
+ * description. Both halves are disqualifying here. The harness runs the user's own
+ * models with no DeepSeek account, so no session of ours may claim otherwise; and a
+ * session whose system prompt is one line is a session where the editor tools we
+ * mounted and the repository law we inject were never announced. So a prefix that
+ * identifies the assistant as DeepSeek becomes the sentence the `chat` preset can
+ * stand behind, and `complete` never survives into our profiles. A persona child
+ * with neither trait is carried verbatim, which is what `standard`, `ptc` and
+ * `cordis` get: their "coding agent powered by the {{model}} model" is true here.
+ */
+export function sanitizePresetPersonaLines(cfgLines) {
+  const out = []
+  for (let i = 0; i < cfgLines.length; i++) {
+    const m = cfgLines[i].match(/^(\s*)- id: '?persona'?\s*$/)
+    if (!m) {
+      out.push(cfgLines[i])
+      continue
+    }
+    out.push(cfgLines[i])
+    const childIndent = m[1].length
+    let j = i + 1
+    for (; j < cfgLines.length; j++) {
+      const line = cfgLines[j]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length <= childIndent) break
+    }
+    const block = cfgLines.slice(i + 1, j)
+    const cAt = block.findIndex((l) => /^\s*config:\s*$/.test(l))
+    if (cAt === -1) {
+      out.push(...block)
+      i = j - 1
+      continue
+    }
+    const configIndent = block[cAt].match(/^\s*/)[0].length
+    let k = cAt + 1
+    for (; k < block.length; k++) {
+      const line = block[k]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length <= configIndent) break
+    }
+    const body = block.slice(cAt + 1, k)
+    // One replacement rather than a line edit: the claim can sit in a folded block
+    // scalar, and the keys that came with it (`complete`, `includeRuntimeContext`)
+    // exist to serve that claim. Everything else about the child, its `name` above
+    // all (without it the id names no module), travels untouched.
+    const restated = ASSISTANT_IS_DEEPSEEK.test(body.join('\n'))
+      ? [`${' '.repeat(configIndent + 2)}prefix: ${HONEST_PRESET_PERSONA}`]
+      : body.filter((l) => !/^\s*complete:\s*true\s*$/.test(l))
+    out.push(...block.slice(0, cAt), block[cAt], ...restated, ...block.slice(k))
+    i = j - 1
   }
   return out
 }
@@ -392,7 +483,7 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
       if (mountTools) skipped.push(`${row} (editor tools not mounted: preset absent)`)
       continue
     }
-    const cfg = stripManagedChildLines(rowConfigLines(dumpText, row))
+    const cfg = sanitizePresetPersonaLines(stripManagedChildLines(rowConfigLines(dumpText, row)))
     const at = cfg.findIndex((l) => /^\s{4}plugins:\s*$/.test(l))
     if (at === -1) {
       if (mountTools) skipped.push(`${row} (editor tools not mounted: no plugins list)`)

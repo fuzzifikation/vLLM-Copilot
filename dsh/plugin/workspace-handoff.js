@@ -86,9 +86,10 @@ export function apply(ctx) {
     requestBody: 'buffered',
     fetch: async (request) => handleRegister(typeof request?.text === 'function' ? await request.text() : ''),
   })
-  if (typeof ctx.on === 'function') {
-    ctx.on('dispose', () => {
+  ctx.effect(
+    () => () => {
       if (typeof disposeRoute === 'function') void disposeRoute()
-    })
-  }
+    },
+    'vllmc: workspace handoff route',
+  )
 }

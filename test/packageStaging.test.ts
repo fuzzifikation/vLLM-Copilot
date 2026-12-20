@@ -57,7 +57,7 @@ describe('dual-license invariants', () => {
       'dsh/plugin/index.js',
       'dsh/plugin/adapter.js',
       'dsh/plugin/capture.js',
-      'dsh/plugin/subagent-models.js',
+      'dsh/plugin/copilot-instructions.js',
       'dsh/plugin/editor-open.js',
       // The editor phonebook and its two consumers: one dsh serves every VS
       // Code window, so the registry reader, the tool child and the workspace

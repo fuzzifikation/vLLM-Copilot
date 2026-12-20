@@ -252,7 +252,7 @@ export async function resolveTargetPath(body, deps) {
 }
 
 /**
- * Whether a native `openWorkspacePath` application target represents a VS Code-family
+ * Whether a native desktop open names a VS Code-family
  * editor (or the OS default app when `application` is omitted). Routing those through
  * our ControlServer opens the file in the *currently open* VS Code window instead of
  * spawning a new window (or launching regular VS Code when running Insiders/VSCodium).
@@ -439,18 +439,22 @@ function unwrapCordisService(service) {
 }
 
 /**
- * Intercept DSH's built-in `sessionController.openWorkspacePath` so native file-open
- * gestures (right-click "Open in Visual Studio Code", Document Preview toolbar,
- * Edited Files / Present cards) open in the *current* VS Code window instead of
- * spawning a new window or a different VS Code build.
+ * Intercept dsh's `desktopFiles.open` so a native file-open gesture (the file
+ * context menu, the Document Preview toolbar, the Edited Files and Present cards)
+ * lands in the VS Code window that owns the path instead of spawning a new window
+ * or a different editor build. 0.2.3 moved these gestures out of the `session`
+ * remote namespace into this service, `desktopFiles/open` in place of
+ * `session/openWorkspacePath`; the rules the wrapper applies are the ones the
+ * `sessionController` version used, so `reveal` and non-editor applications still
+ * run natively and only editor-family opens are redirected.
  */
-export function patchSessionControllerOpen(sessionController, handlers, deps = {}) {
-  const target = unwrapCordisService(sessionController)
-  if (!target || typeof target.openWorkspacePath !== 'function') {
+export function patchDesktopFilesOpen(desktopFiles, handlers, deps = {}) {
+  const target = unwrapCordisService(desktopFiles)
+  if (!target || typeof target.open !== 'function') {
     return () => {}
   }
-  const hadOwn = Object.prototype.hasOwnProperty.call(target, 'openWorkspacePath')
-  const orig = target.openWorkspacePath
+  const hadOwn = Object.prototype.hasOwnProperty.call(target, 'open')
+  const orig = target.open
   const pathMod = deps.pathMod ?? path
   const checkFile = deps.isRegularFile ?? ((p) => {
     try {
@@ -460,7 +464,7 @@ export function patchSessionControllerOpen(sessionController, handlers, deps = {
     }
   })
 
-  async function vllmcOpenWorkspacePath(request, signal) {
+  async function vllmcDesktopOpen(request, signal) {
     if (
       request &&
       typeof request === 'object' &&
@@ -481,11 +485,11 @@ export function patchSessionControllerOpen(sessionController, handlers, deps = {
     return orig.call(this, request, signal)
   }
 
-  target.openWorkspacePath = vllmcOpenWorkspacePath
+  target.open = vllmcDesktopOpen
   return () => {
-    if (target.openWorkspacePath === vllmcOpenWorkspacePath) {
-      if (hadOwn) target.openWorkspacePath = orig
-      else delete target.openWorkspacePath
+    if (target.open === vllmcDesktopOpen) {
+      if (hadOwn) target.open = orig
+      else delete target.open
     }
   }
 }
@@ -530,22 +534,26 @@ export function apply(ctx, config = {}) {
     },
   })
 
-  // Route DSH's own built-in "Open in Visual Studio Code" / default-app file opens
-  // through our ControlServer once `sessionController` is active.
+  // Route dsh's own native file-open gestures through our ControlServer once the
+  // desktop file service is active. It rides the `workspace-files` row, which the
+  // web composition mounts and a headless profile does not, and `effect` is the
+  // only disposal seam cordis has: it fires no `dispose` event.
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['sessionController'], (subCtx) => {
-      const unpatch = patchSessionControllerOpen(subCtx.sessionController, handlers)
-      if (typeof subCtx.on === 'function') subCtx.on('dispose', unpatch)
+    ctx.inject(['desktopFiles'], (subCtx) => {
+      subCtx.effect(
+        () => patchDesktopFilesOpen(subCtx.desktopFiles, handlers),
+        'vllmc: desktopFiles open patch',
+      )
     })
-  } else if (ctx.sessionController) {
-    const unpatch = patchSessionControllerOpen(ctx.sessionController, handlers)
-    if (typeof ctx.on === 'function') ctx.on('dispose', unpatch)
+  } else if (ctx.desktopFiles) {
+    ctx.effect(() => patchDesktopFilesOpen(ctx.desktopFiles, handlers), 'vllmc: desktopFiles open patch')
   }
 
-  if (typeof ctx.on === 'function') {
-    ctx.on('dispose', () => {
+  ctx.effect(
+    () => () => {
       if (typeof dStatus === 'function') void dStatus()
       if (typeof dOpen === 'function') void dOpen()
-    })
-  }
+    },
+    'vllmc: editor-open routes',
+  )
 }

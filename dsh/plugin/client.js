@@ -235,9 +235,9 @@ window.__ModuleLoader__.load({
       const onFocus = () => { void statusStore.refresh() }
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('focus', onFocus)
-        if (typeof ctx.on === 'function') {
-          ctx.on('dispose', () => window.removeEventListener('focus', onFocus))
-        }
+        // `effect`, not `ctx.on('dispose')`: cordis fires no `dispose` event, so a
+        // listener there never runs and the window keeps calling a dead listener.
+        ctx.effect(() => () => window.removeEventListener('focus', onFocus), 'vllmc: window focus refresh')
       }
 
       // 1. Default click-through editor: intercept file opens in `ctx.sidebarRight`
@@ -304,11 +304,7 @@ window.__ModuleLoader__.load({
             else delete sr.openResourceIn
           }
         }
-        if (typeof ctx.effect === 'function') {
-          ctx.effect(() => restore, 'vllmc: sidebarRight default editor')
-        } else if (typeof ctx.on === 'function') {
-          ctx.on('dispose', restore)
-        }
+        ctx.effect(() => restore, 'vllmc: sidebarRight default editor')
       }
 
       // 2. File context menu: "Open in VS Code" (preserving line) & "Open Git Diff in VS Code".
@@ -350,9 +346,7 @@ window.__ModuleLoader__.load({
             ]
           },
         })
-        if (typeof ctx.on === 'function' && typeof reg === 'function') {
-          ctx.on('dispose', reg)
-        }
+        if (typeof reg === 'function') ctx.effect(() => reg, 'vllmc: file context menu')
       }
 
       // 3. Toolbar & deliverable card buttons + context-menu icon.

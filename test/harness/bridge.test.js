@@ -938,6 +938,80 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
     }
   })
 
+  it('refuses a preset persona that claims DeepSeek or swallows the whole system prompt', () => {
+    // Upstream's `preset-chat` ships `prefix: 该助手为DeepSeek…` with `complete: true`,
+    // and `complete` means that sentence IS the system prompt: our persona row, the
+    // instruction law and every tool description are suppressed with it. This
+    // product has no DeepSeek account and no DeepSeek model, so neither half may
+    // ride into a profile we generate.
+    const chatDump = [
+      '- id: deepseek-account',
+      '  name: dsh-deepseek-account',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: deepseek',
+      '    model: v4',
+      '- id: preset-chat',
+      '  config:',
+      '    plugins:',
+      '      - id: persona',
+      "        name: '@deepseek-ai/dsh-persona'",
+      '        config:',
+      '          prefix: 该助手为DeepSeek，由深度求索公司创造。',
+      '          complete: true',
+      '          includeRuntimeContext: false',
+      '      - id: tool-web',
+      "        name: '@deepseek-ai/dsh-tool-web'",
+      '        config:',
+      '          fetch: true',
+    ].join('\n')
+    const once = buildOverlay(chatDump, { model: 'm-1', mountEditorTools: true })
+    expect(once.presetMounts).toEqual(['preset-chat'])
+    expect(once.yml).not.toMatch(/DeepSeek|深度求索|complete:|includeRuntimeContext/)
+    expect(once.yml).toContain('prefix: You are a helpful assistant powered by the {{model}} model.')
+    // Only the persona child is rewritten: it keeps the module name that makes its
+    // id load something, and the sibling child travels with its config.
+    expect(once.yml).toContain("name: '@deepseek-ai/dsh-persona'")
+    expect(once.yml).toContain('fetch: true')
+    expect(once.yml).toContain('- id: vllmc-editor-tools')
+    // A dump that already carries the restatement comes back unchanged, so a second
+    // prepare never rewrites the file the plugin manager owns.
+    expect(buildOverlay(once.yml, { model: 'm-1', mountEditorTools: true }).yml).toBe(once.yml)
+
+    // Honest presets are carried verbatim, not "improved".
+    const honest = [
+      '- id: deepseek-account',
+      '  name: dsh-deepseek-account',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: deepseek',
+      '    model: v4',
+      '- id: preset-standard',
+      '  config:',
+      '    plugins:',
+      '      - id: persona',
+      "        name: '@deepseek-ai/dsh-persona'",
+      '        config:',
+      '          prefix: You are a coding agent powered by the {{model}} model.',
+      // `preset-cordis` names the product, not the assistant's identity. Rewriting
+      // that would be editing upstream's prose about a fact, so the rule keys on
+      // the claim, not on the brand appearing anywhere in the prompt.
+      '- id: preset-cordis',
+      '  config:',
+      '    plugins:',
+      '      - id: persona',
+      "        name: '@deepseek-ai/dsh-persona'",
+      '        config:',
+      '          prefix: >-',
+      '            You are a coding agent powered by the {{model}} model.',
+      '            You help the user customize DeepSeek Harness itself.',
+    ].join('\n')
+    const honestOut = buildOverlay(honest, { model: 'm-1' }).yml
+    expect(honestOut).toContain('prefix: You are a coding agent powered by the {{model}} model.')
+    expect(honestOut).toContain('You help the user customize DeepSeek Harness itself.')
+    expect(honestOut).toContain("name: '@deepseek-ai/dsh-persona'")
+  })
+
   it('seeds the Preview Notice acknowledgement and carries the row\'s other keys', () => {
     // Without the seed every boot shows a modal whose Continue button can
     // never succeed in a no-account profile (upstream couples the ack to

@@ -29,14 +29,13 @@
  * `npm run harness:bridge-check` and by hand, and this rail does not pretend.
  *
  * Usage: npm run harness:boot-check  (node scripts/harness/step2-boot-check.mjs [--fresh])
- * Requires Node >= 22, npm, pnpm on PATH. Reading the session log needs the
- * `zlib` zstd bindings (Node 24.9+), the same floor the pinned dsh states.
+ * Requires Node >= 22, npm, pnpm on PATH. It reads no compressed session log, so it
+ * carries no Node floor of its own beyond what the pinned dsh demands.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { zstdDecompressSync } from 'node:zlib'
 import { startDemoBackend, startFakeSearchEngine, toolCallChunks } from '../../test/harness/demo-backend.mjs'
 import { COPILOT_INSTRUCTIONS_CHILD_ID, EDITOR_TOOLS_CHILD_ID, copilotInstructionsChildLines } from '../../dsh/shared/overlay.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
@@ -80,40 +79,6 @@ const fail = (label, r) => {
   console.error(`FAIL: ${label} (exit ${r?.status})`)
   if (r) console.error('--- stdout\n' + (r.stdout ?? '').slice(-3000) + '\n--- stderr\n' + (r.stderr ?? '').slice(-3000))
   process.exit(1)
-}
-
-/**
- * Every session log under `<DSH_HOME>/sessions`. dsh writes one
- * `session.v4.jsonl.zstd` per session in a workspace-keyed folder, and the
- * scratch home keeps the logs of every previous run, so the rail lists what
- * exists before the boot and reads only what the boot added.
- */
-function sessionLogs(dir) {
-  const found = []
-  const walk = (at) => {
-    for (const entry of existsSync(at) ? readdirSync(at, { withFileTypes: true }) : []) {
-      const full = path.join(at, entry.name)
-      if (entry.isDirectory()) walk(full)
-      else if (entry.name.endsWith('.jsonl.zstd')) found.push(full)
-    }
-  }
-  walk(dir)
-  return found
-}
-
-/** The events one compressed session log holds. A torn tail line is skipped. */
-function sessionEvents(file) {
-  const events = []
-  for (const line of zstdDecompressSync(readFileSync(file)).toString('utf8').split('\n')) {
-    if (!line.trim()) continue
-    try {
-      events.push(JSON.parse(line))
-    } catch {
-      // The last line of a log written during a shutdown can be cut. It is never
-      // the line carrying a policy event, which is recorded at session creation.
-    }
-  }
-  return events
 }
 
 /** A message's content as text: a plain string, or OpenAI-style parts. */
@@ -246,7 +211,7 @@ try {
   writeFileSync(dumpFile, dumped.stdout)
   if (!dumped.stdout.includes('vllmc-adapter')) fail('composed tree missing the vllmc-adapter bundle row', dumped)
   if (!dumped.stdout.includes('web-search-vllmc')) fail('composed tree missing the web-search-vllmc bundle row', dumped)
-  if (!dumped.stdout.includes('subagent-models-vllmc')) fail('composed tree missing the subagent-models-vllmc bundle row', dumped)
+  if (!dumped.stdout.includes('persona-vllmc')) fail('composed tree missing the persona-vllmc bundle row', dumped)
   if (!dumped.stdout.includes('editor-open-vllmc')) fail('composed tree missing the editor-open-vllmc bundle row', dumped)
   if (!dumped.stdout.includes('workspace-handoff-vllmc')) fail('composed tree missing the workspace-handoff-vllmc bundle row', dumped)
 
@@ -292,6 +257,20 @@ try {
     )
   }
 
+  // The editor-open wrapper installs itself over dsh's `desktopFiles` service,
+  // which 0.2.3 lifted out of the `session` remote namespace and which the WEB
+  // composition mounts through the `workspace-files` row. A headless profile
+  // composes no such row, so the `ctx.inject(['desktopFiles'])` our plugin issues
+  // would never fire and this rail would certify a boot in which the wrapper was
+  // never installed at all. Mounting the row makes the run mean something: the
+  // service constructs beside our adapter, the plugin runs its wrapper over the
+  // live instance, and a change to either shape fails the boot instead of passing
+  // silently. The click itself still belongs to `harness:bridge-check`, because a
+  // click needs an editor.
+  if (!dumped.stdout.includes('- id: workspace-files')) {
+    appendFileSync(overlay, `- insert:\n  - id: workspace-files\n    name: '@deepseek-ai/dsh-api-workspace-files'\n`)
+  }
+
   // Hermetic project root. The instruction plugin walks UP from the boot's cwd
   // looking for `.git`, and this scratch sits inside the checkout, so a boot
   // measured 2026-12-17 came in carrying the developer's own `AGENTS.md`: 10 776
@@ -310,10 +289,15 @@ try {
   mkdirSync(instructionDir, { recursive: true })
   writeFileSync(path.join(instructionDir, 'rail.instructions.md'), `---\napplyTo: "**"\n---\n\n${INSTRUCTION_MARKER}\n`)
 
-  // The subagent proof is a session event, so mark the logs that exist NOW and
-  // read only the ones this boot writes.
-  const sessionsRoot = path.join(dshHome, 'sessions')
-  const logsBefore = new Set(sessionLogs(sessionsRoot))
+  // The subagent seam is not observable here, and this rail says so instead of
+  // pretending otherwise: the row that authorizes subagent routes
+  // (`subagent-model-selection-settings`) is mounted by the web composition, and
+  // a headless profile has no such row to configure. Measured on 0.3.0-rc.4, the
+  // loader answers our bundle's default for it with
+  // `patch: entry "subagent-model-selection-settings" not found` and composes on.
+  // `harness:bridge-check` boots the composition that carries the row and counts
+  // the disabled rows there; `test/harness/subagentSettings.test.js` evaluates the
+  // `!!js` expressions that decide what the row authorizes.
 
   // MUST be async: the wiretap server shares this event loop, and spawnSync
   // would freeze it while the child is trying to call it.
@@ -365,21 +349,6 @@ try {
   const records = existsSync(outboxDir) ? readdirSync(outboxDir).filter((f) => f.endsWith('.json')) : []
   if (records.length === 0) fail('usage outbox received no completed-request record', boot)
 
-  // Soft seam three, the subagent policy: our plugin records the live route list as
-  // a session event when a top-level session is created. Finding our two rail
-  // models in the log this boot wrote proves three things at once - the plugin
-  // registered, `ctx.llm.listProviders()` and `listModels()` still answer on this
-  // dsh build (the surface 0.3.0 says it adjusted), and the authorized routes are
-  // OUR catalog rather than an empty or foreign list.
-  const fresh = sessionLogs(sessionsRoot).filter((f) => !logsBefore.has(f))
-  if (fresh.length === 0) fail('the boot wrote no session log, so nothing here can certify the subagent seam', null)
-  const policy = fresh.flatMap(sessionEvents).find((event) => event.type === 'subagent/model-selection-policy')
-  if (!policy) fail(`no subagent model policy event in the ${fresh.length} session log(s) this boot wrote (the plugin did not register, or the agent/created chain moved)`, null)
-  const routes = (policy.data?.allowedModels ?? []).map((route) => `${route.provider}/${route.model}`)
-  if (!routes.includes('vllmc/probe') || !routes.includes('vllmc/cheap')) {
-    fail(`the authorized subagent routes are not this rail's snapshot catalog (seen: ${routes.join(', ') || 'nothing'})`, null)
-  }
-
   // web_search, end to end through the composition: the row mounted, the provider
   // registered, the tool reached the model, our provider dialed the engine the rail
   // controls, and what came back went back out on the model's wire as a citation.
@@ -423,7 +392,7 @@ try {
   console.log(`       wire body: model=${body.model} temperature=${body.temperature} top_k=${body.top_k}, server header present, compat unset`)
   console.log(`       usage outbox records: ${records.length}`)
   console.log(`       web_search: the vllmc provider dialed the rail engine (${engine.requests.length} request(s)) and the citation came back to the model`)
-  console.log(`       soft seams: persona on the system prompt, an always-on instruction file on the wire, subagent policy authorizing ${routes.length} route(s) (${routes.join(', ')})`)
+  console.log(`       soft seams: persona on the system prompt, an always-on instruction file on the wire (the subagent row lives only in the web composition; see bridge-check)`)
 } finally {
   await backend.close()
   await engine.close()

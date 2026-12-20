@@ -19,8 +19,6 @@
       config: {}
     - id: web-search-vllmc
       name: 'dsh-adapter-vllmc/search'
-    - id: subagent-models-vllmc
-      name: 'dsh-adapter-vllmc/subagent-models'
     - id: editor-open-vllmc
       name: 'dsh-adapter-vllmc/editor-open'
     # Its own row for the same reason as the search row: a registry seam that a
@@ -33,10 +31,14 @@
       name: 'dsh-adapter-vllmc/persona'
 
 # Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
-# "Model selection" card: starts ON when any-to-any default is active so users
-# see the live default honestly and can toggle OFF or uncheck models in one
-# click (writing a user override outside our generated block). Removing that
-# user override row hands control back to subagent-models-vllmc.
+# "Model selection" card: starts ON when the any-to-any default is active so users
+# see the live default honestly and can toggle OFF or uncheck models in one click
+# (writing a user override outside our generated block). Since 0.2.3 this row is
+# the whole mechanism - dsh reads it on every delegation call and no longer honors
+# a session-recorded policy - so there is no plugin behind it. A headless profile
+# composes no such row and answers this default with
+# `patch: entry "subagent-model-selection-settings" not found`, which is why the
+# boot rail does not claim the seam.
 - id: subagent-model-selection-settings
   config:
     enabled: !!js >-
