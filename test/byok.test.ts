@@ -176,6 +176,13 @@ describe('startup update page', () => {
       'resources/update.md must open with an updatePage stamp').toBe(true);
   });
 
+  it('names vLLM-Copilot and the installed version in the notice itself', () => {
+    const text = readFileSync(join(import.meta.dirname, '..', 'resources', 'update.md'), 'utf8');
+    const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
+    expect(text.startsWith(`<!-- updatePage: ${pkg.version} -->`)).toBe(true);
+    expect(text).toContain(`This notice comes from the **vLLM-Copilot** extension, version **${pkg.version}**`);
+  });
+
   it('opens the packaged Markdown on a fresh install and does not repeat for that page revision', async () => {
     await run();
     await run();

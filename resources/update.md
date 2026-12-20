@@ -1,6 +1,12 @@
-<!-- updatePage: 1.40.10 -->
+<!-- updatePage: 1.40.11 -->
 
-# DeepSeek Harness moves to 0.3
+# What's new in vLLM-Copilot 1.40.11
+
+This notice comes from the **vLLM-Copilot** extension, version **1.40.11**, installed in this editor.
+
+**Updating the harness?** Earlier releases could leave a retired adapter bundle registered beside the current one. Version 1.40.11 removes that old bundle before installing the current adapter, so dsh 0.3 no longer rejects it as requiring an old dsh-llm version. Your sessions, settings, and other harness installations are left alone.
+
+## DeepSeek Harness moves to 0.3
 
 The optional DeepSeek Harness is now in beta inside vLLM-Copilot. It runs the servers and models from this extension in its own editor view and reports completed requests into the same Dashboard totals. It needs no DeepSeek account or vendor login.
 
@@ -14,4 +20,4 @@ The optional DeepSeek Harness is now in beta inside vLLM-Copilot. It runs the se
 
 **No Copilot?** VSCodium and other compatible editors can run the same extension and harness from Open VSX. Your model servers still do the work. With only your configured models, this extension sends no prompt to GitHub or DeepSeek.
 
-Setup, settings, and privacy details: [README](https://github.com/fuzzifikation/vLLM-Copilot#deepseek-harness) and [harness guide](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness-ui.md).
+Each editor edition installs its own harness home inside that edition's vLLM-Copilot storage. VS Code, VS Code Insiders, and VSCodium therefore update and keep their sessions separately. Setup, settings, and privacy details: [README](https://github.com/fuzzifikation/vLLM-Copilot#deepseek-harness) and [harness guide](https://github.com/fuzzifikation/vLLM-Copilot/blob/main/docs/harness-ui.md).

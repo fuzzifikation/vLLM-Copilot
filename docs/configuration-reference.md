@@ -500,6 +500,8 @@ Or set either form manually on the model entry:
 
 The harness is optional and dormant until you install it from the **DeepSeek Harness** sidebar section. Every key lives under `vllm-copilot.harness.`, and the section title in the Settings editor is **DeepSeek Harness**. The retired bridge's `dsh-bridge.*` settings are not migrated: after the merger, set them here again.
 
+**Each editor edition owns one harness home.** The extension derives `dsh-home` from `context.globalStorageUri`, so VS Code, VS Code Insiders, and VSCodium have separate runtime, profile, sessions, and credentials. The harness process receives that directory as its `DSH_HOME`; a standalone dsh installation and its own home are not touched. This is deliberate isolation: each installed extension build pins and updates its own runtime, and uninstalling one editor's extension cannot remove another's harness or sessions. Two VS Code variants do not share sessions or downloads, and windows of the same edition share the one harness in that edition's home.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `dshVersion` | `""` | Run a specific `@deepseek-ai/dsh` version instead of the certified one in `dsh/dsh.json`. Accepts `latest` or an exact semantic version; anything else is ignored. The certified version is shown in the extension and owned by `dsh/dsh.json`. dsh's semver is decorative, so an uncertified version can change its config rows under us. An exact version other than the certified one cannot load the plugin this build stages, so **Start Harness** names the mismatch and offers to clear the pin instead of booting a harness with no models. **Install or Update Harness…** sets it for you |

@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.40.11
+
+Repairs harness updates for profiles that still carry the retired scoped adapter, and labels the update notice with the extension and version that produced it.
+
+### Fixed
+
+- Updating an older harness profile removes the retired `@fuzzifikation/dsh-adapter-vllmc` bundle before installing the current adapter. Its stale `dsh-llm@0.2.2-rc.5` requirement no longer makes dsh 0.3 skip a bundle that now requires `0.3.0-rc.4`.
+- Adapter update checks compare file contents, so a changed requirement of the same byte length no longer passes as the old copy.
+
+### Changed
+
+- The update notice now names the **vLLM-Copilot** extension and its version in the visible page.
+
 ## v1.40.10
 
 The harness moves to the vendor's 0.3 line, stops competing with its own settings pages, and says what an upgrade will change. Refresh, incomplete-stream, and cost displays now report only what they actually verified.
