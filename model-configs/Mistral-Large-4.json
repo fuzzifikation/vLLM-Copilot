@@ -1,4 +1,4 @@
-// Mistral Large 4 (Mistral AI) — Model configuration
+// Mistral Large 4 (Mistral AI) - Model configuration
 // Source: https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B (released 2026-09)
 // Verified against the model card, chat_template.jinja, config.json and
 // generation_config.json.
@@ -20,11 +20,11 @@
 //     value, so no thinking-off mode exists here.
 //     The effort value is rendered into a [MODEL_SETTINGS] block in the prompt.
 //
-// Sampling: card and generation_config.json agree — temperature=1.0, top_p=0.95
+// Sampling: card and generation_config.json agree - temperature=1.0, top_p=0.95
 // (the card gives one recipe for all three efforts, so they sit in defaultParams).
 //
 // Vision: config.json ships vision_config / image_token_index (Pixtral-style
-// encoder per the card) — imageInput true.
+// encoder per the card) - imageInput true.
 //
 // Token budgets (config.json max_position_embeddings = 1,048,576; card: 1M window):
 //   - ladder [65536, 32768, 16384, 8192]. The head is this extension's output

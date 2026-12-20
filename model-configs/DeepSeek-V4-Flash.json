@@ -1,4 +1,4 @@
-// DeepSeek V4 Flash — Model configuration
+// DeepSeek V4 Flash - Model configuration
 // Current API model version: DeepSeek-V4-Flash-0731
 //   https://api-docs.deepseek.com/quick_start/pricing/#model-details
 //
@@ -18,18 +18,18 @@
 //   - maxOutputTokens ladder [131072, 65536, 32768, 16384] (default 131,072).
 //     The model supports up to 384K output; even 131K leaves ~917K input at
 //     full 1M server context. On smaller serve windows pick a shorter length
-//     in the Output Length dropdown — output + input must fit max_model_len.
+//     in the Output Length dropdown - output + input must fit max_model_len.
 //   - maxInputTokens: auto-computed from server max_model_len
 //
 // Thinking mode:
 //   The server derives thinking on/off from reasoning_effort:
 //     "high"/"max" → enable_thinking=true   
 //     "none"        → enable_thinking=false  (no thinking tokens generated)
-//   No separate "thinking" parameter is needed — reasoning_effort alone suffices.
+//   No separate "thinking" parameter is needed - reasoning_effort alone suffices.
 //
 // DeepSeek API (cloud) reference: https://api-docs.deepseek.com/guides/thinking_mode
 //   temperature/top_p are silently ignored in thinking mode on their API.
-//   This does NOT apply to a self-hosted server — those params DO take effect there.
+//   This does NOT apply to a self-hosted server - those params DO take effect there.
 //
 // Model card sampling recommendations: https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731
 //   "temperature = 1.0, top_p = 0.95 for agentic scenarios, top_p = 1.0 otherwise"

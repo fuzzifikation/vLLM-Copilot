@@ -1,4 +1,4 @@
-// Kimi K3.1 Pro — Model configuration
+// Kimi K3.1 Pro - Model configuration
 // Model card: https://huggingface.co/moonshotai/Kimi-K3.1-Pro
 // API limits:   https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
 // Verified 2026-11-06 against the model card, the API quickstart "Important
@@ -11,7 +11,7 @@
 // MXFP4-weighted / MXFP8-activation (quantization-aware trained), ~1.56 TB on
 // Terminal-Bench 4.0: 65.7, DeepSWE v1.1: 75.5, GPQA-Diamond: 94.2.
 //
-// Thinking: ALWAYS ON — cannot be disabled (the effort vocabulary has no off
+// Thinking: ALWAYS ON - cannot be disabled (the effort vocabulary has no off
 // value). Effort is the top-level `reasoning_effort` request field:
 // "low" | "high" | "max" (default "max"). Unknown values fall back to max.
 //
@@ -35,10 +35,10 @@
 //     max_length agrees)
 //   - The API fixes max_completion_tokens at a 131072 default, settable up
 //     to 1048576; the ladder below adopts that default as its head. Thinking
-//     is always on and eats output budget — on smaller serve windows pick a
+//     is always on and eats output budget - on smaller serve windows pick a
 //     shorter length in the Output Length dropdown.
 //
-// Modes (thinking cannot be turned off — low is the "fast" mode):
+// Modes (thinking cannot be turned off - low is the "fast" mode):
 //   - max:  default, deepest reasoning (card benchmark setting)
 //   - high: balanced depth/latency
 //   - low:  minimal reasoning effort

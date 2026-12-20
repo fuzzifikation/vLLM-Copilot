@@ -1,4 +1,4 @@
-// Kimi K3 — Model configuration
+// Kimi K3 - Model configuration
 // Model card: https://huggingface.co/moonshotai/Kimi-K3
 // API docs:   https://platform.kimi.ai/docs/guide/kimi-k3-quickstart
 // Verified 2026-08-27. Weights are fully open (Kimi K3 License, safetensors).
@@ -7,13 +7,13 @@
 // experts via Stable LatentMoE), Kimi Delta Attention + Gated MLA, native
 // vision (MoonViT-V2), 1,048,576-token context. Natively MXFP4-weighted /
 // MXFP8-activation (quantization-aware trained), ~1.68 TB on disk.
-// Terminal-Bench 2.1: 88.3 — currently the top open coding model.
+// Terminal-Bench 2.1: 88.3 - currently the top open coding model.
 //
-// Thinking: ALWAYS ON — cannot be disabled. Effort is the top-level
+// Thinking: ALWAYS ON - cannot be disabled. Effort is the top-level
 // `reasoning_effort` request field: "low" | "high" | "max" (default "max").
 // Unknown values fall back to max.
 //
-// PRESERVED THINKING (important): K3 is trained in preserved-thinking mode —
+// PRESERVED THINKING (important): K3 is trained in preserved-thinking mode -
 // multi-turn and tool-call requests must return the COMPLETE assistant
 // message, including reasoning content and tool_calls, not just `content`.
 // This extension forwards VS Code's thinking parts back as the `reasoning`
@@ -32,13 +32,13 @@
 //
 // Token budgets:
 //   - Context window: 1,048,576 tokens
-//   - Moonshot API default max_completion_tokens is 131072 (up to 1048576) —
+//   - Moonshot API default max_completion_tokens is 131072 (up to 1048576) -
 //     the ladder below adopts that vendor default as its head: thinking is
 //     always on and eats output budget. At full 1M server context even 131072
 //     leaves ~917K input; on smaller serve windows pick a shorter length in the
 //     Output Length dropdown to hand tokens back to the prompt.
 //
-// Modes (thinking cannot be turned off — low is the "fast" mode):
+// Modes (thinking cannot be turned off - low is the "fast" mode):
 //   - max:  default, deepest reasoning
 //   - high: balanced depth/latency
 //   - low:  minimal reasoning effort

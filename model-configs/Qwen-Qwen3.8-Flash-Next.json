@@ -1,4 +1,4 @@
-// Qwen3.8-Flash-Next — Model configuration
+// Qwen3.8-Flash-Next - Model configuration
 // Source: https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8 (released 2026-08-26)
 // Verified 2026-08-27 against the model card, chat_template.jinja and generation_config.json.
 //
@@ -12,9 +12,9 @@
 // the exact server model id; the preset does not rename it.
 //
 // Chat template parameters (Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — default true; false emits no thinking tokens
+//   - `enable_thinking: true/false` - default true; false emits no thinking tokens
 //     (template appends an empty  block). none IS supported.
-//   - `preserve_thinking: true` — keeps  thinking... blocks in multi-turn history.
+//   - `preserve_thinking: true` - keeps  thinking... blocks in multi-turn history.
 //     Default true for this family; set false to strip historical thinking.
 //
 // Reasoning depth (top-level request param, NOT a chat_template_kwarg):
@@ -31,11 +31,11 @@
 // Token budgets (native 262,144 context):
 //   - The card advertises up to 262K thinking / 131K final tokens, but reserving
 //     that much output would halve usable input (input = context − output).
-//     The maxOutputTokens ladder defaults to 32,768 — ~229K input survives, the
+//     The maxOutputTokens ladder defaults to 32,768 - ~229K input survives, the
 //     operating point Qwen itself benched at. Truncated thinking turns are rare
 //     and recoverable; 16,384 serves direct answers and 8,192 quick exchanges.
 //
-// Longer context via YaRN is a server-side option — deliberately NOT assumed
+// Longer context via YaRN is a server-side option - deliberately NOT assumed
 //   here: static YaRN keeps the scaling factor constant regardless of input
 //   length, which the card warns "potentially impacts performance on shorter
 //   texts". Qwen ran all agentic benchmarks at native 256K without YaRN, so

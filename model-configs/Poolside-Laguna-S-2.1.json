@@ -1,4 +1,4 @@
-// Laguna-S-2.1 — Model configuration
+// Laguna-S-2.1 - Model configuration
 // Source: Poolside model card + release blog post
 // https://huggingface.co/poolside/Laguna-S-2.1
 // https://poolside.ai/blog/introducing-laguna-s-2-1
@@ -11,8 +11,8 @@
 // its exact server model id; the preset does not rename it.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — enables/disables native interleaved reasoning
-//   - `preserve_thinking: true` — keeps <thinking>...</thinking> blocks visible in
+//   - `enable_thinking: true/false` - enables/disables native interleaved reasoning
+//   - `preserve_thinking: true` - keeps <thinking>...</thinking> blocks visible in
 //     multi-turn conversation history. Poolside recommends preserving reasoning
 //     content for agentic coding workflows so the model can see prior reasoning steps.
 //
@@ -20,7 +20,7 @@
 // Keep that entry's id, server and actual server model ID unchanged.
 //
 // Token budgets (262,144-token context):
-//   - maxOutputTokens ladder [65536, 32768, 16384, 8192] — default 65,536
+//   - maxOutputTokens ladder [65536, 32768, 16384, 8192] - default 65,536
 //     because thinking turns routinely run far past 32K (see below); still
 //     leaves ~196K input, matching Poolside's advice to raise the cap for
 //     long-horizon use.
@@ -37,7 +37,7 @@
 // Thinking modes (per Poolside):
 //   - Thinking on: model self-determines reasoning budget.
 //   - "none": direct responses, no reasoning tokens.
-//   - There are NO intermediate effort levels (low/medium/high) — binary on/off only.
+//   - There are NO intermediate effort levels (low/medium/high) - binary on/off only.
 //   - One thinking mode only. A "Think-Code" twin used to sit beside it sending
 //     byte-identical parameters: a second label for one request, not a mode.
 //

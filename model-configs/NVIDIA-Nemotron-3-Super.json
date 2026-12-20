@@ -1,4 +1,4 @@
-// Nemotron-3-Super-120B-A12B (NVIDIA) — Model configuration
+// Nemotron-3-Super-120B-A12B (NVIDIA) - Model configuration
 // Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
 // (released 2026-03). Verified against the model card, chat_template.jinja,
 // config.json and generation_config.json.
@@ -8,18 +8,18 @@
 // deliberately does not assume.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — card: "To disable reasoning, add
+//   - `enable_thinking: true/false` - card: "To disable reasoning, add
 //     enable_thinking=False ... By default, enable_thinking is set to True."
-//   - `low_effort: true` — the card's own reduced-effort call is
+//   - `low_effort: true` - the card's own reduced-effort call is
 //     {"enable_thinking": True, "low_effort": True}. It stays paired with
 //     enable_thinking: true, exactly as documented.
-//   - `force_nonempty_content: true` — card: "For coding agents add the following
+//   - `force_nonempty_content: true` - card: "For coding agents add the following
 //     to the API call - extra_body={\"chat_template_kwargs\":
 //     {\"force_nonempty_content\": True}". Copilot always sends tools and always
 //     looks like a coding agent, so both thinking modes set it.
 //
 // Sampling (card, verbatim): "Use temperature=1.0 and top_p=0.95 across all
-// tasks and serving backends — reasoning, tool calling, and general chat alike."
+// tasks and serving backends - reasoning, tool calling, and general chat alike."
 // One recipe for everything, so every mode carries the same pair. generation_
 // config.json ships the same values.
 //

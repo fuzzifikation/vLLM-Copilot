@@ -1,4 +1,4 @@
-// MiniMax M3.1-Flash — Model configuration
+// MiniMax M3.1-Flash - Model configuration
 // Model card: https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash
 // Verified 2026-11-06 against the model card, config.json (model_type
 // "minimax_m3_vl"), generation_config.json (temp=1.0, top_p=0.95, no top_k)
@@ -12,16 +12,16 @@
 // The "MiniMax-M3.1-Flash" id below substring-matches quant variants; the
 // longer pattern wins over the M3 preset's "MiniMax-M3" for these ids.
 //
-// Thinking — DIFFERENT from M3 (this is why a separate preset exists):
+// Thinking - DIFFERENT from M3 (this is why a separate preset exists):
 // M3's chat_template_kwargs.thinking_mode (enabled/adaptive/disabled) is
 // GONE. The M3.1 template hard-codes adaptive thinking instructions and
 // takes a `reasoning_effort` chat-template variable rendered as an
 // <effort> hint in the system prompt. Card levels: "low" | "medium" |
 // "high" | "xhigh" | "max" (card names no default; benchmarks state none
-// either). Thinking cannot be forced off — the model decides per turn.
+// either). Thinking cannot be forced off - the model decides per turn.
 //
 // Sampling (card, local deployment): temperature = 1.0, top_p = 0.95.
-// No top_k in generation_config.json — do NOT inherit M3's top_k=40.
+// No top_k in generation_config.json - do NOT inherit M3's top_k=40.
 //
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.
@@ -30,7 +30,7 @@
 //   - Context window: 1,048,576 tokens (card). The ladder adopts M3's head of 131072.
 // Pick a shorter Output Length on smaller windows to keep input headroom.
 //
-// Modes (adaptive thinking, effort hint only — deeper = slower):
+// Modes (adaptive thinking, effort hint only - deeper = slower):
 //   - max / xhigh / high / medium / low
 
 {

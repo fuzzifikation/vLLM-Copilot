@@ -1,4 +1,4 @@
-// Hy3 — Model configuration
+// Hy3 - Model configuration
 // Source: Tencent Hy3 model card
 // https://huggingface.co/tencent/Hy3
 // Verified 2026-07-18.
@@ -9,7 +9,7 @@
 // its exact server model id; the preset does not rename it.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `reasoning_effort: "no_think" / "low" / "high"` — controls chain-of-thought depth
+//   - `reasoning_effort: "no_think" / "low" / "high"` - controls chain-of-thought depth
 //     "no_think" (default) = direct response; "high" = deep reasoning
 //
 // To apply manually, merge "config" into an existing model entry.
@@ -17,7 +17,7 @@
 //
 // Token budgets:
 //   - Context window: 262,144 tokens (256K class, vendor-published window)
-//   - maxOutputTokens ladder [32768, 16384, 8192] — default 32,768 (safe for
+//   - maxOutputTokens ladder [32768, 16384, 8192] - default 32,768 (safe for
 //     most queries), 8,192 for quick answers
 //   - maxInputTokens: auto-computed as ~229,376 (context window minus output)
 //   - For complex tasks needing larger output, increase maxOutputTokens in settings

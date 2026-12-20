@@ -1,4 +1,4 @@
-// Qwen3.8-27B — Model configuration
+// Qwen3.8-27B - Model configuration
 // Model card: https://huggingface.co/Qwen/Qwen3.8-27B
 // Verified 2026-11-06 against the released model card, config.json
 // (model_type "qwen3_5") and generation_config.json (temp=1.0, top_p=0.95,
@@ -14,9 +14,9 @@
 // its exact server model id; the preset does not rename it.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — enables/disables reasoning token generation
+//   - `enable_thinking: true/false` - enables/disables reasoning token generation
 //     (thinking is ON by default, can be disabled per request)
-//   - `preserve_thinking: true` — keeps thinking blocks from earlier turns visible
+//   - `preserve_thinking: true` - keeps thinking blocks from earlier turns visible
 //     in multi-turn conversation history. On by default for the Qwen3.8 family.
 //
 // Reasoning depth (Qwen3.8 family control, top-level request param):

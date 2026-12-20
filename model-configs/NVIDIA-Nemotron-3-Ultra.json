@@ -1,4 +1,4 @@
-// Nemotron-3-Ultra-550B-A55B (NVIDIA) — Model configuration
+// Nemotron-3-Ultra-550B-A55B (NVIDIA) - Model configuration
 // Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16
 // (released 2026-06). Verified against the model card, chat_template.jinja,
 // config.json and generation_config.json.
@@ -19,7 +19,7 @@
 //   - `enable_thinking: true` (required with tools) and
 //     `force_nonempty_content: true` (same mandate, and repeated for coding
 //     agents elsewhere in the card).
-//   - `medium_effort: true` — the card's reduced-effort call is
+//   - `medium_effort: true` - the card's reduced-effort call is
 //     {"enable_thinking": True, "medium_effort": True}.
 //
 // Sampling: generation_config.json ships temperature=1.0, top_p=0.95 and the

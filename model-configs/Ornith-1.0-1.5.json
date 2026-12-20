@@ -1,11 +1,11 @@
-// Ornith 1.0 / 1.5 (ornith-ai) — Model configuration
+// Ornith 1.0 / 1.5 (ornith-ai) - Model configuration
 // Source: https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B (+ the 9B, 122B and
 // 397B cards) and the Ornith-1.0 9B / 35B / 397B repos. Verified against each
 // size's config.json, generation_config.json and chat_template.jinja.
 //
 // A coding-agent family (cards report SWE-bench Verified/Pro/Multilingual,
 // DeepSWE, Terminal-Bench 2.1, MCP-Atlas, Toolathlon). Both generations are 2026
-// releases — Ornith-1.0 in June 2026, Ornith-1.5 in August 2026 — and they share
+// releases - Ornith-1.0 in June 2026, Ornith-1.5 in August 2026 - and they share
 // the template's knob set, so one preset serves both.
 //
 // ARCHITECTURE SPLIT, AND WHY "family" IS ABSENT HERE: config.json says
@@ -20,7 +20,7 @@
 // token ids in config.json, so imageInput is true across the family.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — the template only special-cases an
+//   - `enable_thinking: true/false` - the template only special-cases an
 //     explicit false, emitting an empty  block, so thinking is ON by
 //     default.
 //   - There is NO preserve_thinking variable in this template. Do not add one.

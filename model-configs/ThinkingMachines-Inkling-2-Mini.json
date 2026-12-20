@@ -6,9 +6,11 @@
 // weights (26.4B total / 3.4B active per token), model_type "inkling2_loop",
 // text + image input, 1M context. Weights ship NVFP4 + MXFP8.
 //
-// NOTE: Substring matching covers this repo only. An "Inkling" model from
-// another generation is not covered, and should not be: the effort ladder below
-// is this template's own map.
+// NOTE: The broad "Inkling-2" pattern covers Inkling-2-Mini and Inkling-2-Small.
+// Re-checked 2026-12-20: both repos publish a byte-identical chat_template.jinja
+// (6,868 bytes, sha256 53a9035f32559457...), so Small uses this same effort ladder.
+// An "Inkling" model from another generation is not covered and should not be: the map
+// below is this template's own.
 //
 // Thinking control: reasoning_effort as a chat-template kwarg. The template
 // maps names to numbers and writes "Thinking effort level: <n>" into a system

@@ -409,6 +409,7 @@ export const window: {
   createOutputChannel(name: string): OutputChannel;
   createWebviewPanel(viewType: string, title: string, showOptions: ViewColumn, options?: unknown): WebviewPanel;
   showTextDocument(document: unknown, ..._rest: unknown[]): Promise<unknown>;
+  onDidCloseTerminal(listener: (closed: unknown) => unknown): Disposable;
 } = {
   showInformationMessage: () => Promise.resolve(undefined),
   showWarningMessage: () => Promise.resolve(undefined),
@@ -464,6 +465,7 @@ export const window: {
     dispose: () => {},
   }),
   showTextDocument: () => Promise.resolve({}),
+  onDidCloseTerminal: () => ({ dispose: () => {} }),
   createWebviewPanel: (viewType, title) => ({
     viewType,
     title,
