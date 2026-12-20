@@ -502,7 +502,7 @@ The harness is optional and dormant until you install it from the **DeepSeek Har
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `dshVersion` | `""` | Run a specific `@deepseek-ai/dsh` version instead of the certified one in `dsh/dsh.json`. Accepts `latest` or an exact version such as `0.3.0-rc.4`; anything else is ignored. dsh's semver is decorative, so an uncertified version can change its config rows under us. **Install or Update Harness…** sets it for you |
+| `dshVersion` | `""` | Run a specific `@deepseek-ai/dsh` version instead of the certified one in `dsh/dsh.json`. Accepts `latest` or an exact version such as `0.3.0-rc.4`; anything else is ignored. dsh's semver is decorative, so an uncertified version can change its config rows under us. An exact version other than the certified one cannot load the plugin this build stages, so **Start Harness** names the mismatch and offers to clear the pin instead of booting a harness with no models. **Install or Update Harness…** sets it for you |
 | `defaultModelId` | `""` | Registry model id the harness uses by default. Empty uses the first configured model |
 | `titleModel` | `""` | Registry model id for the session-title calls dsh fires per new chat. Empty uses the default model |
 | `titleMaxTokens` | `0` | Output cap for session-title calls. `0` leaves it to the model's own limit |

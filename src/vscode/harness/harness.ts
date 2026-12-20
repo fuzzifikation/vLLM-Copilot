@@ -10,7 +10,7 @@ import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
 import { acquireStartLock, isStartLockHeld } from './start-lock.js'
-import { INSTALL_STAMP_FILE, isDshRuntimeInstalled, isSafeVersionSpec } from './runtime.js'
+import { INSTALL_STAMP_FILE, installedRuntimeVersion, isDshRuntimeInstalled, isExactVersionSpec, isSafeVersionSpec } from './runtime.js'
 import {
   findHarnessProcesses,
   listLiveEditorWindows,
@@ -513,7 +513,7 @@ export async function activateHarness(
 
   // The sidebar section is this extension's own entry point: the pitch until the
   // runtime exists, the harness's command rows from then on.
-  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running)
+  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running, describeUpdateRow)
   context.subscriptions.push(
     harnessTree,
     vscode.window.createTreeView('vllm-copilot.harness', { treeDataProvider: harnessTree }),
@@ -683,6 +683,22 @@ export async function activateHarness(
       channel.show(false)
       channel.info('the lines below are the harness installer speaking (npm, pnpm, dsh), streamed live - silence here means the step is done, not that the window froze')
     },
+    onCompositionWarning: (line) => {
+      // A plugin that refuses to load, or profile rows a new release dropped, used
+      // to be visible only in the log panel. A user who just updated has every
+      // reason to assume the harness came up whole, so the line is quoted rather
+      // than paraphrased: it names the plugin and the two versions, which is also
+      // what an issue report needs.
+      logger.warn(`harness composition: ${line}`)
+      void vscode.window
+        .showWarningMessage(
+          `The harness reported a composition problem and kept starting: ${line}. Sessions and settings are untouched.`,
+          'Show Log',
+        )
+        .then((choice) => {
+          if (choice === 'Show Log') void output?.show()
+        })
+    },
     onUnexpectedExit: (info) => {
       render()
       // The URL died with the server; a tab nobody can serve is tomorrow's
@@ -723,6 +739,41 @@ export async function activateHarness(
       const message = (err as Error).message
       logger.error(`the bundled dsh pin is unreadable: ${message}`)
       throw new Error(`cannot start the harness: the certified dsh pin in dsh/dsh.json is unreadable (${message}); refusing to fall back to an uncertified "latest"`)
+    }
+  }
+
+  /**
+   * A hand-pinned exact dsh version that the plugin this build stages will not load
+   * on, or nothing. That plugin declares the exact dsh it was certified against in
+   * its own manifest and dsh's plugin manager refuses any other, so a pin kept
+   * across an extension upgrade is a harness with no model catalog. An unreadable
+   * pin answers `undefined` here and is reported by the start itself.
+   */
+  function stalePinnedVersion(): { target: string; certified: string } | undefined {
+    const target = readBridgeSettings().dshVersion
+    if (!isExactVersionSpec(target)) return undefined
+    try {
+      const certified = readBundledPin()
+      return target === certified ? undefined : { target, certified }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The Install or Update row's description: what is on disk, against what this
+   * build certifies. The panel carried no harness version at all, so the one number
+   * a user needs before deciding to click was only in Show Status or in the log of a
+   * download already under way.
+   */
+  function describeUpdateRow(): string | undefined {
+    const installed = installedRuntimeVersion(paths.runtime)
+    if (!installed) return undefined
+    try {
+      const certified = readBundledPin()
+      return installed === certified ? `dsh ${installed}` : `dsh ${installed} installed, ${certified} certified`
+    } catch {
+      return `dsh ${installed}`
     }
   }
 
@@ -1136,6 +1187,26 @@ export async function activateHarness(
       announceMissingPrereqs(missing, 'start')
       return undefined
     }
+    // A version pinned by hand survives an extension update, and this build stages
+    // a plugin that dsh loads only on the release it was certified against. Booting
+    // the pinned version anyway leaves a harness with no model catalog and one line
+    // of explanation in the log, so the mismatch is named while it is still cheap
+    // to answer. `latest` is not named: it floats, and the picker already says an
+    // uncertified release can change the rows under us.
+    const pinned = stalePinnedVersion()
+    if (pinned) {
+      const choice = await vscode.window.showWarningMessage(
+        `The harness is pinned to dsh ${pinned.target}, and the plugin this build stages loads only on the certified ${pinned.certified}. The pinned version would start with no models.`,
+        `Use ${pinned.certified}`,
+        `Start ${pinned.target} anyway`,
+      )
+      if (choice === undefined) return undefined
+      if (choice === `Use ${pinned.certified}`) {
+        await vscode.workspace
+          .getConfiguration('vllm-copilot.harness')
+          .update('dshVersion', '', vscode.ConfigurationTarget.Global)
+      }
+    }
     // Best effort: a harness whose control channel failed to start still
     // runs; its agent simply never sees the editor tools (the MCP client
     // cannot dial a dead endpoint and mounts nothing).
@@ -1179,6 +1250,12 @@ export async function activateHarness(
     // The failure is reported here, never escaped: the settings timer has no
     // caller to receive a rejection, and a palette click that quietly reverts
     // the pill teaches users that buttons lie.
+    // A restart can install: the version picker clears the install stamp and the
+    // drain-restart's prepare re-runs npm under this path, not under
+    // withInstallProgress. Without the reset the flag stays true from the last
+    // install this window showed, and a dsh update downloads for minutes into a
+    // panel nobody opened.
+    installLogRevealed = false
     starting = (async () => {
       try {
         const result = await bridge.restart()
@@ -1324,16 +1401,6 @@ export async function activateHarness(
     }),
   )
 
-  /** The dsh version sitting in the runtime directory, read from its own manifest. */
-  function installedDshVersion(): string | undefined {
-    try {
-      const marker = path.join(paths.runtime, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
-      return String((JSON.parse(readFileSync(marker, 'utf8')) as { version?: string }).version ?? '') || undefined
-    } catch {
-      return undefined
-    }
-  }
-
   /**
    * Usage records waiting to be ingested. A dormant install has no outbox at
    * all - the tree only exists once the harness has been installed - so a
@@ -1386,7 +1453,7 @@ export async function activateHarness(
     }
     const cfg = vscode.workspace.getConfiguration('vllm-copilot.harness')
     const currentSpec = (cfg.get<string>('dshVersion') ?? '').trim()
-    const installed = installedDshVersion()
+    const installed = installedRuntimeVersion(paths.runtime)
     const targetName = (spec: string): string => (spec === '' ? `certified ${pin}` : spec)
     type Target = vscode.QuickPickItem & { spec?: string; repair?: boolean }
     const items: Target[] = [
@@ -1399,12 +1466,13 @@ export async function activateHarness(
       {
         label: '$(rocket) Latest from npm (experimental)',
         description: currentSpec === 'latest' ? 'current choice' : undefined,
-        detail: "dsh's semver is decorative: an uncertified release can change its config rows under vLLM-Copilot.",
+        detail:
+          "dsh's semver is decorative: an uncertified release can change its config rows under vLLM-Copilot, and one newer than the certified build can refuse the plugin this build stages, which leaves the harness with no models.",
         spec: 'latest',
       },
       {
         label: '$(tag) An exact version…',
-        detail: 'Pin a specific release, e.g. to retest one vLLM-Copilot does not certify.',
+        detail: `Pin a specific release, e.g. to retest one vLLM-Copilot does not certify. Only ${pin} loads the plugin this build stages.`,
       },
     ]
     if (installed) {
@@ -1427,7 +1495,7 @@ export async function activateHarness(
       const typed = await vscode.window.showInputBox({
         title: `Exact @deepseek-ai/dsh version (the certified one is ${pin})`,
         value: pin,
-        validateInput: (value) => (isSafeVersionSpec(value.trim()) ? undefined : 'Enter "latest" or an exact version like 0.2.0-rc.2'),
+        validateInput: (value) => (isSafeVersionSpec(value.trim()) ? undefined : `Enter "latest" or an exact version like ${pin}`),
         ignoreFocusOut: true,
       })
       if (typed === undefined) return

@@ -445,6 +445,9 @@ export async function probeHarness(url: string, timeoutMs = 1500): Promise<boole
  * start fails like the harness never reported one. */
 const URL_LINE = /dsh web:\s*(http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/\S*)?)/
 
+/** dsh's own words for a composition that is not the one it was handed. */
+const COMPOSITION_WARNING = /entries did not activate|is incompatible with dsh/
+
 /** The token authenticates the harness UI, so it never goes near a log. */
 export function redactUrl(url: string): string {
   try {
@@ -468,6 +471,13 @@ export interface SupervisorOptions {
    */
   dshVersion: string | (() => string)
   log: SupervisorLog
+  /**
+   * One line the harness said about its own composition that a user can act on: a
+   * plugin that refuses to load, or profile rows that no longer activate. Fired at
+   * most once per boot, because a boot that repeats the warning should repeat it in
+   * the log and not in the window.
+   */
+  onCompositionWarning?(line: string): void
   /** Fired when the process exits without `stop()` having been called. */
   onUnexpectedExit?(info: { code: number | null; signal: string | null }): void
   urlTimeoutMs?: number
@@ -688,6 +698,7 @@ export class Supervisor {
         clearTimeout(timer)
         reject(err)
       }
+      let compositionWarned = false
       const settle = (line: string, source: 'stdout' | 'stderr'): void => {
         this.tail = `${this.tail}${line}\n`.slice(-8000)
         // Mirror EVERY line at debug: launcher boot chatter, plugin activation
@@ -706,6 +717,16 @@ export class Supervisor {
           return
         }
         if (source === 'stderr' && /\b(error|Error:)\b/.test(line)) o.log.warn(line.trim())
+        // Two sentences dsh says when the composition it was handed is not the one
+        // it expected, both measured in a real boot: `dsh: warning: 2 entries did
+        // not activate` and `Plugin <x> is incompatible with dsh <version>`. Each
+        // one is a plugin or a profile row the user has that silently does nothing,
+        // which is exactly the case a version change produces and the log panel is
+        // the only place it used to appear.
+        if (source === 'stderr' && !compositionWarned && COMPOSITION_WARNING.test(line)) {
+          compositionWarned = true
+          o.onCompositionWarning?.(line.trim())
+        }
       }
       const streamStates = {
         stdout: { file: stdoutLog, offset: 0, buffer: '', decoder: new StringDecoder('utf8') },

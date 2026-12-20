@@ -17,7 +17,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSyn
 import path from 'node:path'
 import { resolveServedModels, writeCaptureConsent } from '../../core/index.js'
 import type { ExternalRequestOutcome, ExternalRequestRecord, ModelConfig, ServerEntry } from '../../core/index.js'
-import { ensureDshRuntime, type DshRuntime } from './runtime.js'
+import { ensureDshRuntime, installedRuntimeVersion, isExactVersionSpec, type DshRuntime } from './runtime.js'
 import { ensureAdapterInstalled, ensureProfile, requireDsh } from './dsh-cli.js'
 import { buildSnapshot, harnessRecordingFileFor, type AuxChoice, type ServedVerdict } from './snapshot.js'
 import { writeSnapshot } from './snapshot-writer.js'
@@ -136,6 +136,12 @@ export interface BridgeDeps {
    * never disturbs the user's view.
    */
   onInstallerOutput?(): void
+  /**
+   * The harness said something about its own composition that leaves a plugin or a
+   * profile row doing nothing (a plugin built for another dsh, rows a newer release
+   * dropped). Once per boot, and the editor decides whether the user hears it.
+   */
+  onCompositionWarning?(line: string): void
   onUnexpectedExit?(info: { code: number | null; signal: string | null }): void
 }
 
@@ -217,6 +223,7 @@ export class Bridge {
       activeDir: deps.paths.active,
       dshVersion: deps.dshVersion,
       log: deps.log,
+      onCompositionWarning: (line) => deps.onCompositionWarning?.(line),
       onUnexpectedExit: (info) => deps.onUnexpectedExit?.(info),
       env: (): Record<string, string> => {
         const ep = deps.controlEndpoint?.()
@@ -255,6 +262,14 @@ export class Bridge {
   /** Installed dsh launcher, installing the package on first use. Awaited: a cold install must not block the event loop. */
   private async runtime(): Promise<DshRuntime> {
     const version = typeof this.deps.dshVersion === 'function' ? this.deps.dshVersion() : this.deps.dshVersion
+    // An extension update moves the certified version, and the exact-match rule
+    // below then wipes the runtime tree and downloads another release. That is
+    // minutes of npm the user did not ask for by name, so the card says what it is
+    // doing rather than calling everything `preparing the harness`.
+    const installed = installedRuntimeVersion(this.deps.paths.runtime)
+    if (installed && isExactVersionSpec(version) && installed !== version) {
+      this.deps.progress?.(`updating the harness runtime from ${installed} to ${version}`)
+    }
     return ensureDshRuntime({
       runtimeDir: this.deps.paths.runtime,
       version,
@@ -494,9 +509,17 @@ export class Bridge {
     // bind once would otherwise boot a harness with no editor tools forever.
     // Only a caller with no editor at all (the rails) omits the hook and skips.
     const mountEditorTools = this.deps.controlEndpoint !== undefined
+    const installed = this.installedPackages(runtime)
     const result = overlay.buildOverlay(dump, {
       provider: 'vllmc',
       model: snapshot.defaultModelId,
+      // Restated preset children must name packages THIS runtime holds. The
+      // mount feeds its own previous output back through the dump, so a child
+      // a runtime swap removed would echo forever - and since 0.3 validates
+      // every preset child at session creation, one dead name kills every New
+      // Session with `agent-preset/invalid: ... never started`. The measured
+      // 0.2-to-0.3 incident: `tool-office`, replaced upstream by `office-kit`.
+      isInstalled: (name) => installed.has(name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]),
       // The dump carries whatever thinking level the user last picked for
       // whatever model the harness aimed at then. The row is about to name THIS
       // model, so only this model's own modes may travel into it.
@@ -518,6 +541,12 @@ export class Bridge {
       `patch layer regenerated: ${result.disabled} rows disabled, default model "${snapshot.wireLabel}", ` +
         (mountEditorTools ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (this caller has no editor)'),
     )
+    // Each dropped name is a package a runtime swap removed while the profile's
+    // patch kept quoting it. The line says which preset it haunted, which is
+    // exactly what an `agent-preset/invalid` report needs.
+    for (const child of result.staleChildren) {
+      this.deps.log.warn(`dropped stale preset child "${child.id}" (${child.name}) from ${child.row}: ${child.name} is not installed on dsh ${runtime.version}`)
+    }
     // The invisible half of aiming a default model. Without the drop the user
     // meets the stale level as their first message of every new session:
     // `does not support reasoning effort "high"`, with a mode to pick by hand.
@@ -530,6 +559,37 @@ export class Bridge {
     // A module namespace object is frozen, so the row count travels beside it
     // rather than being stamped onto it.
     return { ...overlay, disabled: result.disabled }
+  }
+
+  /**
+   * Every package directory the installed trees hold: the npm runtime (where
+   * dsh and its bundles live) and the profile's pnpm tree (where the plugin
+   * manager installs what the user adds inside dsh itself). Root names only -
+   * a submodule spec like `dsh-adapter-vllmc/editor-tools` resolves through
+   * its package. Unreadable trees contribute nothing; the runtime tree is
+   * always present by the time prepare reaches the overlay.
+   */
+  private installedPackages(runtime: DshRuntime): Set<string> {
+    const names = new Set<string>()
+    for (const modules of [path.join(runtime.dir, 'node_modules'), this.deps.paths.profileModules]) {
+      try {
+        for (const entry of readdirSync(modules, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.name === '.pnpm') continue
+          if (entry.name.startsWith('@')) {
+            try {
+              for (const sub of readdirSync(path.join(modules, entry.name), { withFileTypes: true })) {
+                if (sub.isDirectory()) names.add(`${entry.name}/${sub.name}`)
+              }
+            } catch {
+              /* half-written scope dir: the packages it lacks simply fail to resolve */
+            }
+          } else names.add(entry.name)
+        }
+      } catch {
+        /* tree absent: nothing from it resolves */
+      }
+    }
+    return names
   }
 
   /**

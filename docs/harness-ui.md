@@ -68,7 +68,7 @@ The harness settings that decide how the surface behaves. Every `vllm-copilot.ha
 | `logLevel` | `info` | `debug` mirrors harness chatter into the **DeepSeek Harness** output channel |
 | `personalityFile` | `""` | session-wide persona template (`{ meta, prefix?, suffix?, replaceIdentity? }`), applied natively to every provider; a `{ meta, rules }` find/replace file stays a dormant `vllmc`-only escape hatch; empty = upstream prompt untouched; persona or file change → draining restart, rules-file content edits → next request |
 | `captureSystemMessages` | `false` | recording on/off; never restarts anything - the marker is re-read per request, so OFF bites immediately |
-| `openFilesInEditor` | `code` | default editor click routing (`code` / `all` / `off`); next click, never restarts; `off` keeps explicit buttons/menus |
+| `openFilesInEditor` | `code` | default editor click routing (`code` / `all` / `off`); next click, never restarts; `off` keeps explicit buttons/menus, and the harness's own open gestures honor the same live mode |
 
 ## Feel invariants (regressions of these are bugs, not preferences)
 1. No browser chrome is ever visible in panel mode, including on reload, restart, and revival.
@@ -79,6 +79,7 @@ The harness settings that decide how the surface behaves. Every `vllm-copilot.ha
 6. Every failure mode tells the truth in words a user can act on (waiting card, fallback notice, honest stopped state).
 7. Recording consent is the marker, the whole marker and nothing but the marker: it must read exactly `on`, everything else means off, and **OFF cancels every queued, not-yet-committed write on the spot** - a user is never made to wait out a 120 s drain to stop the pen (files already on disk stay). Starting refuses to launch when the marker cannot be written, activation re-asserts it from the setting, and a toggle command never announces success before the marker agrees.
 8. A file clicked in the harness never covers the harness view, never spawns a separate VS Code instance, and never opens as a throwaway preview tab that replaces the previous file.
+9. A version change is never a surprise and a partial harness is never a silence: the **Install or Update…** row states what is installed against what this build certifies, a start that is about to replace the runtime says so in its progress card, a hand-pinned version this build's plugin refuses is named before the boot rather than after the empty model list, and a plugin or profile row dsh refused to activate arrives as a notice, not as a line only the output panel saw.
 
 ## Known edges (documented, owned)
 - Session deep links do not exist upstream (docs/harness-upstream-issues.md entry 3): per-session tabs and "open this chat" from outside are blocked on it; per-view titles work around it and stay correct after restarts.

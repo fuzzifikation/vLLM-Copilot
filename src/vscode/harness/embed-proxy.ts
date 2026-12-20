@@ -32,9 +32,13 @@
  * never leave the extension host. The door is a stable loopback port, which
  * is the SAME trust domain the harness itself publishes (any loopback process
  * can already read the token from the pid record); the proxy adds no new
- * exposure, and strips nothing from the harness's own request checks — Host
- * and Origin are rewritten to the harness's own origin, which is exactly
- * what its loopback trust check expects. In a remote window the panel's
+ * exposure, and rewrites the harness's own request checks into the truth of
+ * the proxied exchange — Host and Origin become the harness's own origin,
+ * which is exactly what its loopback trust check expects, and the shell's
+ * `Sec-Fetch-Site: cross-site` word is dropped at this boundary because our
+ * gate has already judged it and the rewritten request IS same-origin (dsh
+ * 0.3.0 403s any forwarded cross-site marker, which rendered the panel as
+ * the bare word "forbidden"). In a remote window the panel's
  * Chromium sits on the CLIENT and reaches this loopback only through the
  * workbench's port forwarding; `allowOrigin` registers the forwarded origin
  * the extension resolved via asExternalUri, so panel traffic keeps its
@@ -337,7 +341,14 @@ export class EmbedProxy {
       // jar; hop-by-hop and browser-identity headers are ours to manage.
       // accept-encoding is dropped so the HTML injection below always sees text,
       // never gzip bytes it must not touch.
-      if (['host', 'origin', 'referer', 'cookie', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'accept-encoding', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-extensions'].includes(lower)) continue
+      // sec-fetch-site is dropped, not forwarded: the webview shell's iframe
+      // navigation arrives cross-site (vscode-webview:// -> loopback), our own
+      // gate above has already judged it, and dsh 0.3.0's source policy
+      // (isTrustedApiRequest) 403s any cross-site marker it sees — the panel
+      // would render the bare word "forbidden" as its whole page. After the
+      // Host/Origin rewrite below, the forwarded request IS the harness's own
+      // origin; forwarding the shell's cross-site word would be the lie.
+      if (['host', 'origin', 'referer', 'cookie', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'accept-encoding', 'sec-fetch-site', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-extensions'].includes(lower)) continue
       headers[lower] = v as string | string[]
     }
     headers['host'] = target.host
@@ -433,7 +444,9 @@ export class EmbedProxy {
       for (const [k, v] of Object.entries(req.headers)) {
         const lower = k.toLowerCase()
         if (v === undefined) continue
-        if (['host', 'origin', 'cookie'].includes(lower)) continue
+        // Same law as the HTTP path: our gate has judged sec-fetch-site, the
+        // harness must not re-judge the shell's cross-site word on the rewrite.
+        if (['host', 'origin', 'cookie', 'sec-fetch-site'].includes(lower)) continue
         const value = Array.isArray(v) ? v.join(', ') : v
         lines.push(`${k}: ${value}`)
       }

@@ -25,17 +25,26 @@ export interface OverlayModule {
      * control URL and no bearer token ever reaches `cordis.patch.yml`.
      */
     mountEditorTools?: boolean
+    /**
+     * Full package name -> installed truth. Restated preset children it rejects
+     * are dropped instead of echoing through every regenerate; see
+     * `dropUnresolvableChildLines` in `dsh/shared/overlay.mjs`.
+     */
+    isInstalled?: (name: string) => boolean
   }): {
     yml: string
     disabled: number
     skipped: string[]
     presetMounts: string[]
+    /** Preset children dropped as unresolvable, with the preset row that carried them. */
+    staleChildren: Array<{ row: string; id: string; name: string }>
     provider: string
     model: string
     effort?: string
     effortDropped?: string
   }
   stripManagedChildLines(cfgLines: string[]): string[]
+  dropUnresolvableChildLines(cfgLines: string[], isInstalled: (name: string) => boolean): { lines: string[]; dropped: Array<{ id: string; name: string }> }
   mergePatchLayer(existing: string, overlayYml: string): string
   PATCH_LAYER_START: string
   PATCH_LAYER_END: string

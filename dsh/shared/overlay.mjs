@@ -260,6 +260,59 @@ export function stripManagedChildLines(cfgLines) {
   return out
 }
 
+/**
+ * Drop preset child entries whose `name:` names a package nothing installs.
+ *
+ * This is the echo-loop cure, and the loop is the reason it must exist: the
+ * mount restates each preset's whole child list from `--dump-config`, the dump
+ * composes the profile's own patch, and the patch carries the previous
+ * generation's restatement. A child therefore survives every regeneration by
+ * quoting itself, long after the runtime swap removed its package. That is not
+ * cosmetic: dsh 0.3 validates every preset child at session creation, so one
+ * dead name (`tool-office`, removed in 0.3 in favour of `office-kit`) makes
+ * every New Session die with `agent-preset/invalid: ... never started` while
+ * the harness itself boots happily. The measured incident, 2026-12-19.
+ *
+ * Conservative by construction: only an entry with a readable scalar `name:`
+ * that `isInstalled` rejects is dropped. Id-only overrides (they name a child
+ * that exists), virtual group nodes (`cordis:group`, no package at all) and
+ * any scalar this parser cannot read all survive verbatim.
+ *
+ * @param cfgLines one preset row's config lines, as carried by the mount
+ * @param isInstalled full package name -> whether the runtime or the profile tree holds it
+ * @returns {{lines: string[], dropped: Array<{id: string, name: string}>}}
+ */
+export function dropUnresolvableChildLines(cfgLines, isInstalled) {
+  const out = []
+  const dropped = []
+  for (let i = 0; i < cfgLines.length; i++) {
+    const m = cfgLines[i].match(/^(\s*)- id: '?(\w[\w.@-]*)'?\s*$/)
+    if (!m) {
+      out.push(cfgLines[i])
+      continue
+    }
+    const indent = m[1].length
+    let end = i + 1
+    for (; end < cfgLines.length; end++) {
+      const line = cfgLines[end]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length > indent) continue
+      break
+    }
+    const block = cfgLines.slice(i, end)
+    const nameLine = block.slice(1).find((l) => /^\s+name:\s*\S/.test(l))
+    const name = nameLine === undefined ? undefined : yamlScalar(nameLine.match(/^\s*name:\s*(\S.*)$/)[1])
+    if (name !== undefined && !name.includes(':') && !isInstalled(name)) {
+      dropped.push({ id: m[2], name })
+      i = end - 1
+      continue
+    }
+    out.push(...block)
+    i = end - 1
+  }
+  return { lines: out, dropped }
+}
+
 /** The identity a preset persona gets when it claims the assistant IS DeepSeek. */
 const HONEST_PRESET_PERSONA = 'You are a helpful assistant powered by the {{model}} model.'
 
@@ -412,8 +465,12 @@ export function rowConfigLines(dumpText, rowId) {
  *   tool-bearing preset; omit to compose a harness without editor tools
  *   (rails, headless prepares). The child finds its window in the editor
  *   phonebook at runtime, so no address and no token is ever written here.
+ * @param opts.isInstalled full package name -> installed truth (see
+ *   `dropUnresolvableChildLines`); omit only where the profile is always fresh
+ *   against the current runtime (the rails' scratch homes), because without it
+ *   a preset child removed by a runtime swap echoes through every regenerate.
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -479,6 +536,7 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
   // fresh, never skipped.
   const mountTools = Boolean(mountEditorTools)
   const presetMounts = []
+  const staleChildren = []
   if (!mountTools) {
     skipped.push('editor tools not mounted: this caller has no editor (headless prepare)')
   }
@@ -487,7 +545,15 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
       if (mountTools) skipped.push(`${row} (editor tools not mounted: preset absent)`)
       continue
     }
-    const cfg = sanitizePresetPersonaLines(stripManagedChildLines(rowConfigLines(dumpText, row)))
+    let cfg = sanitizePresetPersonaLines(stripManagedChildLines(rowConfigLines(dumpText, row)))
+    if (isInstalled) {
+      // Break the echo: a child whose package no install provides would
+      // restate itself forever and, since 0.3's preset validation, kill every
+      // session on this preset. Logged by the caller, which knows the versions.
+      const kept = dropUnresolvableChildLines(cfg, isInstalled)
+      cfg = kept.lines
+      for (const d of kept.dropped) staleChildren.push({ row, ...d })
+    }
     const at = cfg.findIndex((l) => /^\s{4}plugins:\s*$/.test(l))
     if (at === -1) {
       if (mountTools) skipped.push(`${row} (editor tools not mounted: no plugins list)`)
@@ -507,6 +573,7 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
     disabled,
     skipped,
     presetMounts,
+    staleChildren,
     provider,
     model,
     ...level.effort === undefined ? {} : { effort: level.effort },

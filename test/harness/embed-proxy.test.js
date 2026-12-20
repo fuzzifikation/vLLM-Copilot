@@ -18,7 +18,7 @@ const log = { info() {}, warn() {}, debug() {} }
 function fakeHarness() {
   const seen = []
   const server = createServer((req, res) => {
-    seen.push({ url: req.url, cookie: req.headers.cookie })
+    seen.push({ url: req.url, cookie: req.headers.cookie, site: req.headers['sec-fetch-site'] })
     if (req.url === '/?token=***') {
       res.writeHead(303, { location: '/home' })
       res.end()
@@ -76,6 +76,12 @@ it('the embed proxy gate refuses foreign browser traffic and keeps every panel r
       headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' },
     })
     expect(r.status).toBe(200)
+    // And the word "cross-site" stops at this proxy. dsh 0.3.0's source policy
+    // 403s any request whose Sec-Fetch-Site says cross-site, so forwarding the
+    // shell's marker rendered the whole panel as the bare word "forbidden".
+    // The gate above has already judged the header; the harness must not
+    // re-judge a browser identity the Host/Origin rewrite just replaced.
+    expect(harness.seen.every((s) => s.site === undefined)).toBe(true)
 
     // Drive-by, shape one: a page on another origin pointing an <img> at the jar.
     r = await fetch(`${addr}/api/turn`, {

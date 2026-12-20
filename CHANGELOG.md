@@ -2,7 +2,11 @@
 
 ## v1.40.10
 
-The harness install stopped judging machines it cannot be right about. One prerequisite in that check was a verdict about a version number rather than a missing tool, and it was the least informed opinion in the chain - the vendor of the thing being installed treats that number as advice. The release also moves the harness onto the vendor's 0.3 line, which is where every upstream fix of the past month lives.
+The harness install stopped judging machines it cannot be right about. One prerequisite in that check was a verdict about a version number rather than a missing tool, and it was the least informed opinion in the chain - the vendor of the thing being installed treats that number as advice. The release also moves the harness onto the vendor's 0.3 line, which is where every upstream fix of the past month lives. Moving a running harness onto a new line is itself an event a user should be able to see coming, so the four places that upgrade used to be silent now say what they are doing.
+
+### Added
+
+- **The harness upgrade says what it is changing.** Installing this build over a running harness moves the harness runtime to another version, and that used to be invisible until it was happening. Four changes: the sidebar's **Install or Update…** row carries the versions (`dsh 0.2.2-rc.5 installed, 0.3.0-rc.4 certified`, or just `dsh 0.3.0-rc.4` when there is nothing to bring current), so the number is readable before a click rather than only in **Show Harness Status**; a start that is about to replace the runtime names both versions in its progress card instead of calling every download "preparing the harness"; a version you put into `vllm-copilot.harness.dshVersion` by hand survives the update, and since this build stages a plugin that dsh loads only on the release it was certified against, such a pin used to boot a harness with no model catalog and one line of explanation in the log, so the start now stops and asks, with a button that clears the pin for you; and a plugin dsh refuses to load, or the profile rows it reports as not activating, arrive as a notification with a **Show Log** button rather than as a line only the output panel ever saw. The version picker also quotes the certified version in its input prompt now, where it quoted one from a past release.
 
 ### Fixed
 

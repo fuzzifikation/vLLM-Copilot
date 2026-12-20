@@ -923,6 +923,53 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
     expect(yml).toContain('provider: "vllmc"')
   })
 
+  it('drops a preset child whose package the runtime swap removed (the echo-loop cure)', () => {
+    // Measured 2026-12-19 on the 0.2-to-0.3 adoption: 0.3 removed
+    // `dsh-tool-office` (upstream `office-kit` replaced it), but the mount
+    // restates children from the dump, the dump composes the patch, and the
+    // patch carries the previous restatement - so the dead name echoed through
+    // every regenerate. dsh 0.3 validates each preset child when a session is
+    // created, so the harness booted happily while every New Session died with
+    // `agent-preset/invalid: tool-office (@deepseek-ai/dsh-tool-office): never started`.
+    const swapDump = [
+      '- id: deepseek-account',
+      '  name: dsh-deepseek-account',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: deepseek',
+      '    model: v4',
+      '- id: preset-standard',
+      '  config:',
+      '    plugins:',
+      "      - id: planning",
+      "        name: 'cordis:group'",
+      '      - id: tool-office',
+      "        name: '@deepseek-ai/dsh-tool-office'",
+      '      - id: tool-web',
+      "        name: '@deepseek-ai/dsh-tool-web'",
+      '        config:',
+      '          fetch: true',
+    ].join('\n')
+    const isInstalled = (name) => name !== '@deepseek-ai/dsh-tool-office'
+    const once = buildOverlay(swapDump, { model: 'm-1', mountEditorTools: true, isInstalled })
+    expect(once.staleChildren).toEqual([{ row: 'preset-standard', id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' }])
+    expect(once.yml).not.toContain('tool-office')
+    // Conservative survivors: the virtual group node (an id naming no package)
+    // and the sibling child with its whole config block.
+    expect(once.yml).toContain("name: 'cordis:group'")
+    expect(once.yml).toContain('- id: tool-web')
+    expect(once.yml).toContain('fetch: true')
+    expect(once.yml).toContain('- id: vllmc-editor-tools')
+    // Fixed point: the regenerated layer hands the dump no dead name, so the
+    // next prepare finds nothing to drop and never rewrites the file again.
+    const twice = buildOverlay(once.yml, { model: 'm-1', mountEditorTools: true, isInstalled })
+    expect(twice.staleChildren).toEqual([])
+    expect(twice.yml).toBe(once.yml)
+    // Without the predicate (the rails, whose profile is always freshly
+    // scaffolded against the current runtime) behavior is byte-for-byte the old.
+    expect(buildOverlay(swapDump, { model: 'm-1', mountEditorTools: true }).yml).toContain('tool-office')
+  })
+
   it('carries no URL, no port and no bearer token anywhere in the generated layer', () => {
     // The whole point of the phonebook. A generated profile that names one
     // window's loopback address is a profile whose editor belongs to whichever
@@ -1588,6 +1635,34 @@ describe('supervisor lifecycle around window close', () => {
       ...overrides,
     })
   }
+
+  it('turns a composition complaint on the harness stderr into exactly one notice', async () => {
+    // Named breakage at a version change, both sentences measured in real boots: a
+    // profile row that no longer activates, and a plugin built for another dsh that
+    // its plugin manager refuses. Either way the harness keeps running with that
+    // piece missing, and until now the only place a user could read it was the log
+    // panel, in a boot that looked from the outside like a success.
+    writeFileSync(
+      join(dir, 'loud-launcher.js'),
+      [
+        "console.error('dsh: warning: 2 entries did not activate')",
+        "console.error('Plugin dsh-adapter-vllmc@0.0.5 is incompatible with dsh 0.3.0-rc.4')",
+        "console.log('dsh web: http://127.0.0.1:59997/?token=fake')",
+        'setInterval(() => {}, 1000)',
+        '',
+      ].join('\n'),
+    )
+    const heard = []
+    const supervisor = fakeSupervisor({
+      binPath: join(dir, 'loud-launcher.js'),
+      onCompositionWarning: (line) => heard.push(line),
+    })
+    // Both lines are written before the URL, and one drain pass reads stdout then
+    // stderr synchronously, so they have all landed by the time `start` resolves.
+    await supervisor.start()
+    expect(heard).toEqual(['dsh: warning: 2 entries did not activate'])
+    await supervisor.stop()
+  })
 
   it('reaps detached survivors before every spawn, the ones the editor killed the launcher of', async () => {
     writeFileSync(join(dir, 'fake-launcher.js'), "console.log('dsh web: http://127.0.0.1:59999/?token=fake')\nsetInterval(() => {}, 1000)\n")

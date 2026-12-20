@@ -47,6 +47,8 @@ const mock = vi.hoisted(() => {
     wizard: undefined,
     /** Messages the lifecycle reported rather than complained about. */
     infos: [],
+    /** Every settings write, so a flow that clears a setting can be held to it. */
+    configWrites: [],
     /** When set, the settings store refuses to answer: a read that fails mid-action. */
     registryThrows: undefined,
     /** URIs passed to vscode.env.openExternal and asExternalUri. */
@@ -234,7 +236,9 @@ const mock = vi.hoisted(() => {
         if (rec.registryThrows) throw rec.registryThrows
         return key in rec.registry ? rec.registry[key] : fallback
       },
-      update: async () => {},
+      update: async (key, value, target) => {
+        rec.configWrites.push({ key, value, target })
+      },
       has: () => false,
       inspect: () => undefined,
     }),
@@ -483,6 +487,7 @@ function clearNotices() {
   recorder.progress = 0
   recorder.executed = []
   recorder.warningReply = undefined
+  recorder.configWrites = []
   edges.preflight.mockClear()
   edges.runtime.mockClear()
   edges.started.mockClear()
@@ -1606,5 +1611,91 @@ describe('an uninstall that finds nothing to delete', () => {
     mkdirSync(path.join(storage, 'dsh-home', 'vllmc'), { recursive: true })
     await activateHarness(context)
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+})
+
+describe('the dsh version a user pinned by hand', () => {
+  /** The other half of the pair this feature is about: what is on disk, by hand. */
+  function installedDsh(version) {
+    const pkg = path.join(storage, 'dsh-home', 'runtime', 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(pkg, { recursive: true })
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ version }), 'utf8')
+  }
+
+  it('names the mismatch before booting, and starts nothing while it is unanswered', async () => {
+    // Named breakage: `dshVersion` survives an extension update, and the plugin this
+    // build stages declares the exact dsh it was certified against, so dsh refuses to
+    // load it on any other. The harness then comes up with no model catalog and the
+    // only explanation is a line in the log. The mismatch is now a question, asked
+    // before any of that.
+    clearNotices()
+    setInstalled(true)
+    installedDsh('0.2.2-rc.5')
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL], dshVersion: '0.2.2-rc.5' }
+    expect(pinned).not.toBe('0.2.2-rc.5')
+
+    await runCommand('vllm-copilot.harness.start')
+    const warn = recorder.warnings.find((w) => w.message.includes('0.2.2-rc.5'))
+    expect(warn, `nothing named the pinned version: ${JSON.stringify(recorder.warnings)}`).toBeDefined()
+    expect(warn.message).toContain(pinned)
+    expect(warn.items).toEqual([`Use ${pinned}`, 'Start 0.2.2-rc.5 anyway'])
+    // No answer is an answer: the gate sits before the staging and the launch.
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.configWrites).toEqual([])
+  })
+
+  it('asks nobody anything when the pin is the certified version', async () => {
+    clearNotices()
+    setInstalled(true)
+    installedDsh(pinned)
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL], dshVersion: pinned }
+    await runCommand('vllm-copilot.harness.start')
+    expect(recorder.warnings.find((w) => w.message.includes('pinned to'))).toBeUndefined()
+  })
+
+  it('asks nobody anything about the setting most users never touched', async () => {
+    // The ordinary case, and the one worth pinning: an empty `dshVersion` means the
+    // certified version, so there is no mismatch to ask about, and this window has
+    // to stay as silent as it was before the question existed.
+    clearNotices()
+    setInstalled(true)
+    installedDsh(pinned)
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL] }
+    await runCommand('vllm-copilot.harness.start')
+    expect(recorder.warnings.find((w) => w.message.includes('pinned to'))).toBeUndefined()
+  })
+
+  it('shows which dsh is on disk and which one this build certifies, on the row that fixes it', async () => {
+    // The section carried no harness version at all, so the two numbers a user needs
+    // before clicking Update were only in Show Status or in a download already under
+    // way. They now ride the row that performs the change.
+    clearNotices()
+    setInstalled(true)
+    installedDsh('0.2.2-rc.5')
+    await activateHarness(context)
+    clearNotices()
+
+    const top = await recorder.treeProvider.getChildren()
+    const group = top.find((item) => item.id === 'harness:group:maintenance')
+    expect(group, `no Maintenance group among ${rows().join(', ')}`).toBeDefined()
+    const kids = await recorder.treeProvider.getChildren(group)
+    const update = kids.find((item) => item.command?.command === 'vllm-copilot.harness.installOrUpdate')
+    expect(update, 'no Install or Update row').toBeDefined()
+    expect(update.description).toBe(`dsh 0.2.2-rc.5 installed, ${pinned} certified`)
+
+    // Current, and the row says the one thing that is true instead of a comparison.
+    installedDsh(pinned)
+    recorder.treeProvider.refresh()
+    const same = (await recorder.treeProvider.getChildren(group)).find(
+      (item) => item.command?.command === 'vllm-copilot.harness.installOrUpdate',
+    )
+    expect(same.description).toBe(`dsh ${pinned}`)
   })
 })

@@ -95,6 +95,7 @@ const GROUPS: readonly GroupSpec[] = [
 
 const MAINTENANCE_GROUP_ID = 'harness:group:maintenance';
 const UNINSTALL_ID = 'vllm-copilot.harness.uninstall';
+const INSTALL_OR_UPDATE_ID = 'vllm-copilot.harness.installOrUpdate';
 
 /** Short sidebar labels (the manifest keeps full "Harness" titles for the Command Palette). */
 const SIDEBAR_META: Record<string, { label?: string; description?: string; icon: string }> = {
@@ -149,11 +150,15 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
    * @param isInstalled whether the harness runtime is on disk; the section is
    * the pitch until it is, the control panel after.
    * @param isRunning whether this window currently owns or borrows a live harness.
+   * @param describeUpdate the description for the Install or Update row: what dsh
+   * version is on disk against what this build certifies. Undefined when nothing is
+   * installed, where the row is an install and has nothing to compare.
    */
   constructor(
     private readonly extension: vscode.Extension<unknown>,
     private readonly isInstalled: () => boolean,
     private readonly isRunning: () => boolean = () => false,
+    private readonly describeUpdate: () => string | undefined = () => undefined,
   ) {
     // The feedback row sits among the harness rows, but an external link needs
     // env.openExternal and no shipped workbench command promises that for an
@@ -206,6 +211,12 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     const meta = SIDEBAR_META[entry.id];
     const row = new vscode.TreeItem(meta?.label ?? entry.title, vscode.TreeItemCollapsibleState.None);
     if (meta?.description) row.description = meta.description;
+    if (entry.id === INSTALL_OR_UPDATE_ID) {
+      // This row is the update affordance, so it carries the two versions the click
+      // moves between. Every other row keeps its static label.
+      const versions = this.describeUpdate();
+      if (versions) row.description = versions;
+    }
     row.iconPath = new vscode.ThemeIcon(meta?.icon ?? 'run');
     row.tooltip = new vscode.MarkdownString(
       entry.id === FEEDBACK_COMMAND
