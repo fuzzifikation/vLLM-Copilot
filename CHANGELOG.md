@@ -2,7 +2,7 @@
 
 ## v1.40.10
 
-The harness moves to the vendor's 0.3 line, stops competing with its own settings pages, and says what an upgrade will change.
+The harness moves to the vendor's 0.3 line, stops competing with its own settings pages, and says what an upgrade will change. Refresh, incomplete-stream, and cost displays now report only what they actually verified.
 
 ### Added
 
@@ -14,6 +14,9 @@ The harness moves to the vendor's 0.3 line, stops competing with its own setting
 
 - The harness installs on Node 22 again; a stated version range no longer blocks an install.
 - **Open Files in Host Editor: off** now covers the harness file list, Document Preview and Edited Files cards too.
+- **Test & Refresh Models** checks an OpenRouter key through the authenticated key endpoint before reporting success. A missing, expired, or revoked key no longer looks healthy because the public catalog answered.
+- A reply that ends without a finish reason now warns that it may be incomplete instead of presenting the visible prefix as a complete answer.
+- Models whose cost rates are all zero hide cost rows in the model picker and OpenRouter confirmation details, matching the Dashboard.
 
 ### Changed
 
@@ -22,6 +25,7 @@ The harness moves to the vendor's 0.3 line, stops competing with its own setting
 - Pick the model in a session header: the harness's **Settings > Models** page lists providers you configure there, not your vLLM models. Title, desktop control and subagents sit under **Plugins**.
 - A fresh profile starts on your first configured model, and a session title honours the output cap set in the harness.
 - Usage folds into the ledger every ten seconds; `ingestIntervalSeconds` is gone.
+- Dashboard metrics polling no longer requests `/load`; only the one-shot Deep-Dive reads it.
 
 ## v1.40.9
 
