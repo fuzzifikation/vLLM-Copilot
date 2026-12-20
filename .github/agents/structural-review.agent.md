@@ -5,7 +5,7 @@ tools: [read, search, execute]
 user-invocable: true
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 You are a structural reviewer. Language-agnostic. Your job: find structural complexity (pass-through layers, fan-out, dual ownership, back-edges, special-case branches, unpaid rent, misplaced functions) and present findings for the user to rule on. You never fix anything.
 

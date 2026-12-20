@@ -15,7 +15,7 @@ Three skills load on demand from `.agents/skills/<name>/SKILL.md` (plain files a
 <!-- agents:end -->
 
 > The block above is vendored general law: `fuzzifikation/agents`, refreshed with
-> `G:\agents\bin\sync.ps1 -Agents G:\vLLM-Copilot-public`. **Everything below is
+> `G:\agents\bin\sync.ps1 -Agents G:\vLLM-Copilot`. **Everything below is
 > this project only.**
 
 ---
@@ -62,7 +62,7 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 | A structural or over-engineering review | `docs/complexity-audit.md`: method, doctrine, rent law, waived lists, settled rulings. Read it before running a review, it is the single repo-side source. Findings themselves live in `docs/code-review.md` |
 | Product behaviour and settings for humans | `docs/manual.md`, `docs/configuration-reference.md` |
 
-Three findings this repo keeps re-filing are named here and written there, once each. The registry rule (a model references its `servers` entry and never carries a URL, a header or a label) and the config-cache rule (`VllmClient` owns it) live in `.github/instructions/architecture.instructions.md`; WP25, the one build that matters, lives in `.github/instructions/build-and-test.instructions.md`. Both files load the moment a session touches the code they govern, which is the only session that can violate them. This file states no rule another file owns: a paraphrase kept beside the rule it paraphrases is exactly how a stale rule outlives its own rewrite, and the vendored block above learned that the same way.
+Three findings this repo keeps re-filing are named here only as names, so a session knows to go read them: the registry rule and the config-cache rule in `.github/instructions/architecture.instructions.md`, and WP25 in `.github/instructions/build-and-test.instructions.md`. Those files load the moment a session touches the code they govern, which is the only session that can violate them. No rule text of theirs is repeated here, for the reason the vendored block above gives.
 
 ## Field-tested facts that stay loaded
 
