@@ -3,7 +3,7 @@ name: prose-style
 description: "Audit companion to text-style.instructions.md (TS1–TS28): pattern-sweep greps with false positives, the machine-sign catalog, worked before/after fixes, and numbered sources. Load when auditing a document about to ship."
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Prose Style: Audit Companion
 

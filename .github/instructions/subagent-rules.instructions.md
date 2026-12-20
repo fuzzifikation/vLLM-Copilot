@@ -4,7 +4,7 @@ description: "Rules for delegating work to coding subagents (SA1–SA9): local-b
 applyTo: "**"
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Subagent Delegation Rules
 

@@ -4,7 +4,7 @@ description: "How an AI coding partner must operate: intake and execution order,
 applyTo: "**"
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Working Principles: AI Coding Partner Rules
 

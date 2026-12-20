@@ -4,7 +4,7 @@ description: "WP13–WP19: version numbers are the owner's, a version string say
 applyTo: "**/package.json,**/CHANGELOG.md,**/pyproject.toml,**/Cargo.toml,**/*.nuspec"
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Versions, Releases and Changelogs
 
