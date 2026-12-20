@@ -270,6 +270,10 @@ const HONEST_PRESET_PERSONA = 'You are a helpful assistant powered by the {{mode
  * editing upstream's prose about a fact. What cannot ship here is a persona that
  * tells the model it IS DeepSeek: `preset-chat` says so in as many words, and no
  * user of ours has a DeepSeek account or a DeepSeek model.
+ *
+ * The Chinese half is measured, in the shipped `preset-chat`. The English half is
+ * that same sentence in another language, and it is there because a missed claim is
+ * silent while a false rewrite of a persona we are already restating is not.
  */
 const ASSISTANT_IS_DEEPSEEK =
   /深度求索|助手\s*[为是]\s*DeepSeek|(?:I am|this assistant is|the assistant is|created by|developed by|made by|built by)\s+DeepSeek/i
@@ -327,7 +331,7 @@ export function sanitizePresetPersonaLines(cfgLines) {
     // all (without it the id names no module), travels untouched.
     const restated = ASSISTANT_IS_DEEPSEEK.test(body.join('\n'))
       ? [`${' '.repeat(configIndent + 2)}prefix: ${HONEST_PRESET_PERSONA}`]
-      : body.filter((l) => !/^\s*complete:\s*true\s*$/.test(l))
+      : body.filter((l) => !/^\s*complete:\s*['"]?true['"]?\s*$/i.test(l))
     out.push(...block.slice(0, cAt), block[cAt], ...restated, ...block.slice(k))
     i = j - 1
   }

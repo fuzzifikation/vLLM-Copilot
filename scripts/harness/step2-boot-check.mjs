@@ -43,6 +43,13 @@ import { describeDshVersion } from './dsh-version.mjs'
 const { version: DSH_VERSION, overridden } = describeDshVersion()
 const PROFILE = 'vllmc-step2'
 
+// This profile belongs to the rail. A manual `dsh --profile vllmc-step2
+// --from-default-profile web --dump-config` writes the web composition into this
+// scratch `DSH_HOME`, and the next boot answers `error: too many arguments. Expected
+// 0 arguments but got 1: ping` because the headless CLI surface is gone (measured
+// 2026-12-19). Manual experiments get their own profile name; a scratch directory
+// already poisoned gets `--fresh`.
+
 // The rail owns its child environment. A shell opened inside a running harness
 // inherits that process's `VLLMC_*` overrides, and the first one is a live
 // `VLLMC_SNAPSHOT`: the harness this rail spawns would then read somebody else's
@@ -257,16 +264,16 @@ try {
     )
   }
 
-  // The editor-open wrapper installs itself over dsh's `desktopFiles` service,
-  // which 0.2.3 lifted out of the `session` remote namespace and which the WEB
-  // composition mounts through the `workspace-files` row. A headless profile
-  // composes no such row, so the `ctx.inject(['desktopFiles'])` our plugin issues
-  // would never fire and this rail would certify a boot in which the wrapper was
-  // never installed at all. Mounting the row makes the run mean something: the
-  // service constructs beside our adapter, the plugin runs its wrapper over the
-  // live instance, and a change to either shape fails the boot instead of passing
-  // silently. The click itself still belongs to `harness:bridge-check`, because a
-  // click needs an editor.
+  // Mount the `workspace-files` row, the one that carries dsh's `desktopFiles`
+  // service and the seam `editor-open.js` hooks for native file opens. What this
+  // buys is narrow and measured: the row resolves against the candidate's own
+  // module graph, so a package upstream renames or a row it deletes fails this boot
+  // instead of the user's next open. Nothing more. A headless `ping` leaves
+  // `editor-open-vllmc` pending on `connection`, which is a web-only service, so
+  // this rail never runs that plugin's body, never registers its injection, and
+  // cannot see the wrapper installed or a click land. `harness:bridge-check` owns
+  // that seam end to end, and `test/harness/editorOpen.test.js` owns its rules
+  // against a real ControlServer.
   if (!dumped.stdout.includes('- id: workspace-files')) {
     appendFileSync(overlay, `- insert:\n  - id: workspace-files\n    name: '@deepseek-ai/dsh-api-workspace-files'\n`)
   }

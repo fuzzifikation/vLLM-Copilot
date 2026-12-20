@@ -142,6 +142,8 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
     const workspace = makeTempDir('vllmc-desktop-')
     const file = path.join(workspace, 'notes.md')
     writeFileSync(file, '# hi\n')
+    const clip = path.join(workspace, 'shot.png')
+    writeFileSync(clip, 'x')
 
     const origCalls = []
     class FakeDesktopFiles {
@@ -166,7 +168,9 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
 
     const forwarded = []
     let forwardOk = true
+    let status = { available: true, mode: 'all', editorName: 'VS Code' }
     const unpatch = patchDesktopFilesOpen(proxy, {
+      queryStatus: async () => status,
       forwardOpen: async (p) => {
         forwarded.push(p)
         return forwardOk ? { ok: true, path: p } : { ok: false, error: 'bridge down' }
@@ -203,13 +207,37 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
     forwardOk = false
     await target.open({ path: file })
     expect(origCalls).toHaveLength(4)
+    expect(forwarded).toHaveLength(3)
+
+    // openFilesInEditor: off hands the file back to the OS handler. The setting is
+    // asked on this path too, so it does not only mean off inside the browser GUI.
+    forwardOk = true
+    status = { available: true, mode: 'off', editorName: 'VS Code' }
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(5)
+    expect(forwarded).toHaveLength(3)
+
+    // mode `code` keeps a media file with the native handler and still takes a text file.
+    status = { available: true, mode: 'code', editorName: 'VS Code' }
+    await target.open({ path: clip })
+    expect(origCalls).toHaveLength(6)
+    expect(forwarded).toHaveLength(3)
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(6)
+    expect(forwarded).toHaveLength(4)
+
+    // No window answering is no window to hand the file to: native handler.
+    status = { available: false, mode: 'all', editorName: 'VS Code' }
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(7)
+    expect(forwarded).toHaveLength(4)
 
     // Unpatching cleanly removes the own-property wrapper and restores prototype lookup.
     unpatch()
     expect(Object.prototype.hasOwnProperty.call(target, 'open')).toBe(false)
     forwardOk = true
     await target.open({ path: file })
-    expect(origCalls).toHaveLength(5)
+    expect(origCalls).toHaveLength(8)
   })
 })
 
@@ -429,6 +457,105 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
     } finally {
       a.control.close()
       b.control.close()
+    }
+  })
+
+  it('asks the live mode on a native open gesture, over the wire and not from a fake', async () => {
+    // Named breakage: the desktopFiles wrapper handed every editor-family open
+    // straight to the editor, so a user who set Open Files in Host Editor to `off`
+    // still had the harness's own gestures hijacked, and `code` still dragged a
+    // screenshot into an editor tab. The mode lives in the window, not in the
+    // plugin, so nothing less than the real chain proves the fix: apply() installs
+    // the injection, the injection patches the service, and the patched service
+    // dials a live /v1/ping on the routed window before it dials /v1/open-file.
+    // ControlServer answers the mode on /v1/ping only and never consults it on
+    // /v1/open-file, so a pass here means the plugin asked and not the server.
+    const { apply } = await import('../../dsh/plugin/editor-open.js')
+    const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.ts')
+    const ws = makeTempDir('vllmc-native-')
+    const activeDir = makeTempDir('vllmc-native-active-')
+    const codeFile = path.join(ws, 'notes.md')
+    const pngFile = path.join(ws, 'shot.png')
+    writeFileSync(codeFile, '# n\n')
+    writeFileSync(pngFile, 'not-a-real-png')
+
+    let mode = 'code'
+    const opened = []
+    const control = new ControlServer({
+      token: 'tok-native',
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'vllmc-editor', version: '1.0.0' } },
+      openFilesInEditor: () => mode,
+      onOpenFile: async (req) => {
+        opened.push(req)
+        return { ok: true, path: req.path }
+      },
+      log: noopLog,
+    })
+    const url = await control.listen()
+    const editorsDir = path.join(makeTempDir('vllmc-native-book-'), 'vllmc', 'editors')
+    mkdirSync(editorsDir, { recursive: true })
+    registerEditorWindow(editorsDir, 'w1', {
+      pid: process.pid,
+      url,
+      token: 'tok-native',
+      folders: [ws],
+      focusedAt: 1,
+    })
+
+    const native = []
+    class FakeDesktopFiles {
+      async open(req) {
+        native.push(req)
+        return { opened: true, native: true }
+      }
+    }
+    const target = new FakeDesktopFiles()
+    let install = null
+    apply(
+      {
+        connection: { fetch: { register: () => () => {} } },
+        sessions: new Map(),
+        sessionQuery: {},
+        // cordis fires no `dispose` event, so `apply` disposes its own routes
+        // through `effect`; the fake offers that seam and nothing else.
+        effect: () => {},
+        inject: (keys, callback) => {
+          if (keys.includes('desktopFiles')) install = callback
+        },
+      },
+      { editorsDir },
+    )
+    expect(install, 'editor-open mounted no desktopFiles injection').toBeTruthy()
+    install({ desktopFiles: target, effect: (fn) => fn() })
+
+    let down = false
+    try {
+      // `code` takes the text file, and leaves the screenshot with the OS handler.
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true })
+      expect(opened).toEqual([{ path: codeFile }])
+      expect(await target.open({ path: pngFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(1)
+      expect(native).toEqual([{ path: pngFile }])
+
+      // `off` hands both back: the setting was read, not assumed.
+      mode = 'off'
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(1)
+
+      // `all` takes the screenshot as well, on that same live read.
+      mode = 'all'
+      expect(await target.open({ path: pngFile })).toEqual({ opened: true })
+      expect(opened).toEqual([{ path: codeFile }, { path: pngFile }])
+
+      // A window that stopped answering is no window: the native handler keeps the
+      // file rather than the open dying in transit.
+      control.close()
+      down = true
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(2)
+    } finally {
+      if (!down) control.close()
     }
   })
 

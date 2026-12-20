@@ -444,9 +444,18 @@ function unwrapCordisService(service) {
  * lands in the VS Code window that owns the path instead of spawning a new window
  * or a different editor build. 0.2.3 moved these gestures out of the `session`
  * remote namespace into this service, `desktopFiles/open` in place of
- * `session/openWorkspacePath`; the rules the wrapper applies are the ones the
- * `sessionController` version used, so `reveal` and non-editor applications still
- * run natively and only editor-family opens are redirected.
+ * `session/openWorkspacePath`.
+ *
+ * The override is visible to remote callers because a direct Typert call resolves
+ * the method per invocation (`const call = Reflect.get(receiver, method)` in
+ * `dsh-typert-protocol`), so an own property on the instance is exactly what the
+ * gateway invokes; nothing captures the prototype's function at registration.
+ *
+ * What runs natively: `reveal`, a non-editor application, and anything the user's
+ * `openFilesInEditor` mode excludes. That mode is asked here rather than assumed,
+ * so `off` really returns the file to the OS handler and `code` leaves media files
+ * alone, the same two rules the browser click path applies. Before that check was
+ * here, this path forwarded unconditionally and `off` only meant off in the GUI.
  */
 export function patchDesktopFilesOpen(desktopFiles, handlers, deps = {}) {
   const target = unwrapCordisService(desktopFiles)
@@ -478,8 +487,12 @@ export function patchDesktopFilesOpen(desktopFiles, handlers, deps = {}) {
       if (checkFile(resolved)) {
         // The clicked path is itself the routing key: the window whose folder
         // contains it is the one that should open it.
-        const res = await handlers.forwardOpen(resolved, { cwd: resolved })
-        if (res.ok) return { opened: true }
+        const status = await handlers.queryStatus(resolved)
+        const wanted = status.available && status.mode !== 'off' && !(status.mode === 'code' && isPreviewMediaPath(resolved))
+        if (wanted) {
+          const res = await handlers.forwardOpen(resolved, { cwd: resolved })
+          if (res.ok) return { opened: true }
+        }
       }
     }
     return orig.call(this, request, signal)
