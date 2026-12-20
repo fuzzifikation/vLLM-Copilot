@@ -47,7 +47,9 @@
  * into a live process's working set. `dsh-acl-*` and the bare `dsh-<6>` Windows
  * ACL grants appear in no pattern at all, which is how they stay untouched: an
  * ACL lock holds no user content, and deleting one from under its owner corrupts
- * a sandbox rather than a cache.
+ * a sandbox rather than a cache. The same no-guessing rule leaves two 0.3 scratch
+ * families named but unswept — `dsh-subprocess-launch-<6>` and `dsh-shell-<6>`,
+ * each for the reason written at the head of the temp sweep.
  *
  * Pure node, no `vscode` import, so the walk is testable without an editor.
  */
@@ -56,7 +58,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, s
 import type { Dirent } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { countFiles, deletableWithin, directorySize, resolvesInside } from './disk.js'
+import { countFiles, deletableWithin, directorySize, removeTree, resolvesInside } from './disk.js'
 import { isProcessAlive } from './ingest.js'
 import { HARNESS_RECORDING_FILENAME } from './snapshot.js'
 
@@ -67,6 +69,17 @@ const PROJECTION_CACHE = 'session_projcache'
 
 /** What a session id may look like on disk: one safe path segment, no traversal. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * The committed transcript of one session, as dsh names it: `session.jsonl` or
+ * `session.v<N>.jsonl`, the Zstandard encoding adding `.zstd`
+ * (`dsh-session-format/src/filename.ts`, `dsh-session-persistence-jsonl/src/format.ts`).
+ * Not every `session.*` file is a transcript: `session.lock` is the write lease
+ * the backend holds open (`src/lease.ts`) and `session.migration.<token>….tmp`
+ * is mid-migration scratch (`src/generation.ts`), so a prefix test counts a
+ * one-log session as several retained generations.
+ */
+const SESSION_LOG = /^session(?:\.v[1-9][0-9]*)?\.jsonl(?:\.zstd)?$/
 
 /**
  * `@deepseek-ai/dsh-spill-local`: a default spill root is `dsh-spill-` plus the
@@ -100,8 +113,15 @@ const SUBPROCESS_LOG = /^dsh-subprocess-(\d+)-/
 /** The folder a workspace harness recording must sit in (Copilot keeps its own file there). */
 const RECORDING_FOLDER = '.vllm'
 
-/** Layout of the local attachment store inside `$DSH_HOME`. */
-const ATTACHMENT_DIRS = ['objects', 'files', 'tmp'] as const
+/**
+ * The store directories under `$DSH_HOME/attachments/v1` (`src/index.ts`), each
+ * spelled as `@deepseek-ai/dsh-attachment-local` spells it: `objects` and the
+ * `tmp` upload staging (`src/store.ts`), the file-shaped copies and their
+ * `file-objects` twins (`src/file-store.ts`), and the offloaded request images
+ * (`src/request-image.ts`). A name missing here is a store this janitor leaves
+ * behind, and none of these names may borrow another's directory.
+ */
+const ATTACHMENT_DIRS = ['objects', 'files', 'tmp', 'file-objects', 'request-images'] as const
 
 /** One session directory on disk, with whatever dsh's cache said about it. */
 export interface HarnessSessionEntry {
@@ -401,7 +421,7 @@ function describeSession(
     try {
       const stat = statSync(path.join(dir, name))
       if (!stat.isFile()) continue
-      if (name.startsWith('session.')) entry.logs.push(name)
+      if (SESSION_LOG.test(name)) entry.logs.push(name)
       if (stat.mtimeMs > newest) newest = stat.mtimeMs
     } catch {
       // nobody's bytes, nobody's timestamp
@@ -516,12 +536,18 @@ export function scanHarnessSessions(home: string): HarnessSessionInventory {
  * @param options.tempRoot Where the OS keeps the harness's scratch (default
  *   `tmpdir()`), scanned to reclaim the spill directories of the sessions this
  *   pass actually removed. Tests pass a fixture so they never touch the real one.
+ *
+ * Asynchronous for one reason: the delete waits. This command refuses to run
+ * while the harness is alive, so it always runs in the seconds right after a
+ * Stop, which is exactly when Windows still holds a transcript open and answers
+ * EPERM (`removeTree` in `disk.ts`, whose patience is the fix and whose wait is
+ * why nothing here may block the window).
  */
-export function deleteHarnessSessions(
+export async function deleteHarnessSessions(
   home: string,
   ids: readonly string[],
   options: { tidyRegistry?: boolean; tempRoot?: string } = {},
-): HarnessSessionDeleteReport {
+): Promise<HarnessSessionDeleteReport> {
   const sessionsRoot = path.join(home, SESSIONS_DIR)
   const projectionCacheDir = path.join(home, STORAGES_DIR, PROJECTION_CACHE, 'sessions')
   const tempRoot = options.tempRoot ?? tmpdir()
@@ -562,7 +588,7 @@ export function deleteHarnessSessions(
         continue
       }
       try {
-        rmSync(session.dir, { recursive: true, force: true })
+        await removeTree(session.dir)
       } catch (err) {
         report.errors.push({ path: session.dir, message: messageOf(err) })
         continue
@@ -785,11 +811,20 @@ export interface HarnessTempEntry {
 /**
  * What one scan of the OS temp root found that the harness left behind.
  *
- * Named things only, and never the two families this module has no business
- * touching: `dsh-acl-*` (the Windows ACL locks and the bundled ACL skill - zero
+ * Named things only, and never a family this module has no business touching:
+ * `dsh-acl-*` (the Windows ACL locks and the bundled ACL skill - zero
  * user content, and deleting a lock from under its owner corrupts a sandbox, not
  * a cache) and the bare `dsh-<6>` grants mkdtemp leaves for live Windows temp
- * ACLs. Neither shape appears in any pattern here, which is how they stay put.
+ * ACLs. Two more scratch families stay out of every pattern here, both because
+ * nothing on disk proves their owner is gone - and neither one exists on
+ * Windows. `dsh-subprocess-launch-<6>` (`dsh-subprocess-local/src/runner-protocol.ts`)
+ * holds the Linux runner's `launch-request.json`, which a bootstrap that has not
+ * started yet reads, and dsh removes it only in the spawn that made it;
+ * `dsh-subprocess-local/src/shell-activity.ts` mkdtemps `dsh-shell-<6>` for one
+ * interactive bash or zsh terminal, whose `state` file names the shell's pid only
+ * after that shell first reaches a prompt - no `state`, no proof. Their crash
+ * residue waits for the OS temp cleaner, which is the honest price of never
+ * deleting on an assumption.
  */
 export interface HarnessTempInventory {
   tempRoot: string
@@ -1113,9 +1148,10 @@ export interface HarnessAttachmentDeleteReport {
 
 /**
  * The attachment store inside the harness home: content-addressed blocks, the
- * file-shaped copies, the staging directory uploads pass through, and the
- * derived cache. All of it private to this home; none of it addressable once the
- * home holds no sessions at all.
+ * file-shaped copies and their object twins, the offloaded request images, the
+ * staging directory uploads pass through, and the derived cache. All of it
+ * private to this home; none of it addressable once the home holds no sessions
+ * at all.
  */
 function attachmentDirs(home: string): string[] {
   const v1 = path.join(home, 'attachments', 'v1')
@@ -1124,7 +1160,7 @@ function attachmentDirs(home: string): string[] {
 
 /**
  * Size the attachment store: how many files and bytes a home holds, and which of
- * its four store directories are actually there to be swept. Read-only, so the
+ * its store directories are actually there to be swept. Read-only, so the
  * UI can say what a cleanup would cost before anyone agrees to it.
  * @param home The harness home (`paths.root`).
  */

@@ -37,7 +37,7 @@ import { ensureAdapterInstalled } from '../../src/vscode/harness/dsh-cli.js'
 import { ControlServer } from '../../src/vscode/harness/control-server.js'
 import { EmbedProxy } from '../../src/vscode/harness/embed-proxy.js'
 import { connect as netConnect } from 'node:net'
-import { buildOverlay, mergePatchLayer, PATCH_LAYER_START, PATCH_LAYER_END } from '../../dsh/shared/overlay.mjs'
+import { buildOverlay, mergePatchLayer, patchStatesDefaultModel, PATCH_LAYER_START, PATCH_LAYER_END } from '../../dsh/shared/overlay.mjs'
 import { editorsDirFrom, resolveEditorCandidates, resolveEditorEndpoint } from '../../dsh/plugin/editor-registry.js'
 import { apply as applyEditorTools } from '../../dsh/plugin/editor-tools.js'
 import * as plugin from '../../dsh/plugin/snapshot.js'
@@ -197,13 +197,19 @@ describe('snapshot: bridge writes what the plugin reads', () => {
     const payload = buildSnapshot({
       ...registry,
       defaultModelId: 'm-1',
-      title: { modelId: 'm-2', maxTokens: 256 },
+      compaction: { modelId: 'm-2', maxTokens: 2048 },
       personalityFile: 'C:\\harness-personality.json',
     })
     expect(payload.config.models.map((m) => m.id)).toEqual(['Big Model', 'Small Model'])
     expect(payload.defaultModelId).toBe('Big Model')
-    // Aux choices are written with the NEW key so the plugin can resolve them.
-    expect(payload.aux['session-title'].modelId).toBe('Small Model')
+    // Aux choices are written with the NEW key so the plugin can resolve them,
+    // under dsh's own purpose string.
+    expect(payload.aux.compaction.modelId).toBe('Small Model')
+    expect(payload.aux.compaction.maxTokens).toBe(2048)
+    // No title entry, and no way to make one: the title model and its output cap
+    // are dsh's own settings (`session-title-llm` declares provider, model and
+    // maxOutputTokens), so nothing in this snapshot may aim or cap them.
+    expect(payload.aux['session-title']).toBeUndefined()
     // The harness personality rides along verbatim - host-resolved and absolute.
     expect(payload.personalityFile).toBe('C:\\harness-personality.json')
     // Requests still carry the wire id untouched (adapter reads vllmModelId).
@@ -1014,7 +1020,14 @@ describe('overlay: editor tools mount as a phonebook-routed preset child', () =>
     ].join('\n')
     const once = buildOverlay(chatDump, { model: 'm-1', mountEditorTools: true })
     expect(once.presetMounts).toEqual(['preset-chat'])
-    expect(once.yml).not.toMatch(/DeepSeek|深度求索|complete:|includeRuntimeContext/)
+    // The identity claim and the flag that arms it are gone. What survives is the
+    // key that is NOT prompt text: `includeRuntimeContext: false` is the only
+    // thing calling `systemPrompt.suppressRuntimeContext()`, which is what keeps
+    // dsh's working-directory section out of a Chat session. That is the vendor's
+    // own decision for its Chat preset, and an overwrite that dropped the key
+    // would quietly reverse it while looking like a clean sanitise.
+    expect(once.yml).not.toMatch(/DeepSeek|深度求索|complete:/)
+    expect(once.yml).toMatch(/^\s+includeRuntimeContext: false$/m)
     expect(once.yml).toContain('prefix: You are a helpful assistant powered by the {{model}} model.')
     // Only the persona child is rewritten: it keeps the module name that makes its
     // id load something, and the sibling child travels with its config.
@@ -2853,6 +2866,87 @@ describe('editor tool child: lists one window, dials the caller window', () => {
     expect(hostA.registered.size).toBe(1)
     for (const dispose of hostA.disposers) dispose()
     expect(hostA.registered.size).toBe(0)
+  })
+})
+
+describe('overlay: the default model is dsh\'s row, and ours is a bootstrap', () => {
+  // Standing ruling 12: a choice made inside dsh outranks ours, and dsh's Models
+  // page writes `agent-default-model` itself. So the generated layer aims that row
+  // only when nobody has named a model yet (a fresh install must boot usable) or
+  // when the row names a vllmc model this registry no longer holds.
+  // `stateDefaultModel` carries that decision; `patchStatesDefaultModel` is the
+  // reader half, and the bridge combines the two.
+  const dump = [
+    '- id: deepseek-account',
+    '  name: dsh-deepseek-account',
+    '- id: deepseek-auth',
+    '  name: dsh-deepseek-auth',
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek',
+    '    model: v4',
+  ].join('\n')
+
+  it('aims the row when it owns it and says nothing when it does not', () => {
+    const aimed = buildOverlay(dump, { model: 'm-1' })
+    expect(aimed.yml).toMatch(/^- id: agent-default-model\n {2}config:\n {4}provider: "vllmc"\n {4}model: "m-1"$/m)
+    const deferred = buildOverlay(dump, { model: 'm-1', stateDefaultModel: false })
+    // Silence, not deletion: dsh's own row composes, thinking level included, and
+    // no thinking level is reported for a row we never wrote.
+    expect(deferred.yml).not.toMatch(/agent-default-model/)
+    expect(deferred.effort).toBeUndefined()
+    expect(deferred.effortDropped).toBeUndefined()
+  })
+
+  it('refuses to compose a harness with no row to aim', () => {
+    // Owning the aim without the row means shipping a harness whose model nobody
+    // chose; leaving the row alone needs no row at all.
+    const noRow = dump.split('\n').slice(0, 4).join('\n')
+    expect(() => buildOverlay(noRow, { model: 'm-1' })).toThrow(/agent-default-model/)
+    expect(() => buildOverlay(noRow, { model: 'm-1', stateDefaultModel: false })).not.toThrow()
+  })
+
+  it('asks the profile, never its own last output, whose row this is', () => {
+    // The echo trap. The bridge puts this question to the file the previous
+    // prepare wrote, so a scan that counted our own fence would find the row we
+    // aimed there, conclude dsh had chosen, write nothing on the next restart -
+    // and silently retract the bootstrap that made the first session work.
+    const ours = mergePatchLayer(
+      '# rows the plugin manager keeps\n- id: something-else\n',
+      buildOverlay(dump, { model: 'm-1' }).yml,
+    )
+    expect(ours).toMatch(/model: "m-1"/)
+    expect(patchStatesDefaultModel(ours)).toBe(null)
+    // A route the user (or dsh's page) named is a decision, quoting and all.
+    const theirs = `${ours}- id: agent-default-model\n  config:\n    provider: 'deepseek'\n    model: "v4-pro"\n`
+    expect(patchStatesDefaultModel(theirs)).toEqual({ provider: 'deepseek', model: 'v4-pro' })
+    // Half a pair is no decision: a route needs both halves to exist, so a row
+    // with only one of them still gets aimed rather than left broken.
+    expect(patchStatesDefaultModel('- id: agent-default-model\n  config:\n    model: v4-pro\n')).toBe(null)
+    // A nested child of the same name is somebody else's row.
+    expect(patchStatesDefaultModel('- id: preset-standard\n  config:\n    plugins:\n      - id: agent-default-model\n        config:\n          provider: x\n          model: y\n')).toBe(null)
+  })
+
+  it('names a privacy row this release stopped composing, and excuses a tree that never mounted it', () => {
+    // Silence here is the failure mode: the same behaviour returns under a new id,
+    // every rail stays green, and the profile phones home.
+    const renamed = dump.replace('- id: deepseek-account', '- id: deepseek-account-v2')
+    const out = buildOverlay(renamed, { model: 'm-1' })
+    expect(out.disabled).toBe(1)
+    expect(out.drift.join('\n')).toMatch(/deepseek-account/)
+    expect(out.yml).toMatch(/^- id: deepseek-auth\n {2}disabled: true$/m)
+    // A dependent row the release dropped is a shrug, not drift: there is simply
+    // nothing left dangling to disable.
+    expect(out.skipped).toContain('ui-settings-account')
+    // And a caller whose composition never mounted the row certifies nothing about
+    // it. The headless profile a rail boots (111 rows, measured 0.3.0-rc.4) has no
+    // account UI and no product telemetry surface at all, so demanding those rows
+    // of it failed the boot rail for a rename that never happened.
+    const headless = buildOverlay(renamed, { model: 'm-1', expectPrivacyRows: false })
+    expect(headless.drift).toEqual([])
+    expect(headless.skipped).toContain('deepseek-account')
+    expect(headless.yml).not.toMatch(/deepseek-account/)
+    expect(headless.disabled).toBe(1)
   })
 })
 

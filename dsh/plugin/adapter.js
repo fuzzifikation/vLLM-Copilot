@@ -267,11 +267,17 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
           log,
         )
 
-        // Harness-route output budget - gateway-owned, dsh never decides it
-        // (options.maxTokens is deliberately not read anywhere above).
-        // - Our own purpose budget (titleMaxTokens / compactionMaxTokens via
-        //   snapshot.aux) wins and finally reaches the wire - the core's
-        //   re-assertion used to bury it behind the advertised budget;
+        // Output budget. For the main conversation it stays gateway-owned and dsh
+        // never decides it (options.maxTokens is deliberately not read for a
+        // conversation request): we report no cap, vLLM grows the response into
+        // the remaining context, and compaction keeps its own headroom.
+        // Auxiliary calls are the opposite case, and the asymmetry is deliberate.
+        // dsh's own plugins state their budgets and pass them on the request -
+        // `session-title-llm` sends its `maxOutputTokens`, 4096 by default, which
+        // is a setting the user can change in dsh's own UI - so that number is
+        // honoured rather than discarded. Our remaining purpose budget (the
+        // compaction model, the one aux purpose dsh offers no setting for) wins
+        // over it only because somebody asked for it in this product.
         // - the model config's own mode/defaultParams `max_tokens` still
         //   applies (ruling 6: snapshot config decides model behavior),
         //   probed through the core's own resolver with an unclamped sentinel
@@ -284,10 +290,11 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
         const sentinel = Number.MAX_SAFE_INTEGER
         const probeMode = modeNames && !modeNames.includes(selectedMode) ? defaultMode : selectedMode
         const configuredTokens = core.resolveMaxTokensForRequest(entry, probeMode, sentinel)
-        if (aux?.maxTokens) {
+        const auxBudget = aux?.maxTokens ?? (options.purpose ? options.maxTokens : undefined)
+        if (auxBudget) {
           const auxCeiling = descriptor.reportedMaxOutputTokens ?? sentinel
           assembled.mergedOptions.max_tokens = Math.min(
-            Math.max(1, Math.floor(aux.maxTokens)),
+            Math.max(1, Math.floor(auxBudget)),
             Math.max(1, descriptor.contextWindow - 1),
             auxCeiling,
           )

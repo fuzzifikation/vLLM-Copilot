@@ -232,7 +232,11 @@ try {
   if (existsSync(path.join(dshHome, 'vllmc', 'editors'))) fail('an editor phonebook exists in a headless run', null)
 
   const overlay = path.join(work, 'overlay.yml')
-  const gen = run(process.execPath, [path.join(root, 'scripts', 'harness', 'generate-overlay.mjs'), '--dump', dumpFile, '--out', overlay, '--model', 'probe'])
+  // This profile was created `--from-default-profile headless` above, so it never
+  // mounted the vendor's product rows; telling the generator that keeps a row it
+  // never had from being reported as a rename. A composition that ships to a user
+  // gets no such pass.
+  const gen = run(process.execPath, [path.join(root, 'scripts', 'harness', 'generate-overlay.mjs'), '--dump', dumpFile, '--out', overlay, '--model', 'probe', '--composition', 'headless'])
   if (gen.status !== 0) fail('overlay generation', gen)
 
   // The instruction loader rides an AGENT PRESET child in the product's overlay,
@@ -277,6 +281,24 @@ try {
   if (!dumped.stdout.includes('- id: workspace-files')) {
     appendFileSync(overlay, `- insert:\n  - id: workspace-files\n    name: '@deepseek-ai/dsh-api-workspace-files'\n`)
   }
+
+  // Two copies, on purpose. A boot with two patch rows naming this module imports
+  // the module twice and registers both on the same hooks (measured on 0.3.0-rc.4),
+  // which is the shape the product's per-preset mounts can create. What this run
+  // certifies, and only this: the module still resolves when a second copy names it,
+  // and the always-on block still reaches the wire ONCE. It is a guard, not the proof
+  // of the shared state - driving the shared state out of the plugin left this
+  // assertion green, because dsh threads each accepted decision into the next
+  // listener - and the same-step case it does not reach is pinned in
+  // `test/harness/copilotInstructions.test.js`, which goes red without it.
+  // Same `homeDir` on both, because the shared per-session entry is keyed on it.
+  appendFileSync(
+    overlay,
+    `- insert:\n${copilotInstructionsChildLines()
+      .map((line) => line.replace(COPILOT_INSTRUCTIONS_CHILD_ID, `${COPILOT_INSTRUCTIONS_CHILD_ID}-second`))
+      .map((line, index) => `${index === 0 ? '    ' : '      '}${line.trimStart()}`)
+      .join('\n')}\n` + `      config:\n        homeDir: ${JSON.stringify(work)}\n`,
+  )
 
   // Hermetic project root. The instruction plugin walks UP from the boot's cwd
   // looking for `.git`, and this scratch sits inside the checkout, so a boot
@@ -348,9 +370,18 @@ try {
   // of their own, so the proof is across every recorded body rather than the
   // system role alone. The harness's own stderr rides along in the failure because
   // a seam that moved says so there and nowhere else.
-  if (!chat.some((request) => wireText(request.body).includes(INSTRUCTION_MARKER))) {
+  const markerCounts = chat.map((request) => wireText(request.body).split(INSTRUCTION_MARKER).length - 1)
+  if (!markerCounts.some((n) => n > 0)) {
     const first = chat[0] ? wireText(chat[0].body) : ''
     fail('the always-on instruction file never reached the wire (the loader, the frontmatter parse, or the injection moved)', { stdout: first.slice(0, 1500), stderr: boot.stderr })
+  }
+  // Twice is as broken as never: two mounts of the loader each holding their own
+  // notion of what they already injected ship the same law two or four times, and
+  // the model reads a stutter while every "did it arrive" check stays green.
+  const shipped = Math.max(...markerCounts)
+  if (shipped > 1) {
+    const body = chat.find((request) => wireText(request.body).split(INSTRUCTION_MARKER).length - 1 === shipped)
+    fail(`the always-on instruction block reached the wire ${shipped} times in one request: the loader instances both injected the same file (the shared per-session state moved)`, { stdout: wireText(body.body).slice(0, 1500), stderr: boot.stderr })
   }
 
   const records = existsSync(outboxDir) ? readdirSync(outboxDir).filter((f) => f.endsWith('.json')) : []

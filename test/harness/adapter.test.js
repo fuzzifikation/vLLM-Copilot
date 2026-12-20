@@ -647,6 +647,33 @@ describe('auxiliary calls', () => {
     expect(record.purpose).toBe('session-title')
     expect(record.model).toBe('cheap')
   })
+
+  it('honours the cap dsh states on an auxiliary request instead of discarding it', async () => {
+    // dsh's `session-title-llm` passes its own `maxOutputTokens` (4096 by default,
+    // a setting in dsh's own UI) on every title request. This route ignored
+    // `options.maxTokens` everywhere, so the vendor's number evaporated and the
+    // title call ran uncapped. Our vLLM-Copilot setting for it is gone (standing
+    // ruling 12), which makes honouring dsh's the only honest behaviour left.
+    await setup((snapshot) => {
+      delete snapshot.aux['session-title']
+    })
+    await collect(adapter.stream(options({ purpose: 'session-title', maxTokens: 4096 })))
+    expect(backend.requests.at(-1).body.max_tokens).toBe(4096)
+  })
+
+  it('still refuses to let dsh cap a conversation request', async () => {
+    // The asymmetry is the point: a conversation carries no output budget from us
+    // so vLLM grows the reply into the remaining context and dsh's compaction
+    // reacts to overflow (ruling 3). An auxiliary budget must not leak into that.
+    await setup((snapshot) => {
+      delete snapshot.aux['session-title']
+    })
+    await collect(adapter.stream(options()))
+    const baseline = backend.requests.at(-1).body.max_tokens
+    await collect(adapter.stream(options({ maxTokens: 4096 })))
+    expect(backend.requests.at(-1).body.max_tokens).toBe(baseline)
+    expect(backend.requests.at(-1).body.max_tokens).not.toBe(4096)
+  })
 })
 
 describe('cancellation', () => {

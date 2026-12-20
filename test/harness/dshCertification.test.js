@@ -97,7 +97,7 @@ describe('certifying a dsh version', () => {
  * else, because the rail asks npm through `shell: true`. A developer's own
  * DSH_VERSION is removed so it cannot rewrite the verdict a case asserts.
  */
-function railFixture(contents, distTags = '[{"latest":"9.9.9"}]') {
+function railFixture(contents, distTags = '[{"latest":"9.9.9"}]', { peer = contents.pinned ?? '0.0.1' } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-rail-'))
   tempDirs.push(dir)
   mkdirSync(path.join(dir, 'scripts', 'harness'), { recursive: true })
@@ -106,12 +106,15 @@ function railFixture(contents, distTags = '[{"latest":"9.9.9"}]') {
     cpSync(path.join(repo, 'scripts', 'harness', name), path.join(dir, 'scripts', 'harness', name))
   }
   writeFileSync(path.join(dir, 'dsh', 'dsh.json'), `${JSON.stringify(contents, null, 2)}\n`, 'utf8')
-  // The two manifests the rail rewrites when it probes. Without them a probe
-  // dies on a missing file rather than on the thing a case is about, so the
+  // The two manifests the rail rewrites when it probes, and the pair it must
+  // agree on: the declared peer defaults to the fixture's own pin, because a tree
+  // whose peer and pin disagree is a failure of its own (see the peer-drift case),
+  // and it must not contaminate the cases about the registry. Without them a
+  // probe dies on a missing file rather than on the thing a case is about, so the
   // fixture carries the shape `setPeer` expects: one dependency line each.
   mkdirSync(path.join(dir, 'dsh', 'plugin'), { recursive: true })
-  writeFileSync(path.join(dir, 'dsh', 'plugin', 'package.json'), `${JSON.stringify({ name: 'dsh-adapter-vllmc', peerDependencies: { '@deepseek-ai/dsh-llm': '0.0.1' } }, null, 2)}\n`, 'utf8')
-  writeFileSync(path.join(dir, 'package.json'), `${JSON.stringify({ name: 'rail-fixture', devDependencies: { '@deepseek-ai/dsh-llm': '^0.0.1' } }, null, 2)}\n`, 'utf8')
+  writeFileSync(path.join(dir, 'dsh', 'plugin', 'package.json'), `${JSON.stringify({ name: 'dsh-adapter-vllmc', peerDependencies: { '@deepseek-ai/dsh-llm': peer } }, null, 2)}\n`, 'utf8')
+  writeFileSync(path.join(dir, 'package.json'), `${JSON.stringify({ name: 'rail-fixture', devDependencies: { '@deepseek-ai/dsh-llm': `^${peer}` } }, null, 2)}\n`, 'utf8')
   const bin = path.join(dir, 'bin')
   const marker = path.join(dir, 'registry-was-asked')
   mkdirSync(bin, { recursive: true })
@@ -144,6 +147,21 @@ describe('the freshness rail against its own certification', () => {
       // traffic at all, real or pretend.
       expect(existsSync(fixture.marker), JSON.stringify(broken)).toBe(false)
     }
+  })
+
+  it('refuses a tree whose declared peer is not its certified pin', () => {
+    // `--adopt` writes the pin and the peer in one run, so the pair splits only
+    // when a hand edits one side. That is not cosmetic: dsh's plugin manager
+    // polices the declared peer at install time, so a stale one makes the harness
+    // refuse to install our own staged plugin - on a machine where this same rail
+    // prints "up to date", because latest and the pin still agree.
+    const fixture = railFixture({ pinned: '9.9.9', requiresNode: '>=24.9.0' }, '[{"latest":"9.9.9"}]', { peer: '0.2.2-rc.1' })
+    const out = spawnSync(process.execPath, [fixture.script], { encoding: 'utf8', env: fixture.env })
+    expect(out.status).toBe(1)
+    expect(out.stderr).toMatch(/peerDependencies|dsh-llm "0\.2\.2-rc\.1", the certified pin is 9\.9\.9/)
+    // The repair names both doors, and the copy-paste one only because the pin is
+    // an exact version: this script never prints a command for a number it distrusts.
+    expect(out.stderr).toMatch(/--adopt 9\.9\.9/)
   })
 
   it('lets a certified tree through the gate and all the way to its drift verdict', () => {

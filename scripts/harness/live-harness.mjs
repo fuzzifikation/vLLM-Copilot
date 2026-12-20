@@ -142,7 +142,9 @@ const bridge = new Bridge({
   log,
   dshVersion: readPin(),
   registry: async () => registry,
-  choices: () => ({ defaultModelId: chosen.id, title: undefined, compaction: undefined, drainTimeoutMs: 120_000 }),
+  // A rail aims deliberately: the editor host passes no default model any more
+  // (dsh's Models page owns that choice), but a rail proves one specific model.
+  choices: () => ({ defaultModelId: chosen.id, drainTimeoutMs: 120_000 }),
   recordUsage,
   // Stands in for `vscode.workspace.workspaceFolders[0]`, so the rail drives
   // the exact same workspace-handoff code the extension runs.

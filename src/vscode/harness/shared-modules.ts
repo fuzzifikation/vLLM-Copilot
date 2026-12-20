@@ -31,10 +31,18 @@ export interface OverlayModule {
      * `dropUnresolvableChildLines` in `dsh/shared/overlay.mjs`.
      */
     isInstalled?: (name: string) => boolean
+    /**
+     * Whether this compose owns the `agent-default-model` row. True aims the
+     * harness at `model`; false leaves the row to the profile's own rows, which
+     * is what the user chose in dsh's Models page (standing ruling 12).
+     */
+    stateDefaultModel?: boolean
   }): {
     yml: string
     disabled: number
     skipped: string[]
+    /** Rows this release no longer composes, which the caller must say out loud. */
+    drift: string[]
     presetMounts: string[]
     /** Preset children dropped as unresolvable, with the preset row that carried them. */
     staleChildren: Array<{ row: string; id: string; name: string }>
@@ -46,6 +54,10 @@ export interface OverlayModule {
   stripManagedChildLines(cfgLines: string[]): string[]
   dropUnresolvableChildLines(cfgLines: string[], isInstalled: (name: string) => boolean): { lines: string[]; dropped: Array<{ id: string; name: string }> }
   mergePatchLayer(existing: string, overlayYml: string): string
+  /** A top-level row's config lines as the profile's own rows state them (fence excluded). */
+  patchUserRowConfig(patchText: string, rowId: string): string[]
+  /** The route the profile's own rows aim the default model at, or null. */
+  patchStatesDefaultModel(patchText: string): { provider: string; model: string } | null
   PATCH_LAYER_START: string
   PATCH_LAYER_END: string
   PRIVACY_ROWS: readonly string[]

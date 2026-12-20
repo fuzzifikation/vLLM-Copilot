@@ -4,6 +4,16 @@
  * sides, so the registry readers are `state/config.ts` and the core types.
  * Duplicating the registry under a second key would only create a second truth
  * to fall out of sync.
+ *
+ * Neither is anything dsh's own UI already offers (standing ruling 12 in
+ * `docs/harness.md`). The default model, the title model and its output budget,
+ * the any-to-any subagent authorization and Computer Use all used to be keys
+ * here, and every one of them had a live counterpart in the harness's settings
+ * pages - pages whose writes our generated layer then overruled at the next
+ * start. Deleting the keys made those pages true. Do not re-add one without
+ * checking that dsh has no setting for it: the test is `--dump-config` plus the
+ * plugin's own config schema, because the fields a row declares are exactly
+ * what that UI projects.
  */
 import * as vscode from 'vscode'
 import { isSafeVersionSpec } from './runtime.js'
@@ -15,13 +25,14 @@ export interface AuxChoice {
 
 export interface BridgeSettings {
   dshVersion: string
-  defaultModelId: string
-  title: AuxChoice
+  /**
+   * Which model writes a session summary. dsh has no compaction model or budget to
+   * set anywhere in its UI (`@deepseek-ai/dsh-compaction` names a model only as a
+   * call option), so this one has nothing to shadow.
+   */
   compaction: AuxChoice
   /** Grace for in-flight harness requests before a config-restart lands. */
   drainTimeoutSeconds: number
-  /** Seconds between outbox ingestion passes. */
-  ingestIntervalSeconds: number
   /**
    * Harness personality FILE: either a NATIVE persona template (`prefix` /
    * `suffix` / `replaceIdentity`, applied by the persona plugin inside dsh's own
@@ -48,13 +59,6 @@ export interface BridgeSettings {
    *  marker; this setting is its persistent truth, seeded into the marker at
    *  prepare and written to the marker immediately on change. */
   captureSystemMessages: boolean
-  /**
-   * Default any-to-any subagent model authorization across every registered
-   * provider in the harness (`vllmc`, `github-copilot`, and any BYOK provider).
-   * True by default; any explicit Save in DeepSeek Harness's
-   * `Plugins -> Official -> Subagent` page overrides this default.
-   */
-  subagentAllowAllByDefault: boolean
 }
 
 function seconds(value: unknown, fallback: number, min: number): number {
@@ -82,14 +86,10 @@ function auxChoice(modelId: unknown, maxTokens: unknown): AuxChoice {
 export function readBridgeSettings(cfg = vscode.workspace.getConfiguration('vllm-copilot.harness')): BridgeSettings {
   return {
     dshVersion: safeVersionSpec(cfg.get<string>('dshVersion')),
-    defaultModelId: cfg.get<string>('defaultModelId')?.trim() ?? '',
-    title: auxChoice(cfg.get('titleModel'), cfg.get('titleMaxTokens')),
     compaction: auxChoice(cfg.get('compactionModel'), cfg.get('compactionMaxTokens')),
     drainTimeoutSeconds: seconds(cfg.get('drainTimeoutSeconds'), 120, 0),
-    ingestIntervalSeconds: seconds(cfg.get('ingestIntervalSeconds'), 10, 2),
     personalityFile: cfg.get<string>('personalityFile')?.trim() ?? '',
     personality: cfg.get<string>('personality')?.trim() ?? '',
     captureSystemMessages: cfg.get<boolean>('captureSystemMessages') === true,
-    subagentAllowAllByDefault: cfg.get<boolean>('subagentAllowAllByDefault') !== false,
   }
 }

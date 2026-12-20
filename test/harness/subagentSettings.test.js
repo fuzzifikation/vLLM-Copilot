@@ -1,17 +1,25 @@
 /**
  * The any-to-any subagent default: `dsh/plugin/cordis.patch.yml`'s base-layer
- * default for dsh's `subagent-model-selection-settings` row, plus the
- * `subagentAllowAllByDefault` setting and snapshot wiring that feed it.
+ * default for dsh's `subagent-model-selection-settings` row.
  *
- * There is no plugin behind this any more, and that is the point. Until 0.2.3 the
+ * There is no plugin behind this and, since standing ruling 12 in
+ * `docs/harness.md`, no vLLM-Copilot setting either: dsh's
+ * **Plugins -> Official -> Subagent** card offers the same choice, so a key here
+ * would only be a second switch for one wire - and ours was restated on every
+ * start, which made the card's own answer lose. What the base layer still does is
+ * derive a working default from the snapshot ("the registry has a live model"),
+ * and any Save in that card writes a user override outside our generated block,
+ * which then outranks this layer.
+ *
+ * There is no plugin behind the row at all, and that is the point. Until 0.2.3 the
  * default needed a session event written at `agent/created`, because dsh read the
  * first recorded `subagent/model-selection-policy` and nothing else; our plugin
  * appended the live catalog ahead of dsh's own static list. The 0.2.3 line moved
  * authorization into this row, which dsh reads on every delegation call, and its
  * README states that recorded policy events are now ignored. What is left to
- * certify is the row's `!!js` default: it must read OUR snapshot, honor the user's
- * opt-out, and never produce an enabled row with an empty route list, which dsh
- * answers by rejecting every delegation.
+ * certify is the row's `!!js` default: it must read OUR snapshot, never emit an
+ * enabled row with an empty route list (which dsh answers by rejecting every
+ * delegation), and ignore anything a retired setting once put in the snapshot.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,35 +41,29 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true })
 })
 
-describe('subagentAllowAllByDefault settings and snapshot wiring', () => {
-  it('reads subagentAllowAllByDefault from settings with default true', () => {
-    const fakeCfg = (values) => ({ get: (k) => values[k] })
-    expect(readBridgeSettings(fakeCfg({})).subagentAllowAllByDefault).toBe(true)
-    expect(readBridgeSettings(fakeCfg({ subagentAllowAllByDefault: true })).subagentAllowAllByDefault).toBe(true)
-    expect(readBridgeSettings(fakeCfg({ subagentAllowAllByDefault: false })).subagentAllowAllByDefault).toBe(false)
-    expect(readBridgeSettings(fakeCfg({ subagentAllowAllByDefault: 'false' })).subagentAllowAllByDefault).toBe(true)
-  })
+const registry = {
+  servers: [{ id: 'srv', serverUrl: 'http://localhost:8000' }],
+  models: [{ id: 'm1', server: 'srv' }],
+}
 
-  it('carries subagentAllowAllByDefault through buildSnapshot, writeSnapshot, parseSnapshot, and snapshotFingerprint', () => {
-    const base = {
-      servers: [{ id: 'srv', serverUrl: 'http://localhost:8000' }],
-      models: [{ id: 'm1', server: 'srv' }],
-    }
-    const on = buildSnapshot({ ...base, subagentAllowAllByDefault: true })
-    const off = buildSnapshot({ ...base, subagentAllowAllByDefault: false })
-    expect(on.subagentAllowAllByDefault).toBe(true)
-    expect(off.subagentAllowAllByDefault).toBe(false)
-    expect(snapshotFingerprint(on)).not.toBe(snapshotFingerprint(off))
+describe('the subagent default has no setting of ours to shadow dsh\'s card', () => {
+  it('reads no such key and stores no such flag', () => {
+    const fakeCfg = (values) => ({ get: (k) => values[k] })
+    // Absent from the reader entirely: a key that reads `true` while nothing
+    // consumes it is a settings entry that lies about having an effect.
+    expect('subagentAllowAllByDefault' in readBridgeSettings(fakeCfg({}))).toBe(false)
+    expect('subagentAllowAllByDefault' in readBridgeSettings(fakeCfg({ subagentAllowAllByDefault: false }))).toBe(false)
+
+    const snapshot = buildSnapshot({ ...registry, subagentAllowAllByDefault: false })
+    expect(snapshot.subagentAllowAllByDefault).toBeUndefined()
+    // And a leftover value in the payload must not churn the file: a flag that
+    // changes the fingerprint would restart a harness for a dead setting.
+    expect(snapshotFingerprint(snapshot)).toBe(snapshotFingerprint(buildSnapshot(registry)))
 
     const dir = makeTempDir()
     const snapshotFile = path.join(dir, 'snapshot.json')
-    const res1 = writeSnapshot({ snapshotFile, payload: on, plugin: pluginSnapshot })
-    expect(res1.written).toBe(true)
-    expect(JSON.parse(readFileSync(snapshotFile, 'utf8')).subagentAllowAllByDefault).toBe(true)
-
-    const res2 = writeSnapshot({ snapshotFile, payload: off, plugin: pluginSnapshot })
-    expect(res2.written).toBe(true)
-    expect(JSON.parse(readFileSync(snapshotFile, 'utf8')).subagentAllowAllByDefault).toBe(false)
+    expect(writeSnapshot({ snapshotFile, payload: snapshot, plugin: pluginSnapshot }).written).toBe(true)
+    expect(JSON.parse(readFileSync(snapshotFile, 'utf8')).subagentAllowAllByDefault).toBeUndefined()
   })
 })
 
@@ -75,7 +77,7 @@ describe('cordis.patch.yml subagent row', () => {
     expect(existsSync(path.resolve('dsh/plugin/subagent-models.js'))).toBe(false)
   })
 
-  it('evaluates the !!js expressions cleanly across VLLMC_SNAPSHOT, DSH_HOME, enabled, disabled, and missing snapshots', () => {
+  it('evaluates the !!js expressions cleanly across VLLMC_SNAPSHOT, DSH_HOME, enabled, empty, and missing snapshots', () => {
     const patch = readFileSync(path.resolve('dsh/plugin/cordis.patch.yml'), 'utf8')
     const enabledMatch = patch.match(/enabled:\s*!!js >-\r?\n\s+(.+)/)
     const modelsMatch = patch.match(/allowedModels:\s*!!js >-\r?\n\s+(.+)/)
@@ -95,11 +97,10 @@ describe('cordis.patch.yml subagent row', () => {
       expect(evalExpr(enabledMatch[1])).toBe(false)
       expect(evalExpr(modelsMatch[1])).toEqual([])
 
-      // Enabled with models -> true / deduplicated vllmc routes
+      // Models -> true / deduplicated vllmc routes
       writeFileSync(
         snap,
         JSON.stringify({
-          subagentAllowAllByDefault: true,
           config: { models: [{ id: 'Qwen3.8-Flash-Next' }, { id: 'Qwen3.8-Flash-Next' }, { id: 'OR-Model' }] },
         }),
       )
@@ -109,7 +110,8 @@ describe('cordis.patch.yml subagent row', () => {
         { provider: 'vllmc', model: 'OR-Model' },
       ])
 
-      // Opt-out -> false / []
+      // A snapshot still carrying the retired flag changes nothing: the card is
+      // the switch, and this layer must not grow a secret second input.
       writeFileSync(
         snap,
         JSON.stringify({
@@ -117,8 +119,8 @@ describe('cordis.patch.yml subagent row', () => {
           config: { models: [{ id: 'Qwen3.8-Flash-Next' }] },
         }),
       )
-      expect(evalExpr(enabledMatch[1])).toBe(false)
-      expect(evalExpr(modelsMatch[1])).toEqual([])
+      expect(evalExpr(enabledMatch[1])).toBe(true)
+      expect(evalExpr(modelsMatch[1])).toEqual([{ provider: 'vllmc', model: 'Qwen3.8-Flash-Next' }])
 
       // A snapshot whose model list is empty must not leave the card ON with no
       // routes to select.

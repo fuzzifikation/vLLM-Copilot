@@ -45,10 +45,24 @@ const SHUTDOWN_DRAIN_BUDGET_MS = 5000
 
 /**
  * Bridge settings the harness reads at boot, so changing one means a restart.
- * Everything else (`drainTimeoutSeconds` is read per stop, `ingestIntervalSeconds`
- * just re-arms a timer) must never cut a live turn.
+ * Everything else must never cut a live turn: `drainTimeoutSeconds` is read per
+ * stop, and the outbox pass runs on a fixed timer nobody configures.
+ *
+ * The list is short because most of it moved into dsh: the default model, the
+ * title row, the subagent authorization and Computer Use are dsh's settings now
+ * (standing ruling 12), and a change made in the harness UI takes effect the way
+ * dsh itself applies it, not through a VS Code restart of our choosing.
  */
-const BRIDGE_RESTART_KEYS = ['defaultModelId', 'titleModel', 'titleMaxTokens', 'compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile', 'subagentAllowAllByDefault'] as const
+const BRIDGE_RESTART_KEYS = ['compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile'] as const
+
+/**
+ * How often completed harness requests are folded into the usage ledger. Not a
+ * setting: it decided only how often a timer re-armed itself, which is a choice
+ * with no second useful answer, and the pass is background work the user never
+ * waits on. A `vllm-copilot.harness.ingestIntervalSeconds` left in settings.json
+ * now does nothing.
+ */
+const INGEST_INTERVAL_MS = 10_000
 
 let output: vscode.LogOutputChannel | undefined
 
@@ -643,11 +657,8 @@ export async function activateHarness(
     choices: () => {
       const s = readBridgeSettings()
       return {
-        defaultModelId: s.defaultModelId || undefined,
-        title: s.title,
         compaction: s.compaction,
         drainTimeoutMs: s.drainTimeoutSeconds * 1000,
-        subagentAllowAllByDefault: s.subagentAllowAllByDefault,
       }
     },
     captureEnabled: () => readBridgeSettings().captureSystemMessages,
@@ -952,10 +963,23 @@ export async function activateHarness(
     return closed
   }
 
-  /** Browser tabs carry the origin as label, so `127.0.0.1:port` IS the match. */
+  /**
+   * Browser tabs carry the origin as label, so `127.0.0.1:port` IS the match -
+   * proven by the e2e rail, which opens a real browser tab and waits for exactly
+   * that label. A RESTORED tab is a different story: the editor may name it after
+   * the page (`DeepSeek Harness`) and keep the address only in the URL it
+   * re-navigates to. So a label that merely CONTAINS the host:port counts too.
+   * Nothing looser is safe or needed: a loopback `host:port` substring means the
+   * tab points at an address this extension itself served, and the sweep still
+   * refuses to close one while that origin answers.
+   */
+  function tabShows(label: string, tab: vscode.Tab): boolean {
+    return tab.label === label || tab.label.includes(label)
+  }
+
   function tabGroupShowing(label: string): vscode.TabGroup | undefined {
     for (const group of vscode.window.tabGroups.all) {
-      if (group.tabs.some((tab) => tab.label === label)) return group
+      if (group.tabs.some((tab) => tabShows(label, tab))) return group
     }
     return undefined
   }
@@ -1378,9 +1402,7 @@ export async function activateHarness(
       // while a session runs is exactly the moment it earns its keep.
       if (event.affectsConfiguration('vllm-copilot.harness.logLevel')) applyLogLevel()
       // Only boot-time settings justify draining and restarting a live
-      // session. The ingest cadence re-arms here so the setting takes effect
-      // without a restart; none of these may cut an in-flight turn.
-      if (event.affectsConfiguration('vllm-copilot.harness.ingestIntervalSeconds') && ingestTimer) armIngestTimer()
+      // session; none of the rest may cut an in-flight turn.
       // Capture consent is deliberately NOT a restart key: the adapter re-reads
       // the on-disk marker at every capture and inside the write queue, so an
       // OFF stops the NEXT request instead of recording through a long drain.
@@ -1905,9 +1927,7 @@ export async function activateHarness(
   }
 
   function armIngestTimer(): void {
-    const seconds = Math.max(2, readBridgeSettings().ingestIntervalSeconds)
-    if (ingestTimer) clearInterval(ingestTimer)
-    ingestTimer = setInterval(() => void ingestPass(), seconds * 1000)
+    ingestTimer = setInterval(() => void ingestPass(), INGEST_INTERVAL_MS)
     ingestTimer.unref?.()
   }
 

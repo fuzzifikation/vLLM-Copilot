@@ -229,12 +229,45 @@ try {
   console.error('  dsh/dsh.json must carry the pinned version\'s own "engines.node" text in "requiresNode"; repair it with: node scripts/harness/dsh-fresh.mjs --adopt <version>')
   process.exit(1)
 }
+/**
+ * The rule stated at the top of this file, checked: the plugin's declared peer
+ * must EQUAL the certified pin. `--adopt` writes both in one run, so the pair
+ * only drifts when a human edits one side (or an adoption is interrupted), and
+ * the failure is not cosmetic: dsh's plugin manager polices the declared peer at
+ * install time, so a stale range makes the harness refuse to install our own
+ * staged plugin on a machine where this rail just printed "up to date".
+ */
+function peerDrift(pinned) {
+  let declared
+  try {
+    declared = JSON.parse(readFileSync(pluginManifest, 'utf8')).peerDependencies?.[LLM_PKG]
+  } catch (err) {
+    return `${path.relative(repoRoot, pluginManifest)} is unreadable (${String(err).replace(/\s+/g, ' ').slice(0, 120)})`
+  }
+  return declared === pinned ? undefined : `${path.relative(repoRoot, pluginManifest)} declares ${LLM_PKG} ${JSON.stringify(declared ?? null)}, the certified pin is ${pinned}`
+}
+
 const { pinned, overridden } = describeDshVersion()
 const tags = distTags()
 console.log(`${DSH_PKG}: latest=${tags.latest} alpha=${tags.alpha ?? '-'} next=${tags.next ?? '-'} | certified pin=${pinned}${overridden ? ' (DSH_VERSION override active)' : ''} | requires node ${certifiedRequires}`)
 if (overridden) {
   console.log('DSH_VERSION is set: this run certifies a candidate, it does not move the pin.')
   process.exit(0)
+}
+// Only now, with the pin being this tree's own: under a DSH_VERSION override the
+// manifests legitimately name another version, and that path exits above.
+const peerProblem = peerDrift(pinned)
+if (peerProblem) {
+  console.error(`FAIL: ${peerProblem}`)
+  console.error(`  repair by hand: the peer line must read exactly "${pinned}", then npm install.`)
+  try {
+    console.error(`  or re-certify the pin against the peer you prefer: node scripts/harness/dsh-fresh.mjs --adopt ${assertExact(pinned, 'certified pin')}`)
+  } catch {
+    // The pin itself is the unreadable side; the line above already says which
+    // file disagrees, and no copy-paste command is offered for a number this
+    // script refuses to trust.
+  }
+  process.exit(1)
 }
 // The other tags, on the record, and printed BEFORE any verdict: when `latest`
 // drifts the run exits 1 below, and the tag upstream ships now

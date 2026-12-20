@@ -41,7 +41,7 @@
  * that inject it), the second is `dsh-credentials-local`, a local store.
  */
 export const PRIVACY_ROWS = [
-  'deepseek-account', // dsh-deepseek-account-platform: account/login platform endpoints
+  'deepseek-account', // dsh-deepseek-account: account/login platform endpoints
   'deepseek-auth', // dsh-deepseek-auth (0.3 base row): the credential door every row below asks to open
   'llm-deepseek', // api-key-backed DeepSeek provider: must not be reachable at all
   'llm-deepseek-account', // same provider, account-bound
@@ -59,11 +59,12 @@ export const PRIVACY_ROWS = [
  * above without these leaves the composition warning `pending (waiting for
  * service: deepseekAccount)` on every single boot, which trains the user to
  * ignore warnings; disabling the dependents composes the tree clean. Verified
- * against the 0.2.0-rc.2 web composition, where `account-controller` was the
- * one entry left dangling by disabling `deepseek-account`.
+ * against the 0.3.0-rc.4 web composition, where the account UI is the only
+ * entry left dangling by disabling `deepseek-account`: 0.2's
+ * `account-controller` is gone from the dump, and a row a release removed is
+ * reported by `drift`, not carried here as a wish.
  */
 export const DEPENDENT_ROWS = [
-  'account-controller',
   'ui-settings-account',
 ]
 
@@ -317,6 +318,13 @@ export function dropUnresolvableChildLines(cfgLines, isInstalled) {
 const HONEST_PRESET_PERSONA = 'You are a helpful assistant powered by the {{model}} model.'
 
 /**
+ * Persona config keys a sanitised preset keeps verbatim: switches, never prompt
+ * text. Keep this list short and named — every entry is a promise that we know
+ * what the key does and that it cannot carry an identity claim.
+ */
+const PERSONA_CARRY_KEYS = ['includeRuntimeContext']
+
+/**
  * An assistant's own identity claim, not a sentence that happens to contain the
  * brand. `preset-cordis` legitimately says the user is customizing DeepSeek Harness,
  * which is the name of the application this product runs; rewriting that would be
@@ -378,12 +386,28 @@ export function sanitizePresetPersonaLines(cfgLines) {
       if (line.match(/^\s*/)[0].length <= configIndent) break
     }
     const body = block.slice(cAt + 1, k)
-    // One replacement rather than a line edit: the claim can sit in a folded block
-    // scalar, and the keys that came with it (`complete`, `includeRuntimeContext`)
-    // exist to serve that claim. Everything else about the child, its `name` above
-    // all (without it the id names no module), travels untouched.
-    const restated = ASSISTANT_IS_DEEPSEEK.test(body.join('\n'))
-      ? [`${' '.repeat(configIndent + 2)}prefix: ${HONEST_PRESET_PERSONA}`]
+    // One replacement rather than a line edit: the claim can sit in a folded
+    // block scalar, and `complete: true` exists to serve that claim — it makes
+    // the persona the whole system prompt, which is how a preset declares the
+    // assistant to be DeepSeek and forbids everything else. The `prefix` swap
+    // alone is not enough, because 0.2 and 0.3 also shipped a persona with
+    // `complete: true` WITHOUT any claim: the flag on its own is the bug, so
+    // both directions strip it and let dsh's own sections back in.
+    //
+    // What is NOT prompt text survives the swap, because it is a switch and not
+    // a claim, and dropping it quietly undoes an upstream decision: 0.3's Chat
+    // preset pairs `complete: true` with `includeRuntimeContext: false`, and
+    // that second key is the only thing calling
+    // `systemPrompt.suppressRuntimeContext()` — which is what keeps the
+    // working-directory line out of a Chat session, and the vendor's
+    // v0.3.0-rc.2 `chat-tools` guide says to keep it out. A key
+    // `PERSONA_CARRY_KEYS` does not name is dropped with the body on purpose:
+    // the next `complete`-class landmine must not earn a free pass by sitting
+    // in the same block.
+    const claim = ASSISTANT_IS_DEEPSEEK.test(body.join('\n'))
+    const carried = body.filter((l) => PERSONA_CARRY_KEYS.some((key) => l.trimStart().startsWith(`${key}:`)))
+    const restated = claim
+      ? [`${' '.repeat(configIndent + 2)}prefix: ${HONEST_PRESET_PERSONA}`, ...carried]
       : body.filter((l) => !/^\s*complete:\s*['"]?true['"]?\s*$/i.test(l))
     out.push(...block.slice(0, cAt), block[cAt], ...restated, ...block.slice(k))
     i = j - 1
@@ -469,8 +493,23 @@ export function rowConfigLines(dumpText, rowId) {
  *   `dropUnresolvableChildLines`); omit only where the profile is always fresh
  *   against the current runtime (the rails' scratch homes), because without it
  *   a preset child removed by a runtime swap echoes through every regenerate.
+ * @param opts.stateDefaultModel whether this compose owns the `agent-default-model`
+ *   row: true (the default, and what the rails get) aims the harness at `model`;
+ *   false leaves the row to the profile's own rows, which is what the user set in
+ *   dsh's Models page. The CALLER decides, from `patchStatesDefaultModel` on the
+ *   patch layer - never from the composed dump, where our own previous row would
+ *   pose as the user's choice.
+ * @param opts.expectPrivacyRows whether this composition is one we certify the
+ *   privacy law against: true (the default) reports a named privacy row that the
+ *   dump no longer carries as `drift`. false reports it as a skip, for a
+ *   composition that never mounted the product rows in the first place - the
+ *   headless profile a rail boots has no account UI, no product telemetry surface
+ *   and no chat import, so its absence says nothing about a rename. A caller that
+ *   passes false is stating a fact it created (`--from-default-profile headless`),
+ *   and it is giving up the one check that catches a privacy row moving house, so
+ *   nothing that ships to a user may pass it.
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled, stateDefaultModel = true, expectPrivacyRows = true } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -479,9 +518,18 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
   const disabledRows = [...new Set([...PRIVACY_ROWS, ...DEPENDENT_ROWS])]
   let disabled = 0
   const skipped = []
+  // A privacy row we named and the release no longer has is not a benign skip:
+  // the next DeepSeek-reaching row arrives under a different id and the profile
+  // keeps phoning home while every check passes. `skipped` is for the notes a
+  // user would only shrug at; `drift` is for the ones the caller must say out loud.
+  const drift = []
   for (const row of disabledRows) {
     if (!present.has(row)) {
-      skipped.push(row)
+      if (PRIVACY_ROWS.includes(row) && expectPrivacyRows) {
+        drift.push(`privacy row '${row}' is not in the composed tree: nothing disables it any more`)
+      } else {
+        skipped.push(row)
+      }
       continue
     }
     lines.push(`- id: ${row}`, '  disabled: true')
@@ -493,31 +541,46 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
         'dsh composition drifted; re-verify row ids against --dump-config before trusting this overlay.',
     )
   }
-  if (!present.has(DEFAULT_MODEL_ROW)) {
-    throw new Error(`row '${DEFAULT_MODEL_ROW}' not found in the dump; cannot aim the default model at ${provider}/${model}`)
-  }
+  // The default model is dsh's decision, not ours (standing ruling 12): its
+  // Models page writes this very row, and restating it on every prepare used to
+  // put that page's choice back the moment the harness restarted. So the row is
+  // aimed in exactly two situations: a profile that has never named a model, so
+  // a fresh install still works with no clicks at all, and a row naming a vllmc
+  // model that is no longer in the registry, where silence would strand every
+  // new session on a model that does not exist. Whatever else the user picked
+  // inside dsh composes untouched, thinking level included. The caller owns that
+  // call; see `stateDefaultModel`.
+  // Declared outside the gate because the result reports the level it kept or
+  // dropped whichever way this compose went; with the row left to dsh there is
+  // none to report, which the empty shape says honestly.
+  let level = { lines: [] }
+  if (stateDefaultModel) {
+    if (!present.has(DEFAULT_MODEL_ROW)) {
+      throw new Error(`row '${DEFAULT_MODEL_ROW}' not found in the dump; cannot aim the default model at ${provider}/${model}`)
+    }
 
-  // Drop only the row's OWN provider/model keys (exactly the row config's
-  // indent). A deeper provider/model belongs to a nested map and must travel
-  // verbatim; an indent-blind filter used to delete those silently.
-  const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
-  const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
-  // The thinking level travels through its own gate: it names a mode of a
-  // model, and this row is about to name a different one. See
-  // `restateDefaultModelEffort`.
-  const level = restateDefaultModelEffort(carried, efforts)
-  lines.push(
-    `- id: ${DEFAULT_MODEL_ROW}`,
-    '  config:',
-    ...level.lines,
-    // JSON quoting is YAML quoting: the model is a user-chosen display name,
-    // and an unquoted "gpt: fast" turns the row into a broken mapping while
-    // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
-    // model; neither is acceptable for a name typed by a user.
-    `    provider: ${JSON.stringify(provider)}`,
-    `    model: ${JSON.stringify(model)}`,
-    ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
-  )
+    // Drop only the row's OWN provider/model keys (exactly the row config's
+    // indent). A deeper provider/model belongs to a nested map and must travel
+    // verbatim; an indent-blind filter used to delete those silently.
+    const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
+    const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
+    // The thinking level travels through its own gate: it names a mode of a
+    // model, and this row is about to name a different one. See
+    // `restateDefaultModelEffort`.
+    level = restateDefaultModelEffort(carried, efforts)
+    lines.push(
+      `- id: ${DEFAULT_MODEL_ROW}`,
+      '  config:',
+      ...level.lines,
+      // JSON quoting is YAML quoting: the model is a user-chosen display name,
+      // and an unquoted "gpt: fast" turns the row into a broken mapping while
+      // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
+      // model; neither is acceptable for a name typed by a user.
+      `    provider: ${JSON.stringify(provider)}`,
+      `    model: ${JSON.stringify(model)}`,
+      ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
+    )
+  }
 
   // State the Preview Notice acknowledgement (owner ruling 2026-10-05, see
   // WELCOME_NOTICE_ACK_* above). Restating the row replaces its whole config,
@@ -572,6 +635,7 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
     yml: lines.join('\n') + '\n',
     disabled,
     skipped,
+    drift,
     presetMounts,
     staleChildren,
     provider,
@@ -620,4 +684,65 @@ export function mergePatchLayer(existing, overlayYml) {
   const block = [PATCH_LAYER_START, ...rows.split(/\r?\n/).map((l) => l.replace(/\s+$/, '')), PATCH_LAYER_END]
   const body = kept.length ? [...kept, '', ...block] : block
   return body.join('\n') + '\n'
+}
+
+/**
+ * The lines of a TOP-LEVEL row's `config:` as the profile's OWN rows state it,
+ * with the generated fence excluded - which is exactly what dsh's own settings
+ * pages write, and the only honest source for "did the user already decide this?"
+ * `[]` means nobody has said anything at that level, which is the caller's signal
+ * to speak.
+ *
+ * The fence is excluded on purpose. This question is asked of the file the
+ * previous prepare wrote, so a scan over the whole file would find OUR OWN row
+ * and read it back as a user decision: the next restart would then write nothing,
+ * the row would vanish, and the aim set on the first start would quietly undo
+ * itself. Only a row the user (or dsh's page) owns counts as theirs.
+ *
+ * @param patchText the current `cordis.patch.yml` ('' when absent)
+ * @param rowId the row to read, unquoted
+ */
+export function patchUserRowConfig(patchText, rowId) {
+  const isRow = new RegExp(`^- id: '?${rowId}'?\\s*$`)
+  const lines = []
+  let inGenerated = false
+  let inRow = false
+  for (const raw of String(patchText ?? '').split(/\r?\n/)) {
+    const line = raw.trimEnd()
+    if (line === PATCH_LAYER_START) { inGenerated = true; continue }
+    if (line === PATCH_LAYER_END) { inGenerated = false; continue }
+    if (inGenerated) continue
+    // Top level only: rows live at column 0, and a nested `- id:` (a preset
+    // child) is somebody else's row wearing the same key.
+    if (/^- /.test(line)) {
+      inRow = isRow.test(line)
+      if (!inRow) lines.length = 0
+      continue
+    }
+    if (inRow) lines.push(line)
+  }
+  return lines
+}
+
+/**
+ * The route the profile's own rows aim the default model at, or null while nobody
+ * has named one. dsh's Models page writes `provider` and `model` into
+ * `agent-default-model`, and per standing ruling 12 that choice outranks ours, so
+ * the compose asks here before it aims anything. Keys are read at the row config's
+ * own indent: a deeper `provider` belongs to a nested map, not to this row.
+ *
+ * @returns `{ provider, model }` with YAML quoting removed, or null
+ */
+export function patchStatesDefaultModel(patchText) {
+  let provider
+  let model
+  for (const line of patchUserRowConfig(patchText, DEFAULT_MODEL_ROW)) {
+    const kv = /^ {4}(provider|model):\s*(.*?)\s*$/.exec(line)
+    if (!kv) continue
+    const value = kv[2].replace(/^["']|["']$/g, '')
+    if (!value) continue
+    if (kv[1] === 'provider') provider = value
+    else model = value
+  }
+  return provider !== undefined && model !== undefined ? { provider, model } : null
 }

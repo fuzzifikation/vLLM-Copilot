@@ -318,13 +318,19 @@ export async function findHarnessProcesses(dshHome: string): Promise<HarnessProc
   }
   const found: HarnessProcess[] = []
   if (isWindows) {
-    // `pid|name` per match: the CIM filter is already scoped to node, and the
-    // name is what lets a caller show a person WHAT it found.
+    // `pid|name` per match: the CIM filter is already scoped to processes that
+    // can only be ours, and the name is what lets a caller show a person WHAT it
+    // found. Not just `node.exe`: since 0.3.0-rc.2 Computer Use is on by default
+    // and its helper is `dsh-cua-windows.exe`, so a node-only filter reports
+    // "nothing names that folder" while a helper still holds a file in it and the
+    // uninstall's delete answers EPERM. Anything whose command line quotes THIS
+    // home and whose image is node or a `dsh-*` helper is ours by construction;
+    // a stranger's process does not run out of our globalStorage tree.
     for (const row of await lines('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name LIKE 'dsh-%.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
     ])) {
       const [pid, name] = row.split('|')
       found.push({ pid: Number.parseInt(pid ?? '', 10), name: (name ?? '').trim() })

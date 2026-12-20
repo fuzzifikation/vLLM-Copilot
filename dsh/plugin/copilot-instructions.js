@@ -61,6 +61,26 @@ const MAX_INSTRUCTIONS_RECURSION_DEPTH = 5
 const FILE_TOUCH_TOOLS = new Set(['read', 'write', 'edit'])
 const DEDUPE_ROOT_FILES = ['AGENTS.md', 'CLAUDE.md']
 
+/**
+ * What has already been injected into each session, held at module scope so every
+ * instance of this plugin shares one answer.
+ *
+ * The generated profile mounts this child into every tool-bearing preset, and a boot
+ * with two patch rows naming one module imports the module TWICE and registers two
+ * listeners on each hook (measured on 0.3.0-rc.4: one import failure line per row id
+ * when both rows were broken at once). Today the duplication stays off the wire
+ * because dsh threads an accepted pre-step decision into the next listener, so the
+ * second copy sees the first one's block (measured: reverting this shared state
+ * changed nothing on the boot rail's wire) - which is a vendor chaining order, not a
+ * guarantee we own. "Have I already said this?" is a fact about the session, so the
+ * copies share the answer, and `tools/result` firing once per copy can no longer
+ * queue one touched file twice. The per-step transcript read below carries the same
+ * answer into a resumed session or a rebuilt state. `homeDir` is part of the entry
+ * because the test seam can point copies at different homes; production always
+ * resolves it to undefined, so real mounts share one entry per session.
+ */
+const sessionState = new WeakMap()
+
 export const inject = ['agents', 'workingDirectory']
 
 /**
@@ -406,16 +426,15 @@ export function apply(ctx, config = {}) {
   const homeDir = typeof config?.homeDir === 'string' && config.homeDir.length > 0 ? config.homeDir : undefined
 
   /** Per-session cache of `{ projectRoot, scoped, injectedPaths, pendingScoped }` for on-touch matching. */
-  const sessionState = new WeakMap()
-
   const ensureSessionState = (agent, cwd) => {
     const projectRoot = findProjectRoot(cwd)
     const existing = sessionState.get(agent.session)
-    if (existing && existing.projectRoot === projectRoot) return existing
+    if (existing && existing.projectRoot === projectRoot && existing.homeDir === homeDir) return existing
     const { alwaysOn, scoped } = discoverCopilotInstructions(projectRoot, { homeDir })
     const { hasBaseline, loadedPaths } = collectLoadedState(agent)
     const state = {
       projectRoot,
+      homeDir,
       alwaysOn,
       scoped,
       hasBaseline,
@@ -435,18 +454,22 @@ export function apply(ctx, config = {}) {
       const cwd = await ctx.workingDirectory.ensure(agent, signal)
       signal?.throwIfAborted?.()
       const state = ensureSessionState(agent, cwd)
-      const { hasBaseline } = collectLoadedState(agent, [...messages, ...decision.messages])
+      // Ask the transcript every step, not only this module's memory: a resumed
+      // session, or a state rebuilt after the working directory moved to another
+      // project root, must still see what the model already holds before adding to
+      // it. Anything found there counts as injected.
+      const loaded = collectLoadedState(agent, [...messages, ...decision.messages])
+      for (const p of loaded.loadedPaths) state.injectedPaths.add(p)
+      const hasBaseline = loaded.hasBaseline || state.hasBaseline
       const additions = []
 
-      if (!hasBaseline && !state.hasBaseline) {
+      if (!hasBaseline) {
         state.hasBaseline = true
         const { text: baselineText, includedPaths } = renderInstructionsBlockWithPaths(state.alwaysOn)
         if (baselineText) {
           for (const p of includedPaths) state.injectedPaths.add(p)
           additions.push(createInstructionsMessage(baselineText, { baseline: true, paths: includedPaths }))
         }
-      } else {
-        state.hasBaseline = true
       }
 
       if (state.pendingScoped.length > 0) {

@@ -62,12 +62,16 @@ export interface RegistryView {
   personalityFile?: string
 }
 
+/**
+ * What the extension's settings still decide about the harness. The list is short
+ * on purpose: a choice dsh's own UI offers belongs to dsh (standing ruling 12), so
+ * `defaultModelId`, the title model and budget, the subagent authorization
+ * default and computer use all left this list and stopped being restated in the
+ * profile. What remains has no dsh equivalent to defer to.
+ */
 export interface BridgeChoices {
-  defaultModelId?: string
-  title?: AuxChoice
   compaction?: AuxChoice
   drainTimeoutMs: number
-  subagentAllowAllByDefault?: boolean
 }
 
 export interface BridgeDeps {
@@ -510,9 +514,29 @@ export class Bridge {
     // Only a caller with no editor at all (the rails) omits the hook and skips.
     const mountEditorTools = this.deps.controlEndpoint !== undefined
     const installed = this.installedPackages(runtime)
+    const patchFile = path.join(this.deps.paths.profile, 'cordis.patch.yml')
+    const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
+    // Whose default model is this? dsh's Models page writes `agent-default-model`
+    // itself, and a choice made inside dsh composes untouched (standing ruling 12)
+    // - which is why this extension has no `defaultModelId` setting any more. Two
+    // situations still need a word from us: a profile that has never named a
+    // model, so a fresh install boots usable with no clicks, and a row naming a
+    // vllmc model the registry no longer holds, where silence would leave every
+    // New Session pointed at a model that does not exist. A row naming ANOTHER
+    // provider is never ours to touch, however our registry moves.
+    // The question goes to BOTH patch files a Save can land in. The editor writes
+    // the profile patch it shows, but names a home-level patch as the target when
+    // one already holds the override, and a profile row outranks that one - so a
+    // route we failed to read there is a route we would quietly overrule.
+    const homePatch = path.join(this.deps.paths.root, 'cordis.patch.yml')
+    const homeText = homePatch !== patchFile && existsSync(homePatch) ? readFileSync(homePatch, 'utf8') : ''
+    const chosen = overlay.patchStatesDefaultModel(existing) ?? overlay.patchStatesDefaultModel(homeText)
+    const aimOurs = chosen === null
+      || (chosen.provider === 'vllmc' && !snapshot.modelIds.includes(chosen.model))
     const result = overlay.buildOverlay(dump, {
       provider: 'vllmc',
       model: snapshot.defaultModelId,
+      stateDefaultModel: aimOurs,
       // Restated preset children must name packages THIS runtime holds. The
       // mount feeds its own previous output back through the dump, so a child
       // a runtime swap removed would echo forever - and since 0.3 validates
@@ -526,8 +550,6 @@ export class Bridge {
       ...(snapshot.efforts.length ? { efforts: snapshot.efforts } : {}),
       mountEditorTools,
     })
-    const patchFile = path.join(this.deps.paths.profile, 'cordis.patch.yml')
-    const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : ''
     const merged = overlay.mergePatchLayer(existing, result.yml)
     if (merged !== existing) {
       // Owner-only on POSIX: this layer holds the user's own profile rows as well
@@ -538,7 +560,10 @@ export class Bridge {
     // The label, not the id: our generated config ids embed hostnames, and logs
     // print wire ids and display names only.
     this.deps.log.info(
-      `patch layer regenerated: ${result.disabled} rows disabled, default model "${snapshot.wireLabel}", ` +
+      `patch layer regenerated: ${result.disabled} rows disabled, ` +
+        (aimOurs
+          ? `default model "${snapshot.wireLabel}"`
+          : `default model left as dsh's own settings state it (provider "${chosen?.provider}")`) + ', ' +
         (mountEditorTools ? `editor tools mounted on ${result.presetMounts.length} preset(s)` : 'editor tools not mounted (this caller has no editor)'),
     )
     // Each dropped name is a package a runtime swap removed while the profile's
@@ -546,6 +571,20 @@ export class Bridge {
     // exactly what an `agent-preset/invalid` report needs.
     for (const child of result.staleChildren) {
       this.deps.log.warn(`dropped stale preset child "${child.id}" (${child.name}) from ${child.row}: ${child.name} is not installed on dsh ${runtime.version}`)
+    }
+    // Composition drift, said out loud. A privacy row this file names that the
+    // installed release no longer composes means NOTHING disables it any more:
+    // the same behaviour returns under a new id while every rail stays green and
+    // the profile keeps phoning home. This is the one place that notice can be
+    // heard, so it is a warning and not a counter.
+    for (const line of result.drift) {
+      this.deps.log.warn(`overlay drift: ${line}`)
+    }
+    // The notes a user would shrug at: a preset row this composition has no use
+    // for, a feature row the release does not ship. INFO, because the report
+    // carries the log and nothing here needs a popup.
+    for (const line of result.skipped) {
+      this.deps.log.info(`overlay: ${line}`)
     }
     // The invisible half of aiming a default model. Without the drop the user
     // meets the stale level as their first message of every new session:
@@ -600,7 +639,7 @@ export class Bridge {
    * row, and re-deriving them from the editor registry would let the row and
    * the adapter's advertised ladder disagree by however the registry drifted.
    */
-  private readSnapshotDefault(): { defaultModelId: string; wireLabel: string; efforts: string[] } {
+  private readSnapshotDefault(): { defaultModelId: string; wireLabel: string; efforts: string[]; modelIds: string[] } {
     const parsed = JSON.parse(readFileSync(this.deps.paths.snapshot, 'utf8')) as {
       defaultModelId?: string
       config?: { models?: Array<{ id?: string; vllmModelId?: string; displayName?: string; modelModes?: Record<string, unknown> }> }
@@ -609,11 +648,16 @@ export class Bridge {
     if (typeof defaultModelId !== 'string' || !defaultModelId) {
       throw new Error('snapshot has no defaultModelId; refusing to compose a harness with no default model')
     }
-    const model = parsed.config?.models?.find((m) => m.id === defaultModelId)
+    const models = Array.isArray(parsed.config?.models) ? parsed.config.models : []
+    const model = models.find((m) => m.id === defaultModelId)
     const wireLabel = model?.vllmModelId || model?.displayName || 'configured default'
     const modes = model?.modelModes
     const efforts = modes && typeof modes === 'object' && !Array.isArray(modes) ? Object.keys(modes) : []
-    return { defaultModelId, wireLabel, efforts }
+    // Which models exist as far as this harness is concerned: the profile's own
+    // default-model row is compared against this, so a row naming a model the
+    // user deleted gets re-aimed instead of stranding every new session.
+    const modelIds = models.map((m) => m.id).filter((id): id is string => typeof id === 'string' && id !== '')
+    return { defaultModelId, wireLabel, efforts, modelIds }
   }
 
   /**
