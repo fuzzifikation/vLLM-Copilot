@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.40.12
+
+A link clicked in the embedded harness had no road to the editor's browser, and a link in an unsupported scheme could destroy the panel. A pnpm major upgrade could also stop the harness from starting, with its profile still linked to the old store. Both link roads now run through this window, and the profile is repaired before the next start.
+
+### Fixed
+
+- A web or mail link clicked in the harness panel, in a tool card, or on a deliverable opens the system browser or the OS mail handler. The panel lives in a Chromium sandbox that grants no popup permission, so every such click had been silently doing nothing.
+- A link whose scheme this window declines (`vscode://`, `dsh-app://`, `file://`) is refused with a notice naming the scheme, instead of navigating the harness view into a blank page.
+- A harness profile whose package tree was linked to an older pnpm store is reinstalled with `pnpm install --force` before the adapter installs, so a pnpm major upgrade no longer stops the harness from starting with `ERR_PNPM_UNEXPECTED_STORE`.
+
 ## v1.40.11
 
 Repairs harness updates for profiles that still carry the retired scoped adapter, and labels the update notice with the extension and version that produced it.
