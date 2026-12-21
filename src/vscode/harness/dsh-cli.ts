@@ -195,17 +195,60 @@ export async function ensureAdapterInstalled(opts: {
   const legacyDir = path.join(opts.profileModules, '@fuzzifikation', ADAPTER_PACKAGE)
   const legacyRegistered = hasLegacyAdapter(opts.profileModules)
   if (!legacyRegistered && !existsSync(legacyDir) && stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
-  const run = opts.run ?? requireDsh
+  // runDsh, not requireDsh: the drift check below needs the FULL output, and
+  // requireDsh throws with the last 1200 characters only, which is exactly the
+  // truncation that can cut the error code off the first line of a long pnpm
+  // report. The exit code stays in the message either way.
+  const run = opts.run ?? runDsh
+  // One plugin call with pnpm's layout-drift refusal handled. After a pnpm
+  // major upgrade (or a store-dir move) the profile's node_modules is linked
+  // from the OLD store, and pnpm refuses every mutation with
+  // ERR_PNPM_UNEXPECTED_STORE (its sibling drift codes share the cure)
+  // because the proof lives in node_modules/.modules.yaml. dsh forwards
+  // remaining arguments to pnpm verbatim, so `dsh plugin --profile x install
+  // --force` is pnpm's own documented cure: --force recreates a modules
+  // directory built by a non-compatible pnpm version. Run that once, then
+  // retry the original call. Plain `pnpm install` is NOT enough on a default
+  // store (measured: "Already up to date", then the add still fails). Any
+  // other failure keeps its original loud message.
+  const runPlugin = async (args: string[], timeoutMs: number, what: string): Promise<DshResult> => {
+    const attempt = async (): Promise<{ result?: DshResult; detail?: string; output?: string }> => {
+      try {
+        const result = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args, timeoutMs, onLine: opts.onLine })
+        if (result.code === 0) return { result }
+        const tail = (result.stderr.trim() || result.stdout.trim()).slice(-800)
+        return {
+          detail: tail ? `${tail} (exit ${result.code})` : `exit ${result.code}`,
+          // The whole stream, not the 800-char tail: pnpm prints the error
+          // code on its FIRST line, which a long help text pushes out of the tail.
+          output: `${result.stderr}\n${result.stdout}`,
+        }
+      } catch (err) {
+        return { detail: (err as Error).message }
+      }
+    }
+    let outcome = await attempt()
+    if (!outcome.result && isPnpmLayoutDrift(outcome.output ?? outcome.detail ?? '')) {
+      opts.onLine?.('pnpm reported the profile tree is linked from a different store; recreating it with pnpm install --force and retrying')
+      let repaired: DshResult
+      try {
+        repaired = await run({
+          binPath: opts.binPath,
+          dshHome: opts.dshHome,
+          args: ['plugin', '--profile', opts.profile, 'install', '--force'],
+          timeoutMs,
+          onLine: opts.onLine,
+        })
+      } catch (err) {
+        repaired = { code: 1, stdout: '', stderr: (err as Error).message }
+      }
+      if (repaired.code === 0) outcome = await attempt()
+    }
+    if (outcome.result) return outcome.result
+    throw new Error(`${what}: ${outcome.detail || 'no output'}`)
+  }
   if (legacyRegistered) {
-    let result: DshResult
-    try {
-      result = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], timeoutMs: 120_000, onLine: opts.onLine })
-    } catch (err) {
-      throw new Error(`could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}: ${(err as Error).message}`)
-    }
-    if (result.code !== 0) {
-      throw new Error(`could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}: ${(result.stderr || result.stdout).trim().slice(-800) || `exit ${result.code}`}`)
-    }
+    await runPlugin(['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], 120_000, `could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}`)
   }
   if (existsSync(legacyDir)) rmSync(legacyDir, { recursive: true, force: true })
   if (hasLegacyAdapter(opts.profileModules)) {
@@ -215,11 +258,8 @@ export async function ensureAdapterInstalled(opts: {
     // Only ours: the guard refuses to delete anything not named for our pair.
     if (existsSync(c.copyDir)) rmSync(c.copyDir, { recursive: true, force: true })
   }
-  const added = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000, onLine: opts.onLine })
-  if (added.code !== 0) {
-    // requireDsh throws on a nonzero exit; a custom runner must not be mistaken for success.
-    throw new Error(`dsh plugin add failed (exit ${added.code}): ${(added.stderr || added.stdout).trim().slice(-800) || 'no output'}`)
-  }
+  // A custom runner's nonzero exit must not be mistaken for success: runPlugin throws on it.
+  await runPlugin(['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], 600_000, 'dsh plugin add failed')
   for (const c of copies) {
     if (!manifestsMatch(c.vendorDir, c.copyDir)) {
       throw new Error(
@@ -232,6 +272,23 @@ export async function ensureAdapterInstalled(opts: {
 
 const ADAPTER_PACKAGE = 'dsh-adapter-vllmc'
 const LEGACY_ADAPTER_PACKAGE = '@fuzzifikation/dsh-adapter-vllmc'
+
+/**
+ * pnpm's own error codes for a node_modules directory that disagrees with the
+ * configured store/layout (UNEXPECTED_STORE, UNEXPECTED_VIRTUAL_STORE,
+ * MODULES_BREAKING_CHANGE, NODE_LINKER_DIFF, the hoist-pattern diffs and
+ * VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF). Every one of them tells the user to run
+ * `pnpm install` to recreate the modules directory. The codes are the stable
+ * interface; the human phrase is a fallback for a message whose code line
+ * was trimmed away.
+ */
+function isPnpmLayoutDrift(message: string): boolean {
+  return (
+    /ERR_PNPM_(?:UNEXPECTED_STORE|UNEXPECTED_VIRTUAL_STORE|MODULES_BREAKING_CHANGE|NODE_LINKER_DIFF|HOIST_PATTERN_DIFF|PUBLIC_HOIST_PATTERN_DIFF|VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF)\b/i.test(
+      message,
+    ) || /Unexpected store location/i.test(message)
+  )
+}
 
 /** The retired scoped name predates the unscoped package and used a stale dsh peer range. */
 function hasLegacyAdapter(profileModules: string): boolean {

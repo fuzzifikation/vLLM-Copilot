@@ -1476,6 +1476,94 @@ describe('ensureAdapterInstalled', () => {
     await expect(ensureAdapterInstalled(opts(s, () => ({ code: 0, stdout: '', stderr: '' })))).rejects.toThrow(/stale/)
   })
 
+  it('recovers with pnpm install --force and retries once when pnpm rejects the old store', async () => {
+    // Observed 2026-12-21 (user install): a pnpm major upgrade moved the store
+    // from v10 to v11, and every plugin add died on ERR_PNPM_UNEXPECTED_STORE
+    // forever, because the refusal lives in the profile's node_modules.
+    // pnpm's documented cure is `pnpm install --force` (dsh forwards it), and
+    // the add then succeeds; the extension must neither wipe the tree itself
+    // nor skip the recovery.
+    const s = scaffold({ copyHasExtra: false })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    const calls = []
+    await ensureAdapterInstalled(opts(s, (o) => {
+      calls.push(o.args)
+      if (o.args.includes('add')) {
+        if (calls.filter((a) => a.includes('add')).length === 1) {
+          return { code: 1, stdout: '', stderr: 'Error: ERR_PNPM_UNEXPECTED_STORE\n  \u00d7 adding a new package\n  \u2570\u2500\u25b6 Unexpected store location' }
+        }
+        const cp = (from, to) => {
+          mkdirSync(to, { recursive: true })
+          for (const e of readdirSync(from, { withFileTypes: true })) {
+            if (e.isDirectory()) cp(join(from, e.name), join(to, e.name))
+            else writeFileSync(join(to, e.name), readFileSync(join(from, e.name)))
+          }
+        }
+        cp(s.vendor, s.copy)
+        cp(s.vendorCore, s.copyCore)
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }))
+    expect(calls.map((a) => a[3])).toEqual(['add', 'install', 'add'])
+    expect(calls[1]).toEqual(['plugin', '--profile', 'vllmc', 'install', '--force'])
+    expect(existsSync(join(s.copy, 'extra.js'))).toBe(true)
+    expect(readFileSync(join(dir, 'adapter-installed.txt'), 'utf8').trim()).toBe('0.0.1')
+  })
+
+  it('does not retry when the pnpm install --force repair itself fails', async () => {
+    const s = scaffold({ copyHasExtra: false })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    const calls = []
+    await expect(ensureAdapterInstalled(opts(s, (o) => {
+      calls.push(o.args)
+      if (o.args.includes('install')) return { code: 1, stdout: '', stderr: 'ERR_PNPM_FETCH_404' }
+      return { code: 1, stdout: '', stderr: 'Error: ERR_PNPM_UNEXPECTED_STORE\n  \u00d7 adding a new package' }
+    }))).rejects.toThrow(/plugin add failed/)
+    expect(calls.map((a) => a[3])).toEqual(['add', 'install'])
+  })
+
+  it('detects the drift code at the start of a report longer than the error-message tail', async () => {
+    // The code sits on the FIRST line; pnpm's help text runs hundreds of
+    // characters after it. Truncating the report to its last 1200 characters
+    // before matching would hide the code and skip the recovery.
+    const s = scaffold({ copyHasExtra: false })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    const longReport = `Error: ERR_PNPM_UNEXPECTED_STORE\n${'help: reinstall your dependencies with "pnpm install".\n'.repeat(80)}${'x'.repeat(4000)}`
+    expect(longReport.length).toBeGreaterThan(1200)
+    const calls = []
+    await ensureAdapterInstalled(opts(s, (o) => {
+      calls.push(o.args)
+      if (o.args.includes('add')) {
+        if (calls.filter((a) => a.includes('add')).length === 1) {
+          return { code: 1, stdout: '', stderr: longReport }
+        }
+        const cp = (from, to) => {
+          mkdirSync(to, { recursive: true })
+          for (const e of readdirSync(from, { withFileTypes: true })) {
+            if (e.isDirectory()) cp(join(from, e.name), join(to, e.name))
+            else writeFileSync(join(to, e.name), readFileSync(join(from, e.name)))
+          }
+        }
+        cp(s.vendor, s.copy)
+        cp(s.vendorCore, s.copyCore)
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }))
+    expect(calls.map((a) => a[3])).toEqual(['add', 'install', 'add'])
+  })
+
+  it('does not wipe or retry a plugin failure that is not the store mismatch', async () => {
+    const s = scaffold({ copyHasExtra: false })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    let ran = 0
+    await expect(ensureAdapterInstalled(opts(s, () => {
+      ran++
+      return { code: 1, stdout: '', stderr: 'EPERM: operation not permitted' }
+    }))).rejects.toThrow(/plugin add failed/)
+    expect(ran).toBe(1)
+    expect(existsSync(s.modules)).toBe(true)
+  })
+
   it('does nothing when stamp and copy already match the vendor tree', async () => {
     const s = scaffold({ copyHasExtra: true })
     writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
