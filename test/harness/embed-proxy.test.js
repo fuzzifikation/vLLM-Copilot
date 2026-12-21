@@ -11,6 +11,7 @@
  */
 import { it, expect } from 'vitest'
 import { createServer } from 'node:http'
+import { JSDOM, VirtualConsole } from 'jsdom'
 import { EmbedProxy } from '../../src/vscode/harness/embed-proxy.js'
 
 const log = { info() {}, warn() {}, debug() {} }
@@ -32,6 +33,13 @@ function fakeHarness() {
     if (req.url === '/home') {
       res.writeHead(200)
       res.end('home')
+      return
+    }
+    if ((req.url ?? '/').split('?')[0] === '/') {
+      // The GUI shell: the one page the proxy rewrites, so the beacons live here.
+      // Path-only match on purpose, because the panel loads `/?dshView=<id>`.
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html><head></head><body>gui</body></html>')
       return
     }
     if (req.url === '/api/turn') {
@@ -142,6 +150,187 @@ it('the beacons never ride the cross-site iframe navigation exemption', async ()
     expect(titles).toEqual([['v1', 'Chat']])
     expect(harness.seen.some((s) => s.url.startsWith('/__dsh'))).toBe(false)
   } finally {
+    proxy.close()
+    harness.server.close()
+  }
+})
+
+it('the link beacon reaches the extension, logs only its scheme, and stays shut to strangers', async () => {
+  const harness = await fakeHarness()
+  const opened = []
+  const logged = []
+  const proxy = new EmbedProxy({
+    port: 0,
+    log: { info() {}, warn() {}, debug: (m) => logged.push(m) },
+    onOpen: (u) => opened.push(u),
+  })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  try {
+    // The panel loads the index carrying its view id, so that is the page the
+    // beacon has to live on: a path-only injection test would miss the query.
+    const page = await (await fetch(`${addr}/?dshView=v1`, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' } })).text()
+    expect(/<script>[^<]*__dsh-open[^<]*<\/script>/.test(page), 'the proxy stamps the link beacon into the served page').toBe(true)
+
+    for (const link of ['https://example.com/a', 'mailto:someone@example.com']) {
+      const r = await fetch(`${addr}/__dsh-open?u=${encodeURIComponent(link)}`, { headers: { 'sec-fetch-site': 'same-origin' } })
+      expect(r.status).toBe(204)
+    }
+    expect(opened).toEqual(['https://example.com/a', 'mailto:someone@example.com'])
+
+    // An absent or blank u is answered and reported to nobody: a malformed beacon
+    // must not buy the user a warning about a link that does not exist.
+    for (const tail of ['', '?u=', '?u=%20']) {
+      expect((await fetch(`${addr}/__dsh-open${tail}`, { headers: { 'sec-fetch-site': 'same-origin' } })).status).toBe(204)
+    }
+    expect(opened.length).toBe(2)
+
+    // The iframe-navigation exemption is not a link door, in any destination shape.
+    for (const dest of ['iframe', 'document', 'empty']) {
+      const r = await fetch(`${addr}/__dsh-open?u=${encodeURIComponent('https://evil.example')}`, {
+        headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': dest },
+      })
+      expect(r.status, dest).toBe(403)
+    }
+    expect(opened.length).toBe(2)
+
+    // Beacons are answered here and never forwarded, refused or not.
+    expect(harness.seen.some((s) => s.url.startsWith('/__dsh'))).toBe(false)
+    // Standing ruling 9: the log carries the scheme and never the address.
+    expect(logged.filter((m) => m.startsWith('embed link beacon: '))).toEqual([
+      'embed link beacon: https:',
+      'embed link beacon: mailto:',
+      'embed link beacon: no url',
+      'embed link beacon: no url',
+      'embed link beacon: no url',
+    ])
+  } finally {
+    proxy.close()
+    harness.server.close()
+  }
+})
+
+/** Boots the beacon the proxy stamped into the served page, as a framed document. */
+function bootFrame(body, { framed = true } = {}) {
+  const errors = []
+  const vc = new VirtualConsole()
+  vc.on('jsdomError', (e) => errors.push(String(e?.message ?? e)))
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://127.0.0.1:43171/?dshView=v1',
+    runScripts: 'dangerously',
+    virtualConsole: vc,
+  })
+  const { window } = dom
+  const reported = []
+  const natives = []
+  window.fetch = (u) => {
+    const s = String(u)
+    if (s.startsWith('/__dsh-open')) reported.push(s)
+    return Promise.resolve({ ok: true })
+  }
+  window.setInterval = () => 0
+  // The payload runs byte-for-byte. Only its `window` binding is a stand-in, and
+  // only for the two members the guard and the patch touch: `top` (jsdom refuses
+  // to make the real one configurable) and `open` (the real one is unimplemented
+  // noise here, and the beacon captures it as its native fallback at boot).
+  const frame = {
+    top: framed ? { postMessage() {} } : null,
+    open: (u) => {
+      natives.push(String(u))
+      return { native: true }
+    },
+  }
+  if (!framed) frame.top = frame
+  window.__w = frame
+  window.eval(`(function(window){${body}})(window.__w)`)
+  return { window, frame, reported, natives, errors }
+}
+
+/** Clicks an anchor the way dsh does: attached to the document, bubbling, cancelable. */
+function clickAnchor(window, href, { download, handled = false } = {}) {
+  const a = window.document.createElement('a')
+  a.setAttribute('href', href)
+  if (download !== undefined) a.setAttribute('download', download)
+  if (handled) a.addEventListener('click', (e) => e.preventDefault())
+  window.document.body.append(a)
+  const event = new window.MouseEvent('click', { bubbles: true, cancelable: true })
+  a.dispatchEvent(event)
+  a.remove()
+  return event.defaultPrevented
+}
+
+/** The addresses a run actually put on the wire, decoded. */
+const wireUrls = (list) => list.map((u) => new URL(u, 'http://127.0.0.1:43171').searchParams.get('u'))
+
+it('the injected link hooks cancel the clicks that would navigate the frame and spare every click dsh owns', async () => {
+  // String assertions cannot catch a predicate mutation, so this runs the shipped
+  // injection against a real DOM and asserts behaviour instead of spelling.
+  const harness = await fakeHarness()
+  const proxy = new EmbedProxy({ port: 0, log })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  let boot
+  try {
+    const page = await (await fetch(`${addr}/?dshView=v1`)).text()
+    const body = /<script>([\s\S]*?)<\/script>/.exec(page)[1]
+    boot = bootFrame(body)
+    const { window, frame, reported, natives, errors } = boot
+
+    // A cross-origin web link: the app has no road out, so take the default action
+    // away (it navigates the frame) and report it exactly once.
+    expect(clickAnchor(window, 'https://example.com/docs')).toBe(true)
+    // dsh's own router, in-page jumps, and relative paths stay untouched.
+    expect(clickAnchor(window, '/api/session.export?sessionId=7')).toBe(false)
+    expect(clickAnchor(window, '#top')).toBe(false)
+    expect(clickAnchor(window, 'README.md')).toBe(false)
+    // The save gesture: dsh appends `<a download href="blob:…">` to its own body
+    // and clicks it. Cancelling that cancels the save while the app reports it.
+    expect(clickAnchor(window, 'blob:http://127.0.0.1:43171/ce13', { download: 'cat.png' })).toBe(false)
+    // The same blob with no download really would navigate the frame away.
+    expect(clickAnchor(window, 'blob:http://127.0.0.1:43171/ce13')).toBe(true)
+    // Schemes dsh attaches no handler to at all: the black-panel class.
+    expect(clickAnchor(window, 'mailto:someone@example.com')).toBe(true)
+    expect(clickAnchor(window, 'vscode://file/c:/x')).toBe(true)
+    // One click, one report: the app took this one, so the beacon stays quiet.
+    expect(clickAnchor(window, 'https://example.com/taken', { handled: true })).toBe(true)
+    // An address nothing can parse goes to the extension to be refused out loud,
+    // and must not die here on a second parse throwing after preventDefault.
+    expect(clickAnchor(window, 'http://')).toBe(true)
+
+    expect(wireUrls(reported)).toEqual([
+      'https://example.com/docs',
+      'blob:http://127.0.0.1:43171/ce13',
+      'mailto:someone@example.com',
+      'vscode://file/c:/x',
+      'http://',
+    ])
+
+    // The other road: window.open normalizes identically and never fakes success.
+    expect(frame.open('https://example.com/popup')).toBeNull()
+    // A same-origin open belongs to the app, so the native call still happens.
+    frame.open('/inner')
+    expect(frame.open('http://')).toBeNull()
+    expect(natives).toEqual(['/inner'])
+    expect(wireUrls(reported).slice(-2)).toEqual(['https://example.com/popup', 'http://'])
+
+    // An uncaught error in a listener is a click that died with nothing on the wire.
+    expect(errors).toEqual([])
+
+    // In a real browser tab the whole thing is inert: nothing patched, nothing
+    // reported, the browser's own behaviour intact.
+    const plain = bootFrame(body, { framed: false })
+    try {
+      expect(clickAnchor(plain.window, 'https://example.com/docs')).toBe(false)
+      expect(plain.reported).toEqual([])
+      // `open` was never replaced: it still hands back the native result, not the
+      // null the patched one returns for a link it reported.
+      expect(plain.frame.open('https://example.com/docs')).toEqual({ native: true })
+      expect(plain.natives).toEqual(['https://example.com/docs'])
+    } finally {
+      plain.window.close()
+    }
+  } finally {
+    boot?.window.close()
     proxy.close()
     harness.server.close()
   }

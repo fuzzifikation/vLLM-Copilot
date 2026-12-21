@@ -127,6 +127,57 @@ function armEditorChannel(): void {
   void ensureEditorChannel().catch((err: Error) => log().warn(`editor control channel did not start: ${err.message}`))
 }
 
+/**
+ * The only schemes a link inside the embedded GUI may leave the editor on. A
+ * webview's Chromium blocks popups and lets an unhandled `href` navigate the
+ * frame, so the GUI cannot open anything itself and asks this window instead -
+ * which makes this the one line where a model-written markdown link meets the
+ * operating system. `vscode://` stays shut: it reaches workbench commands, and
+ * no chat answer earns that. `file://` stays shut too, because real file links
+ * already travel as `dsh-resource://` addresses into the editor.
+ */
+const OPENABLE_LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
+
+/**
+ * Open a clicked harness link in the OS, or refuse it out loud. Never logs the
+ * URL: harness law keeps private URLs out of the log, and a clicked link is
+ * exactly the kind of URL that may be one. The scheme is safe to name.
+ *
+ * Exported for one reason: `OPENABLE_LINK_SCHEMES` is the only thing standing
+ * between a link a model wrote and the operating system, so the set is pinned by
+ * `test/harness/embedLink.test.js` instead of by a reader's confidence.
+ */
+export function openEmbedLink(url: string): void {
+  const decline = (message: string): void => {
+    log().debug?.(`embed link beacon: ${message}`)
+    void vscode.window.showWarningMessage(message)
+  }
+  let scheme = ''
+  try {
+    scheme = new URL(url).protocol
+  } catch {
+    // Loud, and at the tier a user actually sees: `logLevel` defaults to `info`,
+    // so a debug line here would leave a dead click with no trace at all, which
+    // is the failure mode this whole path exists to remove.
+    decline('That harness link was not a valid address, so nothing opened.')
+    return
+  }
+  if (!OPENABLE_LINK_SCHEMES.has(scheme)) {
+    decline(`That harness link used the ${scheme.slice(0, -1)} scheme. Only web and mail links open outside the editor.`)
+    return
+  }
+  log().debug?.(`embed link beacon: opening a ${scheme.slice(0, -1)} link externally`)
+  // `openExternal` resolves to false when the OS declines the address: no default
+  // browser, no mail handler. The boolean is its only report, so discarding it
+  // turns a real refusal into a silent dead click.
+  void vscode.env.openExternal(vscode.Uri.parse(url)).then(
+    (opened) => {
+      if (!opened) decline('Nothing opened that link outside the editor. Check that a default browser or mail program is set.')
+    },
+    () => decline('Nothing opened that link outside the editor. Check that a default browser or mail program is set.'),
+  )
+}
+
 /** The embed proxy is lazy: only a panel or app-window open needs its door. */
 function ensureEmbed(): Promise<string> {
   embed ??= new EmbedProxy({
@@ -146,6 +197,9 @@ function ensureEmbed(): Promise<string> {
     },
     onKey: (chord) => {
       void runBridgeKey(chord)
+    },
+    onOpen: (url) => {
+      openEmbedLink(url)
     },
   })
   embedStart ??= embed.listen().catch((err: Error) => {

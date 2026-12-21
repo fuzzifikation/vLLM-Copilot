@@ -75,6 +75,14 @@ export interface EmbedProxyDeps {
    * and a shortcut may not depend on one hop.
    */
   onKey?: (chord: string) => void
+  /**
+   * The link twin of the two beacons above: a link the frame clicked that its
+   * own app never opens arrives as a URL, and the extension hands it to the OS.
+   * One route only, never the `parent.postMessage` second opinion the title and
+   * chord ride, because opening a URL twice opens two tabs: an open is not
+   * idempotent, so exactly one transport may carry it.
+   */
+  onOpen?: (url: string) => void
 }
 
 /** The login walk hops at most this far before declaring the target unusable. */
@@ -273,14 +281,15 @@ export class EmbedProxy {
 
   /**
    * The beacons write into the editor - a chord runs a workbench command, a
-   * title renames a tab - so they never get the cross-site navigation
-   * exemption an iframe load legitimately needs. Only the frame's own document
-   * may ring them: `same-origin`, `none`, or no browser identity at all. A
-   * foreign `Origin` is already refused by `crossSite` above.
+   * title renames a tab, a link opens a window outside it - so they never get
+   * the cross-site navigation exemption an iframe load legitimately needs. Only
+   * the frame's own document may ring them: `same-origin`, `none`, or no
+   * browser identity at all. A foreign `Origin` is already refused by
+   * `crossSite` above.
    */
   private beaconForbidden(req: IncomingMessage): boolean {
     const url = req.url ?? '/'
-    if (!url.startsWith('/__dsh-title') && !url.startsWith('/__dsh-key')) return false
+    if (!url.startsWith('/__dsh-title') && !url.startsWith('/__dsh-key') && !url.startsWith('/__dsh-open')) return false
     const site = req.headers['sec-fetch-site']
     return typeof site === 'string' && site !== 'same-origin' && site !== 'none'
   }
@@ -316,6 +325,31 @@ export class EmbedProxy {
       const chord = q.searchParams.get('c') ?? ''
       this.deps.log.debug?.(`embed key beacon: ${chord}`)
       if (chord) this.deps.onKey?.(chord)
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if ((req.url ?? '').startsWith('/__dsh-open')) {
+      // The link beacon, same shape as the two above: one string into the
+      // extension, reads nothing, answers pre-auth, forwards nothing. The
+      // scheme policy is NOT decided here: the extension owns it, so the only
+      // copy of that law sits in the code that can actually open a window.
+      const q = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const link = (q.searchParams.get('u') ?? '').trim()
+      // The scheme, never the URL: standing ruling 9 keeps private addresses out
+      // of the log. This line is what separates "the frame never rang" from "the
+      // extension declined", and without it an open that vanished leaves no trace
+      // at all, which is the rule the title and chord beacons already obey.
+      let scheme = 'no url'
+      if (link) {
+        try {
+          scheme = new URL(link).protocol
+        } catch {
+          scheme = 'unparseable'
+        }
+      }
+      this.deps.log.debug?.(`embed link beacon: ${scheme}`)
+      if (link) this.deps.onOpen?.(link)
       res.writeHead(204)
       res.end()
       return
@@ -383,12 +417,33 @@ export class EmbedProxy {
         up.on('data', (c: Buffer) => chunks.push(c))
         up.on('end', () => {
           let body = Buffer.concat(chunks).toString('utf8')
-          // Title beacon plus keyboard bridge: keydowns with a modifier (or F1)
-          // that the app did not consume (defaultPrevented says it did) travel
-          // to the shell as a normalized chord. VS Code 1.145 removed the old
-          // vscode-keydown forwarding protocol, and DOM events cannot escape an
-          // iframe, so this injected hop is the only lawful road for chords.
-          const beacon = '<script>(()=>{if(window.top===window)return;const v=new URLSearchParams(location.search).get("dshView")||"";let t="";const s=()=>{const x=document.title;if(x===t)return;t=x;try{parent.postMessage({dshEmbedTitle:x,v:v},"*")}catch(e){}try{fetch("/__dsh-title?v="+encodeURIComponent(v)+"&t="+encodeURIComponent(x))}catch(e){}};s();setInterval(s,1500);document.addEventListener("keydown",(e)=>{if(e.repeat)return;if(!(e.ctrlKey||e.metaKey||e.key==="F1"||e.altKey))return;if(e.key==="Control"||e.key==="Meta"||e.key==="Alt"||e.key==="Shift")return;setTimeout(()=>{if(e.defaultPrevented)return;const n=e.key===","?"Comma":(e.key.length===1?e.key.toUpperCase():e.key);const c=(e.ctrlKey?"Ctrl+":"")+(e.metaKey&&!e.ctrlKey?"Cmd+":"")+(e.altKey?"Alt+":"")+(e.shiftKey&&e.key!=="Shift"?"Shift+":"")+n;try{parent.postMessage({dshKey:c,v:v},"*")}catch(e2){}try{fetch("/__dsh-key?c="+encodeURIComponent(c))}catch(e3){}},0)},true)})()</script>'
+          // Title beacon plus keyboard bridge plus link bridge. Keydowns with a
+          // modifier (or F1) that the app did not consume (defaultPrevented says
+          // it did) travel to the shell as a normalized chord. VS Code 1.145
+          // removed the old vscode-keydown forwarding protocol, and DOM events
+          // cannot escape an iframe, so this injected hop is the only lawful road
+          // for chords. Links need the same road for a worse reason: the webview's
+          // Chromium sandbox has no `allow-popups`, so dsh's own `window.open`
+          // silently returns null, and its markdown renderer attaches no handler
+          // at all to a non-http `href`, which leaves the browser's default action
+          // live - one `mailto:` link and the frame navigates itself out of
+          // existence, which is the black panel. So the injected half does two
+          // things and decides nothing: `window.open` becomes a report (covering
+          // http/https links and every button dsh opens a window for), and a
+          // bubble-phase click listener takes the default action away from any
+          // cross-origin or custom-scheme anchor dsh left unhandled. Bubble phase,
+          // so dsh's own handler runs first and `defaultPrevented` means "the app
+          // has this"; same-origin http links are left alone entirely, because
+          // those are dsh's own router. An anchor carrying a `download` attribute
+          // is skipped unconditionally: dsh saves files by appending an `<a
+          // download href="blob:…">` to document.body and clicking it itself
+          // (dsh-client-ui-file-actions, and the PDF viewer's _triggerDownload),
+          // so cancelling that is cancelling the save while the app still reports
+          // "Started download". Both transports normalize with `new URL(h,
+          // location.href)` before reporting, so the extension sees one shape from
+          // either road, and report the raw string when the URL cannot parse at
+          // all, because the verdict is the extension's to state out loud.
+          const beacon = '<script>(()=>{if(window.top===window)return;const v=new URLSearchParams(location.search).get("dshView")||"";let t="";const s=()=>{const x=document.title;if(x===t)return;t=x;try{parent.postMessage({dshEmbedTitle:x,v:v},"*")}catch(e){}try{fetch("/__dsh-title?v="+encodeURIComponent(v)+"&t="+encodeURIComponent(x))}catch(e){}};s();setInterval(s,1500);document.addEventListener("keydown",(e)=>{if(e.repeat)return;if(!(e.ctrlKey||e.metaKey||e.key==="F1"||e.altKey))return;if(e.key==="Control"||e.key==="Meta"||e.key==="Alt"||e.key==="Shift")return;setTimeout(()=>{if(e.defaultPrevented)return;const n=e.key===","?"Comma":(e.key.length===1?e.key.toUpperCase():e.key);const c=(e.ctrlKey?"Ctrl+":"")+(e.metaKey&&!e.ctrlKey?"Cmd+":"")+(e.altKey?"Alt+":"")+(e.shiftKey&&e.key!=="Shift"?"Shift+":"")+n;try{parent.postMessage({dshKey:c,v:v},"*")}catch(e2){}try{fetch("/__dsh-key?c="+encodeURIComponent(c))}catch(e3){}},0)},true);const LU=(h)=>{try{return new URL(h,location.href)}catch{return null}};const LE=(q)=>q===null?true:q.protocol==="http:"||q.protocol==="https:"?q.origin!==location.origin:true;const LB=(u)=>{try{fetch("/__dsh-open?u="+encodeURIComponent(u))}catch{}};const LN=window.open;window.open=function(u){const w=u==null?"":String(u);if(w&&w!=="about:blank"){const q=LU(w);if(LE(q)){LB(q===null?w:q.href);return null}}return LN?LN.apply(this,arguments):null};document.addEventListener("click",(k)=>{const g=k.target;if(!(g instanceof Element))return;const p=g.closest("a[href]");if(!p||p.hasAttribute("download"))return;const h=p.getAttribute("href");if(!h||h.charAt(0)==="#")return;const q=LU(h);if(!LE(q)||k.defaultPrevented)return;k.preventDefault();LB(q===null?h:q.href)},false)})()</script>'
           const at = body.lastIndexOf('</body>')
           body = at >= 0 ? body.slice(0, at) + beacon + body.slice(at) : body + beacon
           out['content-length'] = String(Buffer.byteLength(body))
