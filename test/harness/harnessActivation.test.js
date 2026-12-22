@@ -152,7 +152,9 @@ const mock = vi.hoisted(() => {
         return rec.pill.tooltip
       },
       set tooltip(value) {
-        rec.pill.tooltip = value
+        // Both pills render a MarkdownString hover, so record the text an actual
+        // hover shows rather than the object holding it.
+        rec.pill.tooltip = typeof value === 'string' ? value : String(value?.value ?? value)
       },
       get command() {
         return rec.pill.command

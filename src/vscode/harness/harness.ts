@@ -30,8 +30,10 @@ import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
 import { registerHarnessSessionCommands } from './sessionCommands.js'
 import { registerCopilotCommands } from './copilotCommands.js'
-import { getLatestExternalRequest, recordExternalRequests } from '../state/externalUsage.js'
+import { getExternalPeaks, getLatestExternalRequest, recordExternalRequests, resetExternalPeaks } from '../state/externalUsage.js'
+import { foldRequestPeak, measureRequest } from '../../core/usage/speed.js'
 import { fmtTokPerSec } from '../ui/dashboard.js'
+import { buildRequestHover, requestIcon } from '../ui/requestHover.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
 
 const RESTART_DEBOUNCE_MS = 1500
@@ -58,6 +60,15 @@ const BRIDGE_RESTART_KEYS = ['compactionModel', 'compactionMaxTokens', 'dshVersi
  * now does nothing.
  */
 const INGEST_INTERVAL_MS = 10_000
+
+/**
+ * Hover link that zeroes the harness pill's session maxima. Deliberately not in
+ * the palette and not contributed: a reset belongs where its numbers are read,
+ * and the **DeepSeek Harness** sidebar row list comes from the manifest, which
+ * this command has no business joining. Same shape as the ledger chip's
+ * `vllm-copilot.statusBar.resetPeaks`.
+ */
+const RESET_PEAKS = 'vllm-copilot.harness.resetPeaks'
 
 let output: vscode.LogOutputChannel | undefined
 
@@ -564,7 +575,15 @@ export async function activateHarness(
     }
   }
 
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90)
+  // Right side, priority above the last-request chip's 90: on the right, the
+  // higher number sits further left, so this pill and the chip form one readable
+  // pair, harness first. On the left end this item read as editor furniture
+  // beside the remote indicator, and a tok/s number at each end of the bar read
+  // as the same number twice.
+  const status = vscode.window.createStatusBarItem('vllm-copilot.harness', vscode.StatusBarAlignment.Right, 91)
+  // The label the status-bar customize list and a screen reader show; the text
+  // itself is a glyph plus a number, which names nothing.
+  status.name = 'DeepSeek Harness'
   // The pill's click means one thing in every state: give me the harness UI.
   // `harness.open` starts a stopped harness on the way there, because a pill
   // that only ever CONNECTED left users clicking a second time for the window
@@ -856,6 +875,43 @@ export async function activateHarness(
   let installLogRevealed = false
   let lastTreeRunning = false
 
+  /**
+   * The harness address for anything this window shows the user, origin only.
+   * The URL's query IS the UI token, so this is the redaction every pill state
+   * goes through; the old pill printed its own `?<token redacted>` scar
+   * instead, next to a URL nobody could click anyway.
+   */
+  function harnessAddress(): string | undefined {
+    const url = bridge.supervisor.url
+    return url ? url.replace(/\?.*$/, '').replace(/\/$/, '') : undefined
+  }
+
+  /**
+   * The harness's own facts for the pill hover, one italic line each: what this
+   * boot is made of, who owns the process, what the panel dials, what the
+   * privacy law switched off, and what the usage sweep has not folded in yet.
+   * Nothing here probes the harness: the queue line is one directory read, the
+   * same one the in-flight count beside it already pays.
+   */
+  function harnessFacts(): string[] {
+    const info = bridge.preparedInfo
+    const version = info ? `dsh ${info.dshVersion} · core ${info.coreVersion}` : (describeUpdateRow() ?? 'runtime not prepared')
+    const owner = bridge.supervisor.adopted ? 'started by another window' : 'started by this window'
+    const lines = [`_$(tag) ${version}_`, `_$(device-desktop) ${harnessAddress() ?? 'no address yet'} · ${owner}_`]
+    if (info) lines.push(`_$(shield) ${info.rowsDisabled} dsh settings that reach DeepSeek are locked off_`)
+    const queued = pendingUsageRecords()
+    if (queued > 0) lines.push(`_$(clock) ${queued} finished ${queued === 1 ? 'turn' : 'turns'} waiting for the usage sweep_`)
+    return lines
+  }
+
+  /** The links of the running hover: the harness itself, and forgetting the
+   *  session maxima the panel shows. Neither is in the palette: a reset belongs
+   *  where its numbers are read, same law as the ledger chip's. */
+  const HOVER_LINKS = [
+    { command: 'vllm-copilot.harness.open', icon: 'rocket', label: 'Open Harness', tooltip: 'Start the harness if needed and open it here' },
+    { command: RESET_PEAKS, icon: 'clear-all', label: 'Reset session max', tooltip: 'Forget the session maxima and start counting from this turn' },
+  ]
+
   function render(): void {
     const active = bridge.activeRequests()
     // A panel (or app window) outliving a harness restart is the norm:
@@ -875,34 +931,39 @@ export async function activateHarness(
     // exactly when there is something to uninstall.
     void vscode.commands.executeCommand('setContext', 'vllm-copilot.harness.installed', isInstalled())
     if (bridge.supervisor.running) {
-      // The last harness turn this window folded in from the outbox, as decode
-      // speed. Harness traffic never crosses this window's provider, so the
-      // ledger chip and the dashboard cannot show it, and "running" with no
-      // number is a pill that says nothing about the work it just did. A reply
-      // with under a quarter second of decode is dominated by the request, not
-      // by its tokens, so that number is a rounding error wearing a costume.
+      // The last harness turn this window folded in from the outbox. Harness
+      // traffic never crosses this window's provider, so the ledger chip and the
+      // dashboard cannot show it, and "running" with no number is a pill that
+      // says nothing about the work it just did. The rates, the panel, and the
+      // session maxima beside them are the Copilot chip's, shared so the two
+      // pills can never disagree about what "generation speed" means.
       const last = getLatestExternalRequest()
-      const decodeMs =
-        last !== undefined && last.totalTimeMs !== null && last.firstTokenTimeMs !== null
-          ? last.totalTimeMs - last.firstTokenTimeMs
-          : 0
-      const speed = last !== undefined && decodeMs >= 250 ? (Math.max(last.completionTokens - 1, 1) / decodeMs) * 1000 : undefined
-      status.text = `$(vllm-copilot-dsh) DSH${speed !== undefined ? ` ${fmtTokPerSec(speed)}` : ''}${active ? ` $(zap)${active}` : ''}`
-      status.tooltip = new vscode.MarkdownString(
-        [
-          `**DeepSeek Harness: running**`,
-          '',
-          `URL: \`${bridge.supervisor.url ? bridge.supervisor.url.replace(/\?.*$/, '?<token redacted>') : 'unknown'}\``,
-          `In-flight requests: ${active}`,
-          speed !== undefined ? `Last request: ${fmtTokPerSec(speed)}` : '',
-          bridge.preparedInfo ? `dsh ${bridge.preparedInfo.dshVersion}, core ${bridge.preparedInfo.coreVersion}` : '',
-          bridge.preparedInfo ? `privacy rows disabled: ${bridge.preparedInfo.rowsDisabled}` : '',
-          '',
-          'Click to open the harness.',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      )
+      const rates = last ? measureRequest(last) : null
+      // The turn on screen belongs to the odometer shown beside it: a fold is a
+      // max, so re-rendering changes nothing, and this is what re-seeds a reset.
+      if (last && rates) foldRequestPeak(getExternalPeaks(), last, rates)
+      status.text = `$(vllm-copilot-dsh) DSH${rates?.decode ? ` ${fmtTokPerSec(rates.decode.rate)}` : ''}${active ? ` $(zap)${active}` : ''}`
+      status.tooltip = last && rates
+        ? buildRequestHover({
+            framing: `_Last harness turn${active ? ` · $(zap) ${active} in flight` : ''}_`,
+            lastLabel: 'Last turn',
+            icon: requestIcon(last),
+            data: last,
+            rates,
+            peaks: getExternalPeaks(),
+            facts: harnessFacts(),
+            links: HOVER_LINKS,
+            disclaimer: '_Harness turns from the usage sweep, not Copilot replies. Maxima are this window\'s, in memory; the ledger keeps the totals._',
+          })
+        : new vscode.MarkdownString([
+            '**DeepSeek Harness: running**',
+            '',
+            'No harness turn has reached this window yet. Completed turns arrive with the usage sweep, every 10 seconds.',
+            '',
+            ...harnessFacts(),
+            '',
+            'Click to open the harness.',
+          ].join('\n'))
       status.backgroundColor = undefined
       return
     }
@@ -924,7 +985,18 @@ export async function activateHarness(
       return
     }
     status.text = '$(vllm-copilot-dsh-off) DSH: stopped'
-    status.tooltip = 'The DeepSeek Harness is not running. Click to start it and open it here.'
+    // Stopped still says what is on disk: the version the next click may
+    // download belongs in the hover of the click that triggers it.
+    const onDisk = describeUpdateRow()
+    const address = harnessAddress()
+    status.tooltip = new vscode.MarkdownString([
+      '**DeepSeek Harness: stopped**',
+      '',
+      'The DeepSeek Harness is not running. Click to start it and open it here.',
+      '',
+      onDisk && `_$(tag) ${onDisk}_`,
+      address && `_$(device-desktop) ${address}_`,
+    ].filter(Boolean).join('\n'))
   }
 
   /**
@@ -1627,7 +1699,7 @@ export async function activateHarness(
       `dsh version: ${info?.dshVersion ?? 'not prepared'}`,
       `vLLM-Copilot core: ${info?.coreVersion ?? 'not staged'}`,
       `snapshot version: ${info?.snapshotVersion ?? 'not written'}`,
-      `privacy rows disabled: ${info?.rowsDisabled ?? 'unknown'}`,
+      `dsh settings locked off for privacy: ${info?.rowsDisabled ?? 'unknown'}`,
       `in-flight requests: ${bridge.activeRequests()}`,
       `pending usage records: ${pendingUsageRecords()}`,
       `editor control channel: ${control?.url ? `listening on ${control.url}` : 'not started'}`,
@@ -1720,6 +1792,12 @@ export async function activateHarness(
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.showLogs', async () => {
       output?.show()
+    }),
+    // Hover-only, like the ledger chip's twin: forget the session maxima, then
+    // let the next render fold the turn on screen back in as the new baseline.
+    vscode.commands.registerCommand(RESET_PEAKS, () => {
+      resetExternalPeaks()
+      render()
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.report', () => showReport()),
     // Visible on purpose: if a stale harness tab ever eats the menus again

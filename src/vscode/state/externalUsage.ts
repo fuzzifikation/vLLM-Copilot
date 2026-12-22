@@ -19,6 +19,7 @@ import type { ExtensionContext } from 'vscode';
 import { ingestExternalUsage, MAX_SEEN_IDS } from '../../core/usage/ingest.js';
 import type { ExternalRequestRecord, ExternalRequestOutcome, ExternalUsageState } from '../../core/usage/ingest.js';
 import type { LastRequestData } from '../../core/usage/record.js';
+import { foldRequestPeak, measureRequest, newRequestPeaks, type RequestPeaks } from '../../core/usage/speed.js';
 import { onUsageDidReset, recordExternalRequest } from './usageStore.js';
 
 export type { ExternalRequestRecord, ExternalRequestOutcome } from '../../core/usage/ingest.js';
@@ -44,6 +45,12 @@ let writeChain: Promise<void> = Promise.resolve();
  *  window's provider, so nowhere else holds its timing. Ephemeral like the
  *  ledger's own last-request capture (a reload empties it). */
 let latestExternalRequest: LastRequestData | undefined;
+/** Session maxima over the SAME traffic the pill shows, folded here because
+ *  this is the one place that sees every accepted record: a pill renders one
+ *  request, while an outbox pass can deliver twenty, and maxima folded from
+ *  what a surface happens to render would silently miss the other nineteen.
+ *  In memory only, like the last request beside it. */
+const externalPeaks: RequestPeaks = newRequestPeaks();
 
 /** Bind the storage file and load the seen-id set. Called from `activate()`. */
 export async function initExternalUsage(
@@ -136,7 +143,10 @@ export async function recordExternalRequests(
   // The core logs refusals through RequestLog; routing appendLine to warn
   // keeps the [WARN] prefix the output channel has always shown for them.
   const plan = ingestExternalUsage(records, ingestState, { appendLine: (line) => log.warn(line) });
-  for (const request of plan.requests) recordExternalRequest(request);
+  for (const request of plan.requests) {
+    recordExternalRequest(request);
+    foldRequestPeak(externalPeaks, request, measureRequest(request));
+  }
   if (plan.requests.length > 0) {
     // The LAST accepted record of the batch: batches arrive in the outbox's
     // own order, and the newest completed request is the one whose speed is
@@ -156,6 +166,22 @@ export async function recordExternalRequests(
  */
 export function getLatestExternalRequest(): LastRequestData | undefined {
   return latestExternalRequest;
+}
+
+/**
+ * The live session maxima of the external traffic this window ingested, for the
+ * DSH pill's `Max` column. The object is the odometer itself, not a copy: the
+ * pill folds the request it renders back into it (idempotent max), which is how
+ * a reset restarts the count from the reply on screen. In memory only, like the
+ * last request, and never cleared by a usage reset.
+ */
+export function getExternalPeaks(): RequestPeaks {
+  return externalPeaks;
+}
+
+/** Forget the session maxima. The next render re-folds the reply on screen. */
+export function resetExternalPeaks(): void {
+  Object.assign(externalPeaks, newRequestPeaks());
 }
 
 /** Stamp the barrier for a reset the user just performed. */
@@ -190,4 +216,5 @@ export function watchUsageResets(): { dispose(): void } {
 export function resetExternalUsageStateForTests(): void {
   state = { version: 1, ids: [], barriers: {} };
   latestExternalRequest = undefined;
+  resetExternalPeaks();
 }
