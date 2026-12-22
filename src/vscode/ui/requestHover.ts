@@ -42,10 +42,10 @@ export interface RequestHover {
   facts?: string[];
   /** Command links, joined into one line; each also unlocks itself. */
   links: { command: string; icon: string; label: string; tooltip: string }[];
-  /** Closing italic lines: what this panel does not keep. Each is its own
-   *  paragraph, so each must stay short: a hover sizes itself to the widest
-   *  max-content line, and a long sentence stretches the box to the renderer's
-   *  cap instead of wrapping inside it. */
+  /** The closing line: what this panel does not keep, or where the rest of it
+   *  lives. Plain text, italicised here and joined into ONE paragraph with `·`,
+   *  so a second entry costs words rather than a line: the widest unwrapped
+   *  paragraph in the panel is the panel's width. */
   footnotes: string[];
 }
 
@@ -162,30 +162,38 @@ export function buildRequestHover(h: RequestHover): vscode.MarkdownString {
   if (cost !== undefined) lines.push('', `$(credit-card) **${cost}**`);
 
   if (rows.length > 0) {
-    // Column spacing is fixed by VS Code's tooltip renderer — MarkdownString
-    // tables get no CSS hooks and header-cell padding tricks are trimmed. What
-    // IS in our hands is the text: the box grows to its widest row, so the rate
-    // rows carry bare numbers and this line says what they are.
+    // Column spacing is fixed by VS Code's tooltip renderer: MarkdownString
+    // tables get no CSS hooks and header-cell padding tricks are trimmed, so the
+    // only lever left is the text itself - bare numbers in the rate cells, with
+    // the unit named once in the note below.
     lines.push('', `| | ${h.lastLabel} | Max |`, '| --- | ---: | ---: |', ...rows);
-    if (ratesNote) lines.push('', '_Rates in tok/s._');
-  }
-  // Footnote only while an asterisked speed is on screen: the blank Max
-  // cell alone reads as "missing", so the exclusion needs a word, and it
-  // earns its line only in the panel that shows the asterisk.
-  if (h.rates.decode != null && !h.rates.decode.sustained) {
-    lines.push('', `_* Decoded under ${SUSTAINED_MIN_MS / 1000} s: not counted._`);
   }
 
-  // Each fact is its own paragraph: a bare newline in a MarkdownString is a soft
-  // break, and the renderer merges consecutive lines into one run-on sentence.
+  // Everything that explains the table goes in ONE paragraph, joined by `·`.
+  // Each paragraph is a line of its own height, and a MarkdownString hover has no
+  // CSS hooks: its width is the widest unwrapped paragraph in it (up to a ceiling
+  // the renderer owns, and a paragraph longer than that ceiling pins the panel AT
+  // the ceiling). Height and width are therefore one budget, and the way to spend
+  // less of both is fewer, short paragraphs rather than one line per fact - which
+  // this panel had nine of, and read like a legal notice.
+  const notes: string[] = [];
+  if (rows.length > 0 && ratesNote) notes.push('Rates in tok/s');
+  // The asterisk needs a word only while an asterisked speed is on screen: a
+  // blank Max cell alone reads as "missing" rather than "excluded".
+  if (h.rates.decode != null && !h.rates.decode.sustained) {
+    notes.push(`* under ${SUSTAINED_MIN_MS / 1000} s: not counted`);
+  }
+  if (notes.length > 0) lines.push('', `_${notes.join(' · ')}_`);
+
+  // Each fact is still its own paragraph, because a bare newline is a SOFT break
+  // that would merge them into one run-on sentence; the caller keeps each of them
+  // short, which is what makes one paragraph per fact affordable.
   for (const fact of h.facts ?? []) lines.push('', fact);
 
   lines.push('', h.links
     .map(l => `[$(${l.icon}) ${l.label}](command:${l.command} "${l.tooltip}")`)
     .join(' · '));
-  // One paragraph each: a bare newline is a soft break, which would merge them
-  // back into the single long line this layout exists to avoid.
-  for (const note of h.footnotes) lines.push('', note);
+  lines.push('', `_${h.footnotes.join(' · ')}_`);
 
   md.value = lines.join('\n');
   return md;

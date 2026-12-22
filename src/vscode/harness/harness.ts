@@ -908,14 +908,13 @@ export async function activateHarness(
     const info = bridge.preparedInfo
     const version = info ? `dsh ${info.dshVersion} · core ${info.coreVersion}` : (describeUpdateRow() ?? 'runtime not prepared')
     const queued = pendingUsageRecords()
+    // Two lines, not five. Every paragraph under the table is a line of height
+    // AND a candidate for the widest line that sets the panel's width, so what
+    // does not fit is moved rather than stacked: the locked-off settings count
+    // lives in Report, where the whole picture already is.
     return [
       `_$(tag) ${version}_`,
-      `_$(device-desktop) \`${harnessAddress() ?? 'no address yet'}\`_`,
-      `_${bridge.supervisor.adopted ? 'started by another window' : 'started by this window'}_`,
-      // Wording is a width decision as much as a prose one: the widest line in a
-      // hover IS the hover's width, so every fact here is cut to fit beside the
-      // stats table rather than spelled out across the screen.
-      ...(info ? [`_$(shield) ${info.rowsDisabled} DeepSeek-bound settings locked off_`] : []),
+      `_$(device-desktop) \`${harnessAddress() ?? 'no address yet'}\` · ${bridge.supervisor.adopted ? 'another window' : 'this window'}_`,
       ...(queued > 0 ? [`_$(clock) ${queued} ${queued === 1 ? 'turn' : 'turns'} waiting for the sweep_`] : []),
     ]
   }
@@ -981,11 +980,7 @@ export async function activateHarness(
             peaks: getExternalPeaks(),
             facts: harnessFacts(),
             links: HOVER_LINKS,
-            footnotes: [
-              '_Harness turns, not Copilot replies._',
-              '_Maxima: this window, in memory._',
-              '_Totals are in the Dashboard._',
-            ],
+            footnotes: ['Maxima: this window, in memory', 'Totals: the Dashboard'],
           })
         : new vscode.MarkdownString([
             '**DeepSeek Harness: running**',

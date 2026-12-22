@@ -17,7 +17,7 @@
  * any window may drain that outbox. One merged item would therefore show a
  * number this window's other interface never produced, over one click that can
  * answer only one of "open the Dashboard" and "give me the harness". Each panel
- * names the interface it meters, in its framing line and its closing line.
+ * names the interface it meters, in its framing line.
  *
  * Data comes exclusively from the in-memory last-request capture in
  * `usage/usageStore` (fed by consumeStream on the request path). No endpoint
@@ -174,10 +174,7 @@ function renderStatusBar(item: vscode.StatusBarItem, foreignRequests: number): v
         tooltip: 'Forget the session maxima and start counting from this reply',
       },
     ],
-    footnotes: [
-      '_Last Copilot reply and max only._',
-      '_Timed by this window. Nothing is stored._',
-    ],
+    footnotes: ['Timed by this window', 'Nothing is stored'],
   });
   item.show();
 }
