@@ -20,7 +20,7 @@ import type { LastRequestData } from '../../core/usage/record.js';
 import { SUSTAINED_MIN_MS, type RequestPeaks, type RequestRates } from '../../core/usage/speed.js';
 import { readModels, readServers } from '../state/configStore.js';
 import { findModelCost, type UsageCounts } from '../state/usageStore.js';
-import { computeCost, fmtCount, fmtMs, fmtTokPerSec, shortUrl } from './dashboard.js';
+import { computeCost, fmtCount, fmtMs, fmtTokPerSecNumber, shortUrl } from './dashboard.js';
 
 /** Panel parts, all of them data the caller already holds or has no choice about. */
 export interface RequestHover {
@@ -35,13 +35,18 @@ export interface RequestHover {
   peaks: RequestPeaks;
   /** Column head over this request's own values: 'Last reply' or 'Last turn'. */
   lastLabel: string;
-  /** Facts below the table, each rendered as its own italic line: what the
-   *  surface is rather than the request, such as the harness's versions. */
+  /** Facts below the table, each rendered as its own italic paragraph: what the
+   *  surface is rather than the request, such as the harness's versions. Each
+   *  one is a line the author keeps short - roughly 45 characters, the table's
+   *  own width - because the widest line in this panel is the panel's width. */
   facts?: string[];
   /** Command links, joined into one line; each also unlocks itself. */
   links: { command: string; icon: string; label: string; tooltip: string }[];
-  /** Closing italic line: what this panel does not keep. */
-  disclaimer: string;
+  /** Closing italic lines: what this panel does not keep. Each is its own
+   *  paragraph, so each must stay short: a hover sizes itself to the widest
+   *  max-content line, and a long sentence stretches the box to the renderer's
+   *  cap instead of wrapping inside it. */
+  footnotes: string[];
 }
 
 /**
@@ -94,16 +99,18 @@ function resolveCost(d: LastRequestData, models: ModelConfig[]): string | undefi
  * The stats table: one row per metric the request can actually report, with the
  * session maximum in the third column where an odometer tracks that metric
  * (peaks are folded before the panel renders, so a folded metric's peak is
- * >= the value in column two). Icon per element mirrors the Dashboard's
- * Last-request tree: key=BYOK, credit-card=cost, symbol-parameter=input,
- * code=output, rocket=generation, clock=TTFT, symbol-numeric=context (see the
- * dashboard's MetricTreeItem rows). No Dashboard counterpart for
- * prompt-ingest speed — zap is the closest codicon that reads "fast input"
- * without stealing a sibling's icon.
+ * >= the value in column two). Rate cells carry no unit: the hover sizes itself
+ * to its widest row, so ` tok/s` in both columns of both rate rows was most of
+ * the panel's width, and one note under the table says what the numbers are.
+ * Icon per element mirrors the Dashboard's Last-request tree: key=BYOK,
+ * credit-card=cost, symbol-parameter=input, code=output, rocket=generation,
+ * clock=TTFT, symbol-numeric=context (see the dashboard's MetricTreeItem rows).
+ * No Dashboard counterpart for prompt-ingest speed — zap is the closest codicon
+ * that reads "fast input" without stealing a sibling's icon.
  */
 function statRows(d: LastRequestData, peaks: RequestPeaks, rates: RequestRates): string[] {
   const maxCell = (peak: number): string => (peak > 0 ? fmtCount(peak) : '');
-  const maxRateCell = (peak: number): string => (peak > 0 ? fmtTokPerSec(peak) : '');
+  const maxRateCell = (peak: number): string => (peak > 0 ? fmtTokPerSecNumber(peak) : '');
   const rows: string[] = [];
   if (d.cachedTokens != null && d.cachedTokens > 0) {
     const fresh = Math.max(0, d.promptTokens - d.cachedTokens);
@@ -117,9 +124,9 @@ function statRows(d: LastRequestData, peaks: RequestPeaks, rates: RequestRates):
   rows.push(`| $(code) Completion | ${fmtCount(d.completionTokens)}${reasoning} | ${maxCell(peaks.outputTokens)} |`);
   if (rates.decode != null) {
     const flag = rates.decode.sustained ? '' : ' *';
-    rows.push(`| $(rocket) Generation speed | ${fmtTokPerSec(rates.decode.rate)}${flag} | ${maxRateCell(peaks.genTokPerSec)} |`);
+    rows.push(`| $(rocket) Generation speed | ${fmtTokPerSecNumber(rates.decode.rate)}${flag} | ${maxRateCell(peaks.genTokPerSec)} |`);
   }
-  if (rates.ingest != null) rows.push(`| $(zap) Prompt processing | ~${fmtTokPerSec(rates.ingest)} | ~${maxRateCell(peaks.promptTokPerSec)} |`);
+  if (rates.ingest != null) rows.push(`| $(zap) Prompt processing | ~${fmtTokPerSecNumber(rates.ingest)} | ~${maxRateCell(peaks.promptTokPerSec)} |`);
   if (d.firstTokenTimeMs != null) rows.push(`| $(clock) TTFT | ${fmtMs(d.firstTokenTimeMs)} | |`);
   if (d.totalTimeMs != null) rows.push(`| $(history) Total | ${fmtMs(d.totalTimeMs)} | |`);
   if (d.maxModelLen > 0) {
@@ -143,6 +150,8 @@ export function buildRequestHover(h: RequestHover): vscode.MarkdownString {
   const server = resolveServer(h.data);
   const cost = resolveCost(h.data, models);
   const rows = statRows(h.data, h.peaks, h.rates);
+  // The unit note earns its line only while a rate row is on screen.
+  const ratesNote = h.rates.decode != null || h.rates.ingest != null;
 
   // Paragraph break required: a bare newline in a MarkdownString is a soft
   // break and the renderer merges the lines into one paragraph. The framing
@@ -154,22 +163,29 @@ export function buildRequestHover(h: RequestHover): vscode.MarkdownString {
 
   if (rows.length > 0) {
     // Column spacing is fixed by VS Code's tooltip renderer — MarkdownString
-    // tables get no CSS hooks and header-cell padding tricks are trimmed.
+    // tables get no CSS hooks and header-cell padding tricks are trimmed. What
+    // IS in our hands is the text: the box grows to its widest row, so the rate
+    // rows carry bare numbers and this line says what they are.
     lines.push('', `| | ${h.lastLabel} | Max |`, '| --- | ---: | ---: |', ...rows);
+    if (ratesNote) lines.push('', '_Rates in tok/s._');
   }
   // Footnote only while an asterisked speed is on screen: the blank Max
   // cell alone reads as "missing", so the exclusion needs a word, and it
   // earns its line only in the panel that shows the asterisk.
   if (h.rates.decode != null && !h.rates.decode.sustained) {
-    lines.push('', `_* Decoded under ${SUSTAINED_MIN_MS / 1000} s: too short to time. Not counted._`);
+    lines.push('', `_* Decoded under ${SUSTAINED_MIN_MS / 1000} s: not counted._`);
   }
 
-  if (h.facts?.length) lines.push('', ...h.facts);
+  // Each fact is its own paragraph: a bare newline in a MarkdownString is a soft
+  // break, and the renderer merges consecutive lines into one run-on sentence.
+  for (const fact of h.facts ?? []) lines.push('', fact);
 
   lines.push('', h.links
     .map(l => `[$(${l.icon}) ${l.label}](command:${l.command} "${l.tooltip}")`)
     .join(' · '));
-  lines.push('', h.disclaimer);
+  // One paragraph each: a bare newline is a soft break, which would merge them
+  // back into the single long line this layout exists to avoid.
+  for (const note of h.footnotes) lines.push('', note);
 
   md.value = lines.join('\n');
   return md;

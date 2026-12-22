@@ -125,20 +125,6 @@
           "fontPath": "./resources/vllm-icon.woff2",
           "fontCharacter": "\\E002"
         }
-      },
-      "vllm-copilot-dsh": {
-        "description": "DSH whale, spouting: the harness is running.",
-        "default": {
-          "fontPath": "./resources/dsh-icons.woff2",
-          "fontCharacter": "\\E001"
-        }
-      },
-      "vllm-copilot-dsh-off": {
-        "description": "DSH whale at rest: the harness is stopped.",
-        "default": {
-          "fontPath": "./resources/dsh-icons.woff2",
-          "fontCharacter": "\\E002"
-        }
       }
     },
     "languageModelTools": [
@@ -1074,7 +1060,6 @@
     "harness:bridge-check": "npm run compile && node scripts/harness/stage-core.mjs && node scripts/harness/step3-bridge-check.mjs",
     "harness:live": "node scripts/harness/live-harness.mjs",
     "harness:fresh": "node scripts/harness/dsh-fresh.mjs",
-    "harness:font": "python scripts/harness/build-pill-font.py",
     "validate-webview-js": "node -e \"const fs=require('fs');const path=require('path');const files=fs.readdirSync('resources').filter(f=>f.endsWith('.js'));files.forEach(f=>{try{const code=fs.readFileSync(path.join('resources',f),'utf8');require('vm').createScript(code);console.log('OK: '+f)}catch(e){console.error('FAIL: '+f+': '+e.message);process.exitCode=1}})\"",
     "vendor:choices": "node scripts/vendor-choices.mjs",
     "license:check": "license-checker-rseidelsohn --production --excludePrivatePackages --onlyAllow \"MIT;ISC;Apache-2.0;BSD-2-Clause;BSD-3-Clause;CC0-1.0;CC-BY-3.0;BlueOak-1.0.0\"",

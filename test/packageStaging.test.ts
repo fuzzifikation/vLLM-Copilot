@@ -72,7 +72,6 @@ describe('dual-license invariants', () => {
       'dsh/plugin/cordis.patch.yml',
       'dsh/shared/overlay.mjs',
       'dsh/shared/core-staging.mjs',
-      'resources/dsh-icons.woff2',
       'harness-personalities/supportive-mentor.json',
       'harness-personalities/critical-senior-dev.json',
       'harness-personalities/sarcastic-robot.json',

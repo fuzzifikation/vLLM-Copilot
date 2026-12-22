@@ -174,7 +174,10 @@ function renderStatusBar(item: vscode.StatusBarItem, foreignRequests: number): v
         tooltip: 'Forget the session maxima and start counting from this reply',
       },
     ],
-    disclaimer: '_Last Copilot reply and max only, timed by this window. Nothing is stored._',
+    footnotes: [
+      '_Last Copilot reply and max only._',
+      '_Timed by this window. Nothing is stored._',
+    ],
   });
   item.show();
 }

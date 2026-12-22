@@ -51,11 +51,20 @@ function fmtN(v: number | null): string {
  * `25678 tok/s` is unreadable next to the k/M-abbreviated token rows.
  */
 export function fmtTokPerSec(tokPerSec: number | null): string {
+  const value = fmtTokPerSecNumber(tokPerSec);
+  return value === '-' ? value : `${value} tok/s`;
+}
+
+/**
+ * The number of a tokens/sec reading WITHOUT the unit, for the surfaces that
+ * state the unit once instead of in every cell: a status-bar hover sizes its
+ * box to the widest table row, and ` tok/s` in both columns of both rate rows
+ * was most of that width. Same rounding rules as `fmtTokPerSec`.
+ */
+export function fmtTokPerSecNumber(tokPerSec: number | null): string {
   if (tokPerSec == null || tokPerSec <= 0) return '-';
-  if (tokPerSec >= 1000) return `${fmtCount(tokPerSec)} tok/s`;
-  return tokPerSec >= 100
-    ? `${Math.round(tokPerSec)} tok/s`
-    : `${tokPerSec.toFixed(1)} tok/s`;
+  if (tokPerSec >= 1000) return fmtCount(tokPerSec);
+  return tokPerSec >= 100 ? String(Math.round(tokPerSec)) : tokPerSec.toFixed(1);
 }
 
 /**

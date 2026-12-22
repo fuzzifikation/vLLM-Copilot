@@ -32,7 +32,7 @@ import { registerHarnessSessionCommands } from './sessionCommands.js'
 import { registerCopilotCommands } from './copilotCommands.js'
 import { getExternalPeaks, getLatestExternalRequest, recordExternalRequests, resetExternalPeaks } from '../state/externalUsage.js'
 import { foldRequestPeak, measureRequest } from '../../core/usage/speed.js'
-import { fmtTokPerSec } from '../ui/dashboard.js'
+import { fmtCount, fmtTokPerSec } from '../ui/dashboard.js'
 import { buildRequestHover, requestIcon } from '../ui/requestHover.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
 
@@ -53,11 +53,16 @@ const SHUTDOWN_DRAIN_BUDGET_MS = 5000
 const BRIDGE_RESTART_KEYS = ['compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile'] as const
 
 /**
- * How often completed harness requests are folded into the usage ledger. Not a
- * setting: it decided only how often a timer re-armed itself, which is a choice
- * with no second useful answer, and the pass is background work the user never
- * waits on. A `vllm-copilot.harness.ingestIntervalSeconds` left in settings.json
- * now does nothing.
+ * How often completed harness requests are folded into the usage ledger, and
+ * ONLY WHILE THE HARNESS RUNS (see `syncInstalledState`): a stopped harness
+ * writes no records, so the timer does not run, and what it left behind is
+ * folded by the Stop pass, by activation and by focus. Not a setting: the number
+ * decided only how often a timer re-armed itself, which is a choice with no
+ * second useful answer, and the pass is background work the user never waits on.
+ * A `vllm-copilot.harness.ingestIntervalSeconds` left in settings.json does
+ * nothing. This poll is the latency tax of the cross-process outbox; the gateway
+ * that pushes stats takes the transport over, so nothing here earns more
+ * machinery than one interval and three drain points.
  */
 const INGEST_INTERVAL_MS = 10_000
 
@@ -883,25 +888,36 @@ export async function activateHarness(
    */
   function harnessAddress(): string | undefined {
     const url = bridge.supervisor.url
-    return url ? url.replace(/\?.*$/, '').replace(/\/$/, '') : undefined
+    if (!url) return undefined
+    // Host and port only: the query goes because it IS the token, and the scheme
+    // goes because every character here is width the panel has to pay for.
+    return url.replace(/\?.*$/, '').replace(/^https?:\/\//, '').replace(/\/$/, '')
   }
 
   /**
-   * The harness's own facts for the pill hover, one italic line each: what this
+   * The harness's own facts for the pill hover, one paragraph each: what this
    * boot is made of, who owns the process, what the panel dials, what the
    * privacy law switched off, and what the usage sweep has not folded in yet.
    * Nothing here probes the harness: the queue line is one directory read, the
-   * same one the in-flight count beside it already pays.
+   * same one the in-flight count beside it already pays. The address is a code
+   * span, not a link - the renderer autolinks a bare URL, and this one carries
+   * no token, so a click on it would open an auth dead end while the pill click
+   * is the road that actually works.
    */
   function harnessFacts(): string[] {
     const info = bridge.preparedInfo
     const version = info ? `dsh ${info.dshVersion} · core ${info.coreVersion}` : (describeUpdateRow() ?? 'runtime not prepared')
-    const owner = bridge.supervisor.adopted ? 'started by another window' : 'started by this window'
-    const lines = [`_$(tag) ${version}_`, `_$(device-desktop) ${harnessAddress() ?? 'no address yet'} · ${owner}_`]
-    if (info) lines.push(`_$(shield) ${info.rowsDisabled} dsh settings that reach DeepSeek are locked off_`)
     const queued = pendingUsageRecords()
-    if (queued > 0) lines.push(`_$(clock) ${queued} finished ${queued === 1 ? 'turn' : 'turns'} waiting for the usage sweep_`)
-    return lines
+    return [
+      `_$(tag) ${version}_`,
+      `_$(device-desktop) \`${harnessAddress() ?? 'no address yet'}\`_`,
+      `_${bridge.supervisor.adopted ? 'started by another window' : 'started by this window'}_`,
+      // Wording is a width decision as much as a prose one: the widest line in a
+      // hover IS the hover's width, so every fact here is cut to fit beside the
+      // stats table rather than spelled out across the screen.
+      ...(info ? [`_$(shield) ${info.rowsDisabled} DeepSeek-bound settings locked off_`] : []),
+      ...(queued > 0 ? [`_$(clock) ${queued} ${queued === 1 ? 'turn' : 'turns'} waiting for the sweep_`] : []),
+    ]
   }
 
   /** The links of the running hover: the harness itself, and forgetting the
@@ -942,7 +958,19 @@ export async function activateHarness(
       // The turn on screen belongs to the odometer shown beside it: a fold is a
       // max, so re-rendering changes nothing, and this is what re-seeds a reset.
       if (last && rates) foldRequestPeak(getExternalPeaks(), last, rates)
-      status.text = `$(vllm-copilot-dsh) DSH${rates?.decode ? ` ${fmtTokPerSec(rates.decode.rate)}` : ''}${active ? ` $(zap)${active}` : ''}`
+      // Word, not glyph, and the speed only. No in-flight count: the harness web
+      // view already shows the running requests, and this number comes from a
+      // directory poll, so in the bar it read as a live signal while being up to
+      // a sweep late. It stays in the hover and in Report, where the draining
+      // Stop and Restart argument actually needs it.
+      //
+      // Why the chip beside this one updates instantly and this one does not: the
+      // Copilot path is in-process (`consumeStream` fires the store event in this
+      // host), while a harness turn runs in the dsh process and reaches this
+      // window through the outbox. The file is the journal and stays (a turn that
+      // finished with VS Code shut down must still be counted); only its latency
+      // is the poll's, and the gateway that pushes stats replaces that transport.
+      status.text = `DSH${rates?.decode ? ` ${fmtTokPerSec(rates.decode.rate)}` : ''}`
       status.tooltip = last && rates
         ? buildRequestHover({
             framing: `_Last harness turn${active ? ` · $(zap) ${active} in flight` : ''}_`,
@@ -953,12 +981,16 @@ export async function activateHarness(
             peaks: getExternalPeaks(),
             facts: harnessFacts(),
             links: HOVER_LINKS,
-            disclaimer: '_Harness turns from the usage sweep, not Copilot replies. Maxima are this window\'s, in memory; the ledger keeps the totals._',
+            footnotes: [
+              '_Harness turns, not Copilot replies._',
+              '_Maxima: this window, in memory._',
+              '_Totals are in the Dashboard._',
+            ],
           })
         : new vscode.MarkdownString([
             '**DeepSeek Harness: running**',
             '',
-            'No harness turn has reached this window yet. Completed turns arrive with the usage sweep, every 10 seconds.',
+            'No harness turn has reached this window yet. Finished turns arrive with the usage sweep, which runs while the harness is up.',
             '',
             ...harnessFacts(),
             '',
@@ -984,7 +1016,7 @@ export async function activateHarness(
       status.backgroundColor = undefined
       return
     }
-    status.text = '$(vllm-copilot-dsh-off) DSH: stopped'
+    status.text = 'DSH: stopped'
     // Stopped still says what is on disk: the version the next click may
     // download belongs in the hover of the click that triggers it.
     const onDisk = describeUpdateRow()
@@ -1002,14 +1034,19 @@ export async function activateHarness(
   /**
    * What the dormant/installed divide looks like, in one place: the pill is
    * there when there is something to say, the ingest timer only runs over a real
-   * install, and the sidebar section repaints its rows. Called at activation,
-   * after everything this window does that writes or deletes the runtime stamp
-   * (an install, a start that prepared one, an uninstall), and when the window
-   * regains focus, because another window shares that stamp.
+   * install AND only while the harness runs, and the sidebar section repaints its
+   * rows. Called at activation, after everything this window does that writes or
+   * deletes the runtime stamp (an install, a start that prepared one, an
+   * uninstall), and when the window regains focus, because another window shares
+   * that stamp.
    */
   function syncInstalledState(): void {
     const installed = isInstalled()
-    if (installed) {
+    // A stopped harness writes no records, so an idle window does not wake up ten
+    // times a minute to read an empty directory. What a stopped harness left
+    // behind is folded by the pass the Stop itself runs, by activation, and by
+    // focus, so nothing waits on a timer that only fires when work can exist.
+    if (installed && (bridge.supervisor.running || starting)) {
       if (!ingestTimer) armIngestTimer()
     } else if (ingestTimer) {
       clearInterval(ingestTimer)
@@ -1038,6 +1075,10 @@ export async function activateHarness(
     vscode.window.onDidChangeWindowState((state) => {
       if (!state.focused) return
       syncInstalledState()
+      // The catch-up for a window whose timer is not running because the harness
+      // is stopped here while it ran somewhere else: focus is the moment a stale
+      // number gets looked at, so drain the outbox on it.
+      if (isInstalled()) void ingestPass()
       publishWorkspace?.()
     }),
     // An added or removed root changes which session folders this window owns,
@@ -1659,11 +1700,22 @@ export async function activateHarness(
     try {
       const outcome = await bridge.ingest()
       if (outcome.accepted || outcome.duplicate || outcome.malformed) {
+        // Name the newest accepted turn. A harness request never crosses this
+        // window's provider, so the Copilot channel has nothing to say about it
+        // and this line is the per-turn trace the editor keeps: wire model id and
+        // counts only, never prompt text (harness law).
+        const last = outcome.accepted > 0 ? getLatestExternalRequest() : undefined
+        const rates = last ? measureRequest(last) : null
+        const detail = last
+          ? ` (${last.modelId} · ${fmtCount(last.promptTokens)} in / ${fmtCount(last.completionTokens)} out`
+            + ` · ${rates?.decode ? `${fmtTokPerSec(rates.decode.rate)} decode` : 'decode too short to time'})`
+          : ''
         logger.info(
           `usage ingest: ${outcome.accepted} new, ${outcome.duplicate} duplicate, ${outcome.preReset} before last reset` +
             `${outcome.malformed ? `, ${outcome.malformed} quarantined` : ''}` +
             `${outcome.rejected ? `, ${outcome.rejected} refused` : ''}` +
-            `${outcome.deferred ? `, ${outcome.deferred} deferred` : ''}`,
+            `${outcome.deferred ? `, ${outcome.deferred} deferred` : ''}` +
+            detail,
         )
       }
     } catch (err) {
@@ -1726,6 +1778,10 @@ export async function activateHarness(
       if (!result.drained) {
         void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by this stop.`)
       }
+      // The turn that was still running when the user said Stop just finished or
+      // died: fold it now. Nothing polls a stopped harness any more, so this pass
+      // is what keeps the last turn from waiting for the next activation.
+      void ingestPass()
       render()
       // The tab's server is gone by the user's own hand: close the tab too.
       sweepNow()

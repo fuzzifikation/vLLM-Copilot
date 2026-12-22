@@ -642,9 +642,14 @@ describe('a window that activated before the harness existed', () => {
     // version picker, and the pill says stopped, not starting.
     expect(recorder.progress).toBe(0)
     expect(recorder.quickPicks).toBe(0)
-    // A second focus must not stack a second ingest timer on one install.
+    // A stopped harness schedules nothing: the sweep runs only while the harness
+    // runs. Once it does, a second focus must not stack a second timer.
+    expect(vi.getTimerCount()).toBe(0)
+    edges.running = true
+    focus()
     focus()
     expect(vi.getTimerCount()).toBe(1)
+    edges.running = false
   })
 
   it('loses the pill and the ingest timer when the other window uninstalls', async () => {
