@@ -285,10 +285,12 @@ try {
   fail(`prepare with dsh ${DSH_VERSION} against vLLM-Copilot ${mainVersion}`, err.message)
 }
 ok('prepare', `dsh ${prepared.dshVersion}, core ${prepared.coreVersion}, snapshot v${prepared.snapshotVersion}, ${prepared.rowsDisabled} rows disabled`)
-// The web composition is the only one that carries the privacy rows this count
-// covers: 9 DeepSeek and telemetry rows plus the two that exist only to serve them,
-// plus `deepseek-auth` and `deepseek-chat-import`, which the 0.3 line adds. A row
-// whose id moved is disabled by nobody, so the count going down IS the drift.
+// The web composition is the only one that carries the excluded rows this count
+// covers. Current overlay source emits twelve: eleven named `PRIVACY_ROWS` plus
+// the `ui-settings-account` dependent. The minimum below is a loose historical
+// tripwire, not an exact set assertion: losing one row while another appears can
+// still pass it. Until the rail compares the composed ids and values, only the
+// generator's strict named-row drift verdict is exact about those names.
 if (prepared.rowsDisabled < 11) fail('overlay disabled fewer privacy rows than certified', prepared.rowsDisabled)
 
 const snapshot = JSON.parse(readFileSync(paths.snapshot, 'utf8'))

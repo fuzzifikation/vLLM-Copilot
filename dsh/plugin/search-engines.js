@@ -11,10 +11,13 @@
  * The provider is registered against `ctx.web` by duck-typed shape, which is the
  * documented contract of the seam.
  *
- * Privacy rule - the reason this file exists at all: one search leaves this
- * machine toward exactly ONE engine, and the query text is never logged, never
- * written to the usage outbox, and never sent to a DeepSeek endpoint. Failures
- * are reported by engine id and status only.
+ * Privacy rule - the reason this file exists at all: each attempt contacts one
+ * engine, and a failed, refused, challenged, unparseable or empty attempt can
+ * send the same query to the next configured engine. This module does not log
+ * the query, write it to the usage outbox, or send it to a DeepSeek endpoint.
+ * Failure reports name the engine and reason. The one exception to "not logged"
+ * is the final DuckDuckGo challenge error, which includes a results URL with
+ * the query because the caller needs it to hand the page to a human.
  */
 
 /** Stable provider id: this is what `web_search` names in its tool description. */
@@ -36,10 +39,6 @@ export const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
  */
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-
-/** Display bounds for the normalized source: the seam caps `summary`, not `snippet`. */
-const TITLE_MAX_CHARS = 300
-const SNIPPET_MAX_CHARS = 400
 
 /** Every engine, in the order a search tries them when `VLLMC_SEARCH_ENGINE`
  *  names none: self-hosted, then keyed, then keyless. A named list replaces
@@ -150,7 +149,10 @@ export function readSettings(env = {}) {
  * the keyless engine, and none to a keyed engine that is not selected.
  */
 export function buildRequest(target, { query, maxResults }) {
-  const limit = Number.isFinite(maxResults) && maxResults > 0 ? Math.min(20, Math.floor(maxResults)) : 10
+  // DSH's web tool owns the result count (`searchMaxResults`, default 10) and passes
+  // it as `maxResults`. Forward what it asked for; inventing a provider default or
+  // a second ceiling here would shadow the seam's configured parameter.
+  const limit = Number.isFinite(maxResults) && maxResults > 0 ? Math.floor(maxResults) : undefined
   if (target.engine === 'searxng') {
     const url = new URL(`${target.baseUrl}/search`)
     url.searchParams.set('q', query)
@@ -160,7 +162,7 @@ export function buildRequest(target, { query, maxResults }) {
   if (target.engine === 'brave') {
     const url = new URL(BRAVE_ENDPOINT)
     url.searchParams.set('q', query)
-    url.searchParams.set('count', String(limit))
+    if (limit !== undefined) url.searchParams.set('count', String(limit))
     return {
       url: url.toString(),
       method: 'GET',
@@ -177,7 +179,7 @@ export function buildRequest(target, { query, maxResults }) {
         'User-Agent': BROWSER_USER_AGENT,
         Authorization: `Bearer ${target.apiKey}`,
       },
-      body: JSON.stringify({ query, max_results: limit, include_answer: true }),
+      body: JSON.stringify({ query, ...(limit === undefined ? {} : { max_results: limit }), include_answer: true }),
     }
   }
   if (target.engine === 'bing') {
@@ -189,7 +191,7 @@ export function buildRequest(target, { query, maxResults }) {
     const url = new URL(BING_ENDPOINT)
     url.searchParams.set('q', query)
     url.searchParams.set('format', 'rss')
-    url.searchParams.set('count', String(limit))
+    if (limit !== undefined) url.searchParams.set('count', String(limit))
     url.searchParams.set('setlang', 'en')
     return {
       url: url.toString(),
@@ -237,12 +239,15 @@ function fromCodePoint(value) {
   }
 }
 
-/** Strip tags, decode, and collapse the whitespace an HTML fragment brings with it. */
-function textOf(fragment, limit) {
-  const plain = decodeEntities(String(fragment).replace(/<[^>]*>/g, ' '))
+/**
+ * Strip tags, decode, and collapse whitespace an HTML fragment brings with it.
+ * Length belongs to DSH: its tool projects the full text as `summary` and applies
+ * the deployment's `searchSummaryMaxChars` bound to the model-facing copy.
+ */
+function textOf(fragment) {
+  return decodeEntities(String(fragment).replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim()
-  return plain.length > limit ? `${plain.slice(0, limit - 1).trimEnd()}…` : plain
 }
 
 /**
@@ -305,12 +310,12 @@ export function parseDuckDuckGoHtml(html) {
     if (close === -1) continue
     const url = normalizeResultUrl(anchor.href)
     if (url === undefined || seen.has(url)) continue
-    const title = textOf(text.slice(anchor.tagEnd, close), TITLE_MAX_CHARS)
+    const title = textOf(text.slice(anchor.tagEnd, close))
     if (title === '') continue
     const nextAnchor = anchors[index + 1]
     const gapEnd = nextAnchor === undefined ? text.length : nextAnchor.at
     const snippet = text.slice(close, gapEnd).match(/<a\b[^>]*\bclass="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/a>/i)
-    const excerpt = snippet ? textOf(snippet[1], SNIPPET_MAX_CHARS) : ''
+    const excerpt = snippet ? textOf(snippet[1]) : ''
     seen.add(url)
     sources.push({ url, title, ...(excerpt === '' ? {} : { snippet: excerpt }) })
   }
@@ -326,11 +331,11 @@ export function parseJsonSources(engine, payload) {
   for (const item of list) {
     const url = normalizeResultUrl(item?.url)
     if (url === undefined || seen.has(url)) continue
-    const title = textOf(item?.title ?? '', TITLE_MAX_CHARS)
+    const title = textOf(item?.title ?? '')
     // Brave calls the excerpt `description`, Tavily and SearXNG call it `content`;
     // whichever one carries text wins, so an empty-string field never hides the other.
     const excerptSource = [item?.description, item?.content].find((value) => typeof value === 'string' && value.trim() !== '')
-    const body = textOf(excerptSource ?? '', SNIPPET_MAX_CHARS)
+    const body = textOf(excerptSource ?? '')
     // `published_date` on both sides: reading `published_at` here let an empty
     // string through as `publishedAt: ""`, which the seam renders as a date.
     const publishedAt = typeof item?.published_date === 'string' && item.published_date !== '' ? item.published_date : undefined
@@ -351,8 +356,8 @@ export function parseJsonSources(engine, payload) {
  *
  * The feed arrives on one line and wraps some fields in CDATA, so the split is on
  * the item tags and each field is unwrapped before decoding. The link never goes
- * through the text helper, which truncates with an ellipsis - a clipped URL is a
- * wrong citation, not a short one.
+ * through the text helper because normalization is for human-readable fields, not
+ * a citable URL.
  */
 export function parseBingRss(body) {
   const sources = []
@@ -371,8 +376,8 @@ export function parseBingRss(body) {
     }
     const url = normalizeResultUrl(rawField('link'))
     if (url === undefined || seen.has(url)) continue
-    const title = textOf(rawField('title'), TITLE_MAX_CHARS)
-    const excerpt = textOf(rawField('description'), SNIPPET_MAX_CHARS)
+    const title = textOf(rawField('title'))
+    const excerpt = textOf(rawField('description'))
     const stamp = rawField('pubDate')
     const parsedStamp = Date.parse(stamp)
     seen.add(url)
@@ -440,8 +445,13 @@ function withTimeout(signal, timeoutMs) {
  * keyless engine serves its bot check - while a caller abort stops the cascade
  * immediately instead of trying its luck with the rest.
  *
+ * Each returned source also carries the full normalized excerpt as `summary`, the
+ * seam's model-facing field. DSH's tool bounds that field with its own configured
+ * `searchSummaryMaxChars`; this provider does not impose a second, shorter limit.
+ *
  * @returns `{ content?, sources, truncated }` in the shape the seam documents.
- *   `truncated` is the provider's own bound; the seam enforces `maxResults` again.
+ *   `truncated` records that this provider sliced the source list to the caller's
+ *   `maxResults`; the seam enforces the same caller-supplied bound again.
  */
 export async function runSearch({ query, maxResults, signal, env = {}, fetchImpl, onSkip } = {}) {
   const settings = readSettings(env)
@@ -494,11 +504,14 @@ export async function runSearch({ query, maxResults, signal, env = {}, fetchImpl
         onSkip?.(target.engine, 'no results')
         continue
       }
-      const capped = Number.isFinite(maxResults) && maxResults > 0 ? parsed.sources.slice(0, Math.floor(maxResults)) : parsed.sources
+      const withSummary = parsed.sources.map((source) =>
+        source.snippet === undefined ? source : { ...source, summary: source.snippet },
+      )
+      const capped = Number.isFinite(maxResults) && maxResults > 0 ? withSummary.slice(0, Math.floor(maxResults)) : withSummary
       return {
         ...(parsed.answer === undefined ? {} : { content: parsed.answer }),
         sources: capped,
-        truncated: capped.length < parsed.sources.length,
+        truncated: capped.length < withSummary.length,
       }
     } catch (error) {
       if (signal?.aborted) throw error

@@ -133,8 +133,8 @@ export async function apply(ctx, config = {}) {
         name: `mcp__vllmc_editor__${tool.name}`,
         description: tool.description,
         parameters: tool.inputSchema,
-        // A build in the editor terminal outruns any default budget.
-        timeoutMs: 600_000,
+        // No timeoutMs: DSH's tool contract defines omission as no deadline.
+        // The editor window owns cancellation of its own command.
         output: {
           schema: {
             type: 'object',

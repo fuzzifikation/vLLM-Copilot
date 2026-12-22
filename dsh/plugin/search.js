@@ -63,6 +63,6 @@ export function apply(ctx) {
   ctx.effect(() => () => dispose())
   ctx.logger?.info(
     `vllmc search provider registered as "${PROVIDER_ID}": ${settings.engines.map((entry) => entry.engine).join(' > ')} ` +
-      '(queries go to that engine only, never to DeepSeek)',
+      '(queries are tried in that order; each attempt goes to one engine and never to DeepSeek)',
   )
 }

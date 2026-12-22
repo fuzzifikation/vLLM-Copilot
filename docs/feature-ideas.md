@@ -1,6 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06. **Updated:** 2026-12-20. This is the active, evidence-gated idea list. Shipped and abandoned entries are deleted; git history and the changelog hold them. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06. **Updated:** 2026-12-22. This is the active, evidence-gated idea list. Shipped and abandoned entries are deleted; git history and the changelog hold them. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -404,7 +404,7 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 ## 🧯 Typed error taxonomy on the request path
 
-**Category:** Architecture (silent-failure class prevention) **Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text.
+**Category:** Architecture (silent-failure class prevention) **Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text. Its first planned consumer is Stage 1 of [retry-and-recovery.md](retry-and-recovery.md); that plan is written, not implemented.
 
 **Problem:** error classification across the request path is string archaeology. `postStream.isGracefulTermination` matches the `TypeError: terminated` message text; review finding CR-3 (2026-09-03) existed precisely because a re-wrap broke that substring match and normal VS Code cancels silently stopped being classified as graceful. `fetchRetry` (never retry aborts/timeouts) and Connection Diagnostics classify the same errors through separate prose inspection. The contract between transport and classifiers is invisible and enforced by nothing.
 
@@ -413,6 +413,18 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 **Build trigger:** the next real fix that touches the error path anyway. Not worth its own expedition.
 
 **Priority:** P3. **Effort:** Low, but spread across the transport boundary and its three consumers.
+
+## ♻️ Retry ownership and stream recovery
+
+**Category:** Reliability and cost control **Status:** Plan documented 2026-12-22, unbuilt. Plan: [retry-and-recovery.md](retry-and-recovery.md).
+
+**Problem:** vLLM-Copilot and DSH can retry the same failed model request. Core recovery is fast and knows vLLM continuation, empty-response nudges, and committed output. DSH retry is durable, visible, configurable, and already owns agent-step recovery. The adapter currently advertises no policy, classifies failures by regex, and hides which layer pays for extra attempts.
+
+**Direction:** keep the vLLM-aware repairs in the core. Let DSH own generic transient retry for its agent-loop calls, with typed failure facts and its normal limits. Copilot and DSH auxiliary calls keep core recovery because DSH does not wrap them. Add one internal ownership switch, no user-facing retry knob. Full stages, acceptance criteria, and non-goals are in the plan.
+
+**Build trigger:** planned, not started. Start with behavior-pinning tests and typed failure facts before moving retry ownership. Later backoff or safety changes stay evidence-gated.
+
+**Priority:** P1 for the ownership split; later stages opportunistic. **Effort:** Small first slice across the core error boundary and adapter, with provider-call-count tests. No new dependencies and no retry settings.
 
 ## 📊 Per-backend Last Request and Token Usage behind a umixer gateway
 
@@ -428,3 +440,29 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 **Build trigger:** the gateway exposes either shape. Until then nothing client-side can attribute the traffic honestly, and a merged guess on a card is worse than an absent row.
 
 **Priority:** P3. **Effort:** Low client-side once the endpoint exists (a fetch plus a `recordExternalRequest` fold); the real work is upstream.
+
+## 🔑 Harness web search: an off, and a place to type a key
+
+**Category:** Harness egress **Status:** Direction approved 2026-12-22, unbuilt; technical design still open. Law: [harness.md](harness.md) rulings 24 and 25. Inventory and corrected design constraints: [harness-egress.md](harness-egress.md).
+
+**Problem:** `web_search` runs on a keyless cascade that works while a third party allows it (measured: DuckDuckGo challenged this machine's IP for over five minutes) and falls back on a feed Microsoft licenses for private, non-commercial RSS use. The cascade can try several engines for one call. Configuration is environment-only: Brave, Tavily, or SearXNG requires an inherited variable and an editor restart or a newly spawned harness, and there is no off switch. A DeepSeek platform key already configures ordinary models through the registry; it does not configure this search provider, and the native DeepSeek search rows are disabled.
+
+**Approved direction:** `vllm-copilot.harness.webSearch: 'auto' | 'brave' | 'tavily' | 'off'` plus a search API key, injected into the harness child environment at the `bridge.ts` callback that already passes `VLLMC_EDITOR_*`. A keyed engine names itself in `VLLMC_SEARCH_ENGINE`, which drops the keyless floor; the existing plugin already supports that precedence. `off` needs new plugin code to register no provider. Under rc4 an absent provider would still leave `web_search` advertised and failing in every preset carrying `tool-web`, so hiding the dead tool is part of the work. One generic key reused across Brave and Tavily is unsafe; credential separation is unresolved.
+
+The DeepSeek native search rows are a separate problem. They are not key-only: they inject the currently disabled `deepseek-auth`, support account authentication in some modes, and the Search/Fetch API row registers both capabilities and sends a prompt prefix by default. Mounting them beside our always-available provider also creates a second selector. They are not part of the first slice unless that design is settled.
+
+**Build trigger:** approved for implementation, not started. The first slice is our own search choice and off; native DeepSeek search is not required for it.
+
+**Priority:** P2. **Effort:** Not estimated until the scope is settled. The own-provider selector is small, but the original half-day estimate priced only the env callback. It omitted the off-state tool visibility, plaintext and child-shell disclosure, restart semantics, engine-specific credentials, and their rails.
+
+## 🔌 Add Server for a vendor whose `/v1/models` says nothing about context
+
+**Category:** Registry UX **Status:** Open, evidence-gated.
+
+**Problem:** `detectServerType` classifies a server from `/v1/models` plus backend signatures, and a vendor that lists ids without `max_model_len` matches none of them, so Add Server registers the server, reports `Unsupported server`, and adds no model. The request path is fine: `buildEndpoint` puts `v1/chat/completions` beside `serverUrl`, and OpenRouter detection is host-only, so any other OpenAI-compatible host is an ordinary server. A person pointing this extension at DeepSeek's platform API today gets a registered server and must hand-write the model entry, `contextWindow` included, because a model with no usable window is skipped from the picker.
+
+**Idea:** when detection matches no signature, offer the vendor path instead of the error: ask for the model id and the context window, and write both entries in one flow. Detection stays the classifier and never becomes a permission.
+
+**Build trigger:** one user (or one support thread) pointing the extension at a hosted OpenAI-compatible vendor that is not OpenRouter. Verify the endpoint's real `/v1/models` shape first; the claim that it omits `max_model_len` is documented, not measured here.
+
+**Priority:** P3. **Effort:** Low: prompts plus one write, no transport change.

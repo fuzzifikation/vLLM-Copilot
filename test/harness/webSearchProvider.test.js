@@ -182,7 +182,14 @@ describe('what goes on the wire', () => {
     expect(new URL(brave.url).searchParams.get('count')).toBe('3')
     const tavily = buildRequest({ engine: 'tavily', apiKey: 'tvly' }, { query: 'q', maxResults: undefined })
     expect(tavily.headers.Authorization).toBe('Bearer tvly')
-    expect(JSON.parse(tavily.body).max_results).toBe(10)
+    expect(JSON.parse(tavily.body)).not.toHaveProperty('max_results') // provider default when the caller supplies none
+  })
+
+  it('forwards the caller count without inventing a local ceiling or provider default', () => {
+    const brave = buildRequest({ engine: 'brave', apiKey: 'k' }, { query: 'q', maxResults: 25 })
+    expect(new URL(brave.url).searchParams.get('count')).toBe('25')
+    expect(JSON.parse(buildRequest({ engine: 'tavily', apiKey: 'k' }, { query: 'q', maxResults: 25 }).body).max_results).toBe(25)
+    expect(new URL(buildRequest({ engine: 'bing' }, { query: 'q', maxResults: undefined }).url).searchParams.has('count')).toBe(false)
   })
 
   it('builds a SearXNG JSON query against the user instance', () => {
@@ -319,6 +326,20 @@ describe('the cascade', () => {
     expect(result.sources).toHaveLength(2)
     expect(result.truncated).toBe(false)
     expect(result.sources[0].url).toBe('https://example.com/one')
+  })
+
+  it('keeps the full provider excerpt and exposes it as the seam summary for DSH to bound', async () => {
+    const title = `Provider title: ${'long title '.repeat(35).trim()}`
+    const excerpt = 'Detailed provider evidence. '.repeat(28).trim()
+    const fetchImpl = vi.fn(async () => response(JSON.stringify(bravePage([{ title, url: 'https://long.test/article', description: excerpt }]))))
+    const result = await runSearch({ query: 'q', env: testEnv({ BRAVE_API_KEY: 'k' }), fetchImpl })
+    expect(result.sources).toHaveLength(1)
+    expect(result.sources[0].title).toBe(title)
+    expect(result.sources[0].snippet).toBe(excerpt)
+    expect(result.sources[0].summary).toBe(excerpt)
+    expect(result.sources[0].snippet.length).toBeGreaterThan(400)
+    expect(result.sources[0].title.length).toBeGreaterThan(300)
+    expect(result.sources[0].snippet).not.toMatch(/…$/)
   })
 
   it('caps at maxResults and says so', async () => {

@@ -3,18 +3,19 @@
  * core's OpenAI wire vocabulary. Input is deep-frozen by the loop: every result
  * is a freshly built object, and no field is ever written back.
  *
- * Image handling: the adapter pre-resolves image blocks through the harness
- * attachment service and hands this layer a synchronous resolver; a forwarded
- * image becomes an OpenAI `image_url` part on the roles the wire tolerates
- * (user, tool — the same role set dsh's own pi-ai route admits). Anything the
- * resolver cannot serve (offloaded occurrence, unreadable bytes, a model that
- * does not declare image input) projects to stable placeholder text: silently
- * dropping attachments would make the model lie about what it sees. File
- * attachments stay placeholder text for now (the wire has no file part).
+ * Image handling: before dispatch, DSH itself projects files to handle text and
+ * images to `textOnlyImageText` for models that declare text-only input. This
+ * layer receives that projected history. For an image the model can accept,
+ * the adapter pre-resolves bytes through the harness attachment service and
+ * hands this layer a synchronous resolver; a forwarded image becomes an OpenAI
+ * `image_url` part on the roles the wire tolerates (user, tool — the same role
+ * set dsh's own pi-ai route admits). An offloaded occurrence keeps DSH's own
+ * placeholder; only an unreadable or unavailable image degrades to our honest
+ * fallback text. Silently dropping it would make the model lie about what it
+ * sees. Do not add a second file or text-only projection here.
  */
 
 const IMAGE_PLACEHOLDER = '[image attached to this message; not forwarded by the bridge]'
-const FILE_PLACEHOLDER = '[file attached to this message; not forwarded by the bridge]'
 
 function blocksOf(content) {
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : []
@@ -31,7 +32,7 @@ function blocksToText(blocks, resolveImage) {
   for (const block of blocksOf(blocks)) {
     if (block.type === 'text') parts.push(block.text ?? '')
     else if (block.type === 'image') parts.push(imageText(block, resolveImage?.(block)))
-    else if (block.type === 'file') parts.push(FILE_PLACEHOLDER)
+    // Files are already DSH handle text by the time they reach an adapter.
     // reasoning/tool-call/tool-addition/tool-removal are handled per-role, not as text
   }
   return parts.join('')
@@ -78,7 +79,6 @@ function blocksToContent(blocks, resolveImage) {
   }
   for (const block of list) {
     if (block.type === 'text') text += block.text ?? ''
-    else if (block.type === 'file') text += FILE_PLACEHOLDER
     else if (block.type === 'image') {
       const answer = served.get(block)
       if (typeof answer?.url === 'string') {

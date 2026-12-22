@@ -2229,6 +2229,36 @@ describe('profile patch layer merge', () => {
     expect(again.indexOf("@some/bundle")).toBeLessThan(again.indexOf(PATCH_LAYER_START))
   })
 
+  it('rescues DSH-written rows that landed before our trailing marker', () => {
+    const dshRows = [
+      '- id: ui-cua',
+      '  name: "@deepseek-ai/dsh-cua"',
+      '  config:',
+      '    blockSystemInput: false',
+      '- id: ui-theme',
+      '  name: "@deepseek-ai/dsh-client-ui-theme"',
+      '  config:',
+      '    fontSize: 16',
+      '- insert:',
+      '    - id: user-plugin',
+      '      name: "@user/plugin"',
+      '',
+    ].join('\n')
+    const merged = mergePatchLayer(scaffold, rows)
+    const trapped = merged.replace(PATCH_LAYER_END, `${dshRows}${PATCH_LAYER_END}`)
+    // This is where DSH's YAML sequence append lands: before trailing comments.
+    expect(trapped.indexOf('ui-cua')).toBeGreaterThan(trapped.indexOf(PATCH_LAYER_START))
+    expect(trapped.indexOf('ui-cua')).toBeLessThan(trapped.indexOf(PATCH_LAYER_END))
+    const again = mergePatchLayer(trapped, rows)
+    for (const kept of ['ui-cua', 'blockSystemInput: false', 'ui-theme', 'fontSize: 16', 'user-plugin']) {
+      expect(again).toContain(kept)
+    }
+    expect(again.indexOf('ui-cua')).toBeLessThan(again.indexOf(PATCH_LAYER_START))
+    expect((again.match(/>>> dsh-bridge generated layer/g) || []).length).toBe(1)
+    expect((again.match(/^- id: agent-default-model$/gm) || []).length).toBe(1)
+    expect(mergePatchLayer(again, rows)).toBe(again)
+  })
+
   it('swallows a dangling block whose end marker was edited away', () => {
     const broken = mergePatchLayer(scaffold, rows).replace(PATCH_LAYER_END, '# oops, gone')
     const fixed = mergePatchLayer(broken, '# GENERATED\n- id: agent-default-model\n  config:\n    provider: "vllmc"\n    model: "m-2"\n')
@@ -2852,10 +2882,9 @@ describe('editor tool child: lists one window, dials the caller window', () => {
     const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
     expect(tool.description).toBe(`the b ${TOOL}`)
     expect(tool.parameters).toEqual({ type: 'object', properties: { command: { type: 'string' } } })
-    // Ten minutes: one call can be a full `npm run build` or a terminal command
-    // the user watched finish, and a tool killed mid-compile is a lie about the
-    // build, so the child states its own budget instead of taking dsh's default.
-    expect(tool.timeoutMs).toBe(600_000)
+    // DSH's tool contract: omitted timeoutMs means no deadline. A long build
+    // must not be killed by an arbitrary number invented in this adapter.
+    expect(tool.timeoutMs).toBeUndefined()
     expect(hostA.warns).toEqual([])
     expect(hostA.infos.some((m) => m.includes('mounted'))).toBe(true)
   })

@@ -210,16 +210,13 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
         // big model: the snapshot aims them explicitly and they stay metered.
         const aux = options.purpose ? snapshot.aux?.[options.purpose] : undefined
         const modelId = aux?.modelId ?? options.model ?? snapshot.defaultModelId
-        // dsh reasoningEffort is the mode picker; absent, the snapshot's default
-        // mode applies (ruling 6: model behavior is ours, not the harness's).
+        // DSH validates the advertised effort ids and materializes the advertised
+        // default before dispatch. Do not choose a second fallback here: an
+        // unsupported selection is DSH's to reject, and the direct core
+        // descriptor already supplies the mode when the option is absent.
         const { entry } = entryFor(modelId)
-        const modeNames = entry.modelModes ? Object.keys(entry.modelModes) : undefined
-        const defaultMode = modeNames
-          ? (entry.defaultMode && modeNames.includes(entry.defaultMode) ? entry.defaultMode : modeNames[0])
-          : undefined
-        const selectedMode = options.reasoningEffort ?? defaultMode
-
-        const descriptor = await describe(modelId, selectedMode)
+        const descriptor = await describe(modelId, options.reasoningEffort)
+        const selectedMode = options.reasoningEffort ?? descriptor.defaultMode
 
         // Bytes before projection: the attachment service is the only source,
         // and only for a model whose registry capability says it can see.
@@ -288,8 +285,7 @@ export function createVllmcAdapter({ core, snapshot, deps = {} }) {
         //   exactly "grow into the remaining context", and the prompt guard
         //   still reserves the advertised room on the input side.
         const sentinel = Number.MAX_SAFE_INTEGER
-        const probeMode = modeNames && !modeNames.includes(selectedMode) ? defaultMode : selectedMode
-        const configuredTokens = core.resolveMaxTokensForRequest(entry, probeMode, sentinel)
+        const configuredTokens = core.resolveMaxTokensForRequest(entry, selectedMode, sentinel)
         const auxBudget = aux?.maxTokens ?? (options.purpose ? options.maxTokens : undefined)
         if (auxBudget) {
           const auxCeiling = descriptor.reportedMaxOutputTokens ?? sentinel

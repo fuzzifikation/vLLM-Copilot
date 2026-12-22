@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as core from 'vllm-copilot-core'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { LlmError, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { createVllmcAdapter } from '../../dsh/plugin/adapter.js'
 import { startDemoBackend } from './demo-backend.mjs'
 
@@ -158,12 +158,14 @@ describe('request ownership (ruling 6)', () => {
     expect(backend.requests.at(-1).body.max_tokens).toBe(128)
   })
 
-  it('catches budget loss on effort fallback: the default mode max_tokens rides when the effort names no mode', async () => {
+  it('does not alias an unsupported effort to the default mode; DSH owns validation and defaults', async () => {
     await setup((snapshot) => {
       snapshot.config.models[2].modelModes.smart.max_tokens = 96
     })
+    // Direct adapter calls bypass LlmRuntime, which rejects this choice before
+    // dispatch. The adapter must not quietly make it mean "smart".
     await collect(adapter.stream(options({ model: 'modes', reasoningEffort: 'high' })))
-    expect(backend.requests.at(-1).body.max_tokens).toBe(96)
+    expect(backend.requests.at(-1).body.max_tokens).toBeUndefined()
   })
 })
 
@@ -818,12 +820,18 @@ describe('image forwarding', () => {
     expect(store.calls).toEqual([ref.attachmentId])
   })
 
-  it('catches the capability lie: a text-only model never reads the store and keeps the string placeholder', async () => {
+  it('passes through DSH’s text-only image projection without reading the store or substituting our own text', async () => {
     const store = fakeStore()
     await setup(withVision, { resolveAttachments: () => store })
-    await collect(adapter.stream(options({ messages: imageTurn() })))
+    // LlmRuntime projects this before adapter dispatch because the model
+    // advertises text-only input. The adapter must not keep a second policy.
+    const projected = imageTurn().map((message) => ({
+      ...message,
+      content: message.content.map((block) => block.type === 'image' ? { type: 'text', text: textOnlyImageText(block.attachment) } : block),
+    }))
+    await collect(adapter.stream(options({ messages: projected })))
     expect(store.calls).toEqual([])
-    expect(userTurn(backend.requests.at(-1).body).content).toBe('look:[image attached to this message; not forwarded by the bridge]')
+    expect(userTurn(backend.requests.at(-1).body).content).toBe(`look:${textOnlyImageText(ref)}`)
   })
 
   it('catches the fake eye: a vision model without an attachment service degrades to honest text', async () => {
