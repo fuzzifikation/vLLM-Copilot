@@ -13,6 +13,7 @@
  * stops every other extension AND the UI protocol messages routed through it.
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { resolveHarnessNode } from './supervisor.js'
@@ -133,7 +134,15 @@ export async function requireDsh(opts: DshRunOptions): Promise<DshResult> {
  * can leave a half-written directory, and trusting its mere existence wedges
  * every later prepare on a profile nothing can load.
  */
-export async function ensureProfile(opts: { binPath: string; dshHome: string; profile: string; manifestFile: string; onLine?: InstallerChatter }): Promise<void> {
+export async function ensureProfile(opts: {
+  binPath: string
+  dshHome: string
+  profile: string
+  manifestFile: string
+  onLine?: InstallerChatter
+  /** Injectable for the tests, the same way `ensureAdapterInstalled` takes one. */
+  run?: (o: DshRunOptions) => DshResult | Promise<DshResult>
+}): Promise<void> {
   if (profileManifestUsable(opts.manifestFile)) return
   if (existsSync(opts.manifestFile)) {
     // Present but broken: rebuild from scratch rather than build on rubble -
@@ -143,9 +152,17 @@ export async function ensureProfile(opts: { binPath: string; dshHome: string; pr
     if (!deletableWithin(profileDir, opts.dshHome)) {
       throw new Error(`refusing to rebuild ${profileDir}: it does not resolve inside the harness home`)
     }
+    salvageProfile(opts.profile, profileDir, opts.dshHome, opts.onLine)
     rmSync(profileDir, { recursive: true, force: true })
   }
-  await requireDsh({ ...opts, args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-config'], timeoutMs: 300_000 })
+  const run = opts.run ?? requireDsh
+  await run({
+    binPath: opts.binPath,
+    dshHome: opts.dshHome,
+    args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-config'],
+    timeoutMs: 300_000,
+    ...(opts.onLine ? { onLine: opts.onLine } : {}),
+  })
 }
 
 function profileManifestUsable(manifestFile: string): boolean {
@@ -155,6 +172,76 @@ function profileManifestUsable(manifestFile: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * What the rebuild is about to destroy that the user cannot regenerate: the
+ * profile manifest carries the bundle list and the pins of every plugin they
+ * installed by hand, and the patch file carries those plugins' configuration,
+ * including any API key they pasted into one. Both are small text files, so copy
+ * them out of the way and say out loud what is being lost. `node_modules` is not
+ * saved: it is hundreds of megabytes pnpm can fetch again, and the whole reason
+ * for the rebuild is to stop trusting it.
+ *
+ * This exists because a torn manifest used to cost the user somebody else's
+ * product in silence. Since the harness's own First Steps page tells people to
+ * install a plugin market, that silence stopped being acceptable.
+ */
+function salvageProfile(profile: string, profileDir: string, dshHome: string, onLine?: InstallerChatter): void {
+  const candidates = ['package.json', 'cordis.patch.yml']
+  const target = path.join(dshHome, 'recovered', `${profile}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  const kept: string[] = []
+  const failed: string[] = []
+  for (const name of candidates) {
+    const from = path.join(profileDir, name)
+    if (!existsSync(from)) continue
+    try {
+      const text = readFileSync(from, 'utf8')
+      mkdirSync(target, { recursive: true })
+      writeFileSync(path.join(target, name), text)
+      kept.push(name)
+    } catch {
+      // Recovery is a courtesy inside a recovery. A refused read or a full disk
+      // must never talk the rebuild out of happening.
+      failed.push(name)
+    }
+  }
+  const named = kept.includes('package.json') ? bundlesNamedIn(path.join(target, 'package.json')) : []
+  const parts = ['the profile manifest is unreadable, so the profile is rebuilt from scratch']
+  if (kept.length) parts.push(`kept a copy of ${kept.join(' and ')} in ${target}`)
+  if (failed.length) parts.push(`could not copy ${failed.join(' and ')}`)
+  parts.push(named.length ? `the torn file still names ${named.join(', ')}, reinstall those to get them back` : 'nothing in it named an installed plugin')
+  onLine?.(`${parts.join('; ')}.`)
+}
+
+const MANIFEST_FIELDS = new Set([
+  'name', 'private', 'version', 'description', 'license', 'dependencies', 'devDependencies',
+  'optionalDependencies', 'peerDependencies', 'scripts', 'dsh', 'profile', 'bundles', 'patch',
+  'client', 'inject', 'platform', 'manifestVersion', 'exports', 'files', 'type',
+])
+
+/**
+ * Package names a torn manifest still makes legible. Deliberately crude, because
+ * a torn file is exactly what this reads: any quoted key whose value starts a
+ * string or a range, minus the manifest's own field names, plus the strings of a
+ * readable `bundles` array.
+ */
+function bundlesNamedIn(file: string): string[] {
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  const names = new Set<string>()
+  const NAME = '([A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)?|@[A-Za-z0-9._-]+/[A-Za-z0-9._~-]+)'
+  for (const match of text.matchAll(new RegExp(`"${NAME}"\\s*:\\s*(?:"|[\\^~0-9])`, 'g'))) {
+    if (!MANIFEST_FIELDS.has(match[1])) names.add(match[1])
+  }
+  for (const block of text.matchAll(/"bundles"\s*:\s*\[([\s\S]*?)\]/g)) {
+    for (const item of block[1].matchAll(/"([^"\s]+)"/g)) names.add(item[1])
+  }
+  return [...names].slice(0, 12)
 }
 
 /**
@@ -171,6 +258,11 @@ function profileManifestUsable(manifestFile: string): boolean {
  * therefore compared against vendor/ on every prepare, a stale copy is
  * deleted before the reinstall (the only thing that makes pnpm re-materialise
  * it), and the result is re-verified or the boot stops.
+ *
+ * Profiles from before the package dropped its @fuzzifikation scope can also
+ * register BOTH names. Updating the unscoped copy leaves the scoped 0.0.4
+ * bundle on an old dsh-llm peer requirement, and dsh then skips it at startup.
+ * Remove that retired bundle through the plugin manager before installing.
  */
 export async function ensureAdapterInstalled(opts: {
   binPath: string
@@ -186,13 +278,74 @@ export async function ensureAdapterInstalled(opts: {
   const stagedVersion = readStagedAdapterVersion(opts.adapterDir)
   const stamp = readStamp(opts.stampFile)
   const copies = profileCopies(opts.profileModules, opts.adapterDir, opts.coreDir)
-  if (stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
-  const run = opts.run ?? requireDsh
+  const legacyDir = path.join(opts.profileModules, '@fuzzifikation', ADAPTER_PACKAGE)
+  const legacyRegistered = hasLegacyAdapter(opts.profileModules)
+  if (!legacyRegistered && !existsSync(legacyDir) && stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
+  // runDsh, not requireDsh: the drift check below needs the FULL output, and
+  // requireDsh throws with the last 1200 characters only, which is exactly the
+  // truncation that can cut the error code off the first line of a long pnpm
+  // report. The exit code stays in the message either way.
+  const run = opts.run ?? runDsh
+  // One plugin call with pnpm's layout-drift refusal handled. After a pnpm
+  // major upgrade (or a store-dir move) the profile's node_modules is linked
+  // from the OLD store, and pnpm refuses every mutation with
+  // ERR_PNPM_UNEXPECTED_STORE (its sibling drift codes share the cure)
+  // because the proof lives in node_modules/.modules.yaml. dsh forwards
+  // remaining arguments to pnpm verbatim, so `dsh plugin --profile x install
+  // --force` is pnpm's own documented cure: --force recreates a modules
+  // directory built by a non-compatible pnpm version. Run that once, then
+  // retry the original call. Plain `pnpm install` is NOT enough on a default
+  // store (measured: "Already up to date", then the add still fails). Any
+  // other failure keeps its original loud message.
+  const runPlugin = async (args: string[], timeoutMs: number, what: string): Promise<DshResult> => {
+    const attempt = async (): Promise<{ result?: DshResult; detail?: string; output?: string }> => {
+      try {
+        const result = await run({ binPath: opts.binPath, dshHome: opts.dshHome, args, timeoutMs, onLine: opts.onLine })
+        if (result.code === 0) return { result }
+        const tail = (result.stderr.trim() || result.stdout.trim()).slice(-800)
+        return {
+          detail: tail ? `${tail} (exit ${result.code})` : `exit ${result.code}`,
+          // The whole stream, not the 800-char tail: pnpm prints the error
+          // code on its FIRST line, which a long help text pushes out of the tail.
+          output: `${result.stderr}\n${result.stdout}`,
+        }
+      } catch (err) {
+        return { detail: (err as Error).message }
+      }
+    }
+    let outcome = await attempt()
+    if (!outcome.result && isPnpmLayoutDrift(outcome.output ?? outcome.detail ?? '')) {
+      opts.onLine?.('pnpm reported the profile tree is linked from a different store; recreating it with pnpm install --force and retrying')
+      let repaired: DshResult
+      try {
+        repaired = await run({
+          binPath: opts.binPath,
+          dshHome: opts.dshHome,
+          args: ['plugin', '--profile', opts.profile, 'install', '--force'],
+          timeoutMs,
+          onLine: opts.onLine,
+        })
+      } catch (err) {
+        repaired = { code: 1, stdout: '', stderr: (err as Error).message }
+      }
+      if (repaired.code === 0) outcome = await attempt()
+    }
+    if (outcome.result) return outcome.result
+    throw new Error(`${what}: ${outcome.detail || 'no output'}`)
+  }
+  if (legacyRegistered) {
+    await runPlugin(['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], 120_000, `could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}`)
+  }
+  if (existsSync(legacyDir)) rmSync(legacyDir, { recursive: true, force: true })
+  if (hasLegacyAdapter(opts.profileModules)) {
+    throw new Error(`profile ${opts.profile} still registers the retired ${LEGACY_ADAPTER_PACKAGE} bundle; refusing to start beside the current adapter`)
+  }
   for (const c of copies) {
     // Only ours: the guard refuses to delete anything not named for our pair.
     if (existsSync(c.copyDir)) rmSync(c.copyDir, { recursive: true, force: true })
   }
-  await run({ binPath: opts.binPath, dshHome: opts.dshHome, args: ['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], timeoutMs: 600_000, onLine: opts.onLine })
+  // A custom runner's nonzero exit must not be mistaken for success: runPlugin throws on it.
+  await runPlugin(['plugin', '--profile', opts.profile, 'add', `file:${toPosix(opts.adapterDir)}`], 600_000, 'dsh plugin add failed')
   for (const c of copies) {
     if (!manifestsMatch(c.vendorDir, c.copyDir)) {
       throw new Error(
@@ -204,6 +357,33 @@ export async function ensureAdapterInstalled(opts: {
 }
 
 const ADAPTER_PACKAGE = 'dsh-adapter-vllmc'
+const LEGACY_ADAPTER_PACKAGE = '@fuzzifikation/dsh-adapter-vllmc'
+
+/**
+ * pnpm's own error codes for a node_modules directory that disagrees with the
+ * configured store/layout (UNEXPECTED_STORE, UNEXPECTED_VIRTUAL_STORE,
+ * MODULES_BREAKING_CHANGE, NODE_LINKER_DIFF, the hoist-pattern diffs and
+ * VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF). Every one of them tells the user to run
+ * `pnpm install` to recreate the modules directory. The codes are the stable
+ * interface; the human phrase is a fallback for a message whose code line
+ * was trimmed away.
+ */
+function isPnpmLayoutDrift(message: string): boolean {
+  return (
+    /ERR_PNPM_(?:UNEXPECTED_STORE|UNEXPECTED_VIRTUAL_STORE|MODULES_BREAKING_CHANGE|NODE_LINKER_DIFF|HOIST_PATTERN_DIFF|PUBLIC_HOIST_PATTERN_DIFF|VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF)\b/i.test(
+      message,
+    ) || /Unexpected store location/i.test(message)
+  )
+}
+
+/** The retired scoped name predates the unscoped package and used a stale dsh peer range. */
+function hasLegacyAdapter(profileModules: string): boolean {
+  try {
+    return readFileSync(path.join(path.dirname(profileModules), 'package.json'), 'utf8').includes(LEGACY_ADAPTER_PACKAGE)
+  } catch {
+    return false
+  }
+}
 
 /** Our two `file:` trees inside the profile's node_modules, beside their vendor sources. */
 function profileCopies(profileModules: string, adapterDir: string, coreDir: string): Array<{ vendorDir: string; copyDir: string }> {
@@ -213,14 +393,18 @@ function profileCopies(profileModules: string, adapterDir: string, coreDir: stri
   ]
 }
 
-/** Sorted `name:size` list of every file, `node_modules` excluded. Cheap, and size lies are rare between our own trees. */
+/** Sorted name, size, and content digest for every file, excluding nested `node_modules`. */
 function fileManifest(dir: string): string[] {
   const out: string[] = []
   const walk = (d: string, rel: string): void => {
     for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name === 'node_modules') continue
-      if (entry.isDirectory()) walk(path.join(d, entry.name), `${rel}${entry.name}/`)
-      else out.push(`${rel}${entry.name}:${statSync(path.join(d, entry.name)).size}`)
+      const full = path.join(d, entry.name)
+      if (entry.isDirectory()) walk(full, `${rel}${entry.name}/`)
+      else {
+        const digest = createHash('sha256').update(readFileSync(full)).digest('hex')
+        out.push(`${rel}${entry.name}:${statSync(full).size}:${digest}`)
+      }
     }
   }
   if (existsSync(dir)) walk(dir, '')

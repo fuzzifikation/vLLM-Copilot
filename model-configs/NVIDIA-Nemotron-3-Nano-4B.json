@@ -1,4 +1,4 @@
-// Nemotron-3-Nano-4B (NVIDIA) — Model configuration
+// Nemotron-3-Nano-4B (NVIDIA) - Model configuration
 // Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 (2026-03)
 // Verified against the model card, chat_template.jinja, config.json and
 // generation_config.json.
@@ -9,10 +9,10 @@
 // selects the 2026 Nano by name instead of sweeping up its 2025 siblings.
 //
 // model_type "nemotron_h", context 262,144 (config.json; card: "Context length
-// up to 262K"). Text-only — no vision keys in config.json.
+// up to 262K"). Text-only - no vision keys in config.json.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — card: "If you'd like to use reasoning off,
+//   - `enable_thinking: true/false` - card: "If you'd like to use reasoning off,
 //     add enable_thinking=False ... By default, enable_thinking is set to be True."
 //   - `truncate_history_thinking` exists in the template (drops thinking blocks
 //     from earlier turns). Left unset on purpose: an agent harness normally wants

@@ -1,7 +1,7 @@
 /**
- * Spike A (docs/automated-user-testing.md §Recommendation 1): the extension-host
- * end-to-end rail. These run INSIDE a real, freshly launched VS Code (stable,
- * throwaway profile via @vscode/test-cli) with the REAL extension loaded from
+ * Spike A (docs/automated-user-testing.md, listed there as built and green): the
+ * extension-host end-to-end rail. These run INSIDE a real, freshly launched VS Code
+ * (stable, throwaway profile via @vscode/test-cli) with the REAL extension loaded from
  * out/ and the REAL `vscode` module — no mock host, no vitest alias.
  *
  * What this proves that 1001 unit tests cannot: real manifest-driven activation

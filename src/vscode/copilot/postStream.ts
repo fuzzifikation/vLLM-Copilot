@@ -147,6 +147,14 @@ export function reportPostStreamDiagnostics(
     progress.report(new vscode.LanguageModelTextPart(
       `\n\n⚠️ Response truncated - reached the max output token limit. Increase maxOutputTokens to get the full answer.`
     ));
+  } else if (!finishReason) {
+    // Output arrived, but the stream ended without the terminal signal that
+    // proves generation finished. Do not replay visible output; tell the user
+    // it may be incomplete instead of presenting a partial answer as complete.
+    diag(output, 'WARN', `${model.id}: response ended without a finish reason - output may be incomplete (connection or proxy closed the stream).`);
+    progress.report(new vscode.LanguageModelTextPart(
+      `\n\n⚠️ The response ended without a completion signal and may be incomplete. Check the server or proxy connection.`
+    ));
   }
 }
 

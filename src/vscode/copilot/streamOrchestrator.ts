@@ -123,9 +123,9 @@ export async function runChatResponse(
       buildRequest(model, processedMessages, options, config, output, effectiveServerType);
 
     // Execution (retry loop + observations) lives in the neutral core; this
-    // consumer only reports what the core hands over. `openaiMessages` stays
-    // caller-owned — the core mutates a trailing assistant prefill slot in
-    // place, exactly as the old in-place loop did.
+    // consumer only reports what the core hands over. The core copies the
+    // message array once at entry, so retry prefills never mutate this
+    // caller-owned list or its message objects.
     const events = executeChatRequest(
       {
         transport: client,
@@ -152,7 +152,10 @@ export async function runChatResponse(
     // state) — do NOT run post-stream diagnostics. Without this gate, cancelling
     // before the first content token would fire the spurious "model returned no
     // output" warning, contradicting handleResponseError's quiet-cancel contract.
-    if (!token.isCancellationRequested) {
+    // The controller can also be aborted by the token's cancellation event when
+    // a host adapter sends the event without flipping its legacy flag. Either
+    // signal means the user stopped the turn, not that the stream ended early.
+    if (!token.isCancellationRequested && !controller.signal.aborted) {
       reportPostStreamDiagnostics(model, options, outcome, state.requestStartTime, progress, state.attemptCount, output);
     }
   } catch (err) {

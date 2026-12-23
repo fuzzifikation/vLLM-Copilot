@@ -2,7 +2,7 @@
   "name": "vllm-copilot",
   "displayName": "vLLM-Copilot",
   "description": "Use self-hosted vLLM (and OpenAI-compatible) & OpenRouter models in GitHub Copilot & Agents window, or in the optional local DeepSeek Harness (no Copilot or DeepSeek cloud). Privacy-first, zero telemetry, no subscriptions, live server metrics.",
-  "version": "1.40.9",
+  "version": "1.40.13",
   "type": "module",
   "license": "MIT",
   "author": "Dieter Schwarzmann <info@systemwissenschaften.de>",
@@ -123,20 +123,6 @@
         "description": "OpenRouter model icon shown in the model picker.",
         "default": {
           "fontPath": "./resources/vllm-icon.woff2",
-          "fontCharacter": "\\E002"
-        }
-      },
-      "vllm-copilot-dsh": {
-        "description": "DSH whale, spouting: the harness is running.",
-        "default": {
-          "fontPath": "./resources/dsh-icons.woff2",
-          "fontCharacter": "\\E001"
-        }
-      },
-      "vllm-copilot-dsh-off": {
-        "description": "DSH whale at rest: the harness is stopped.",
-        "default": {
-          "fontPath": "./resources/dsh-icons.woff2",
           "fontCharacter": "\\E002"
         }
       }
@@ -381,6 +367,12 @@
         "icon": "$(output)"
       },
       {
+        "command": "vllm-copilot.harness.firstSteps",
+        "title": "Show Harness First Steps",
+        "category": "DeepSeek Harness",
+        "icon": "$(rocket)"
+      },
+      {
         "command": "vllm-copilot.harness.addCopilotModels",
         "title": "Add GitHub Copilot Models…",
         "category": "DeepSeek Harness",
@@ -505,6 +497,10 @@
         },
         {
           "command": "vllm-copilot.harness.openRecording",
+          "when": "vllm-copilot.harness.installed"
+        },
+        {
+          "command": "vllm-copilot.harness.firstSteps",
           "when": "vllm-copilot.harness.installed"
         },
         {
@@ -934,23 +930,10 @@
           "vllm-copilot.harness.dshVersion": {
             "type": "string",
             "default": "",
-            "markdownDescription": "Run a specific `@deepseek-ai/dsh` version instead of the one vLLM-Copilot was certified against. Accepts `latest` or an exact version like `0.2.0-rc.2`; anything else is ignored. Leave empty unless you are testing a new release: dsh's semver is decorative and an uncertified version can change its config rows under us. The **DeepSeek Harness: Install or Update Harness…** command sets this for you and does the download."
-          },
-          "vllm-copilot.harness.defaultModelId": {
-            "type": "string",
-            "default": "",
-            "description": "Registry model id the harness should use by default. Empty uses the first configured model."
-          },
-          "vllm-copilot.harness.titleModel": {
-            "type": "string",
-            "default": "",
-            "description": "Registry model id for session-title calls. Empty uses the default model."
-          },
-          "vllm-copilot.harness.titleMaxTokens": {
-            "type": "number",
-            "default": 0,
-            "minimum": 0,
-            "description": "Output cap for session-title calls. 0 leaves it to the model's own limit."
+            "tags": [
+              "experimental"
+            ],
+            "markdownDescription": "Run a specific `@deepseek-ai/dsh` version instead of the one vLLM-Copilot was certified against. Accepts `latest` or an exact version (`x.y.z`, `x.y.z-rc.N`); anything else is ignored. Leave empty unless you are testing a new release: dsh's semver is decorative and an uncertified version can change its config rows under us. The **DeepSeek Harness: Install or Update Harness…** command sets this for you and does the download."
           },
           "vllm-copilot.harness.compactionModel": {
             "type": "string",
@@ -986,12 +969,6 @@
             "default": 120,
             "minimum": 0,
             "description": "How long a restart waits for in-flight harness requests to finish before stopping the harness anyway. 0 restarts immediately and cuts live requests."
-          },
-          "vllm-copilot.harness.ingestIntervalSeconds": {
-            "type": "number",
-            "default": 10,
-            "minimum": 2,
-            "description": "How often completed harness requests are folded into the vLLM-Copilot usage ledger."
           },
           "vllm-copilot.harness.logLevel": {
             "type": "string",
@@ -1040,11 +1017,6 @@
             "default": false,
             "markdownDescription": "**DeepSeek Harness only** - record the harness's system prompts (received text, delivered text, matched rules) to the workspace file `.vllm/dsh-system-messages.json` - the harness' own recording, kept strictly separate from Copilot's `#vllm-copilot.systemMessageCapture#`, which keeps writing the workspace's `.vllm/system-messages.json`. Recordings belong to your workspace: with no folder open there is no destination and recording stays off (never written to some other location as a fallback), and uninstalling the harness runtime does NOT delete them. Nothing leaves this machine; the running harness re-checks consent at every request, so switching OFF stops recording with the next request - no restart. Use **DeepSeek Harness: Toggle Harness Prompt Recording** / **Open Harness Recording** instead of editing this by hand."
           },
-          "vllm-copilot.harness.subagentAllowAllByDefault": {
-            "type": "boolean",
-            "default": true,
-            "markdownDescription": "**DeepSeek Harness only** - allow any model in the harness to delegate subagents to any other configured model (`vllmc` local + OpenRouter, GitHub Copilot, and any BYOK provider added in DeepSeek Harness) by default, on every new session. Turn OFF to restore vanilla DeepSeek Harness behavior (subagents locked to the parent session's model until enabled per-model). For fine-grained per-model checkboxes, explicit opt-out, or recursion/parallelism limits, open **Plugins → Official → Subagent** inside the DeepSeek Harness UI - any Save there overrides this default."
-          },
           "vllm-copilot.harness.autoStart": {
             "type": "string",
             "enum": [
@@ -1091,15 +1063,13 @@
     "test:typecheck": "tsc -p test/tsconfig.json --noEmit",
     "test:integration": "vitest run --mode integration test/integration",
     "test:e2e:compile": "node -e \"require('fs').rmSync('out-e2e',{recursive:true,force:true})\" && tsc -p test/e2e/tsconfig.json",
-    "test:e2e": "npm run compile && npm run test:e2e:compile && node -e \"require('fs').mkdirSync('temp/e2e-workspace',{recursive:true})\" && node node_modules/@vscode/test-cli/out/bin.mjs",
+    "test:e2e": "npm run compile && npm run test:e2e:compile && node -e \"require('fs').mkdirSync('.vscode-test/e2e-workspace',{recursive:true})\" && node node_modules/@vscode/test-cli/out/bin.mjs",
     "test:e2e:live": "npm run compile && npm run test:e2e:compile && node scripts/run-live-e2e.mjs",
-    "test:bridge": "node scripts/run-local-file-bridge-check.mjs",
     "harness:stage": "node scripts/harness/stage-core.mjs",
     "harness:boot-check": "npm run compile && node scripts/harness/stage-core.mjs && node scripts/harness/step2-boot-check.mjs",
     "harness:bridge-check": "npm run compile && node scripts/harness/stage-core.mjs && node scripts/harness/step3-bridge-check.mjs",
     "harness:live": "node scripts/harness/live-harness.mjs",
     "harness:fresh": "node scripts/harness/dsh-fresh.mjs",
-    "harness:font": "python scripts/harness/build-pill-font.py",
     "validate-webview-js": "node -e \"const fs=require('fs');const path=require('path');const files=fs.readdirSync('resources').filter(f=>f.endsWith('.js'));files.forEach(f=>{try{const code=fs.readFileSync(path.join('resources',f),'utf8');require('vm').createScript(code);console.log('OK: '+f)}catch(e){console.error('FAIL: '+f+': '+e.message);process.exitCode=1}})\"",
     "vendor:choices": "node scripts/vendor-choices.mjs",
     "check:leaks": "node scripts/leak-scan.mjs",
@@ -1119,7 +1089,7 @@
   },
   "devDependencies": {
     "@babel/parser": "^8.1.0",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4",
     "@types/jsdom": "^30.0.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.6",

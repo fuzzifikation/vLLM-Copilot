@@ -13,14 +13,18 @@
 # absent (or a provider that never registers) can never take chat routing with it.
 # `web` is a profile-root row in dsh-base (all 99 base rows share one level), which
 # is what makes a root-level inject of it legal.
+# This row mounts an arbiter, not a search engine: search.js registers no backend,
+# sends no query anywhere, and answers web_search with instructions to install a
+# provider plugin, or withdraws the tool when VLLMC_WEB_SEARCH=hide. It stays mounted
+# on purpose. With no provider at all, dsh answers readiness as ready and hands the
+# model a tool that can only fail (upstream entry 7), so our registration is the
+# difference between a dead end and a sentence the user can act on.
 - insert:
     - id: vllmc-adapter
       name: 'dsh-adapter-vllmc'
       config: {}
     - id: web-search-vllmc
       name: 'dsh-adapter-vllmc/search'
-    - id: subagent-models-vllmc
-      name: 'dsh-adapter-vllmc/subagent-models'
     - id: editor-open-vllmc
       name: 'dsh-adapter-vllmc/editor-open'
     # Its own row for the same reason as the search row: a registry seam that a
@@ -33,13 +37,19 @@
       name: 'dsh-adapter-vllmc/persona'
 
 # Deployment default (base layer) for dsh's Plugins -> Official -> Subagent
-# "Model selection" card: starts ON when any-to-any default is active so users
-# see the live default honestly and can toggle OFF or uncheck models in one
-# click (writing a user override outside our generated block). Removing that
-# user override row hands control back to subagent-models-vllmc.
+# "Model selection" card: starts ON whenever the registry has a live model, so
+# users see a working default and can toggle OFF or uncheck models in one click
+# (writing a user override outside our generated block, which then outranks this
+# layer - standing ruling 12, and the reason no vLLM-Copilot setting mirrors it).
+# Since 0.2.3 this row is
+# the whole mechanism - dsh reads it on every delegation call and no longer honors
+# a session-recorded policy - so there is no plugin behind it. A headless profile
+# composes no such row and answers this default with
+# `patch: entry "subagent-model-selection-settings" not found`, which is why the
+# boot rail does not claim the seam.
 - id: subagent-model-selection-settings
   config:
     enabled: !!js >-
-      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); return d.subagentAllowAllByDefault !== false && Array.isArray(d.config?.models) && d.config.models.some((m) => typeof m?.id === 'string' && m.id.length > 0); } catch { return false; } })()
+      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(d.config?.models) && d.config.models.some((m) => typeof m?.id === 'string' && m.id.length > 0); } catch { return false; } })()
     allowedModels: !!js >-
-      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d.subagentAllowAllByDefault === false) return []; const seen = new Set(); const out = []; for (const m of d.config?.models ?? []) { if (typeof m?.id === 'string' && m.id && !seen.has(m.id)) { seen.add(m.id); out.push({ provider: 'vllmc', model: m.id }); } } return out; } catch { return []; } })()
+      (() => { const fs = process.getBuiltinModule('node:fs'); const path = process.getBuiltinModule('node:path'); const os = process.getBuiltinModule('node:os'); const file = process.env.VLLMC_SNAPSHOT || path.join((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || path.join(os.homedir(), '.dsh'), 'vllmc', 'snapshot.json'); try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); const seen = new Set(); const out = []; for (const m of d.config?.models ?? []) { if (typeof m?.id === 'string' && m.id && !seen.has(m.id)) { seen.add(m.id); out.push({ provider: 'vllmc', model: m.id }); } } return out; } catch { return []; } })()

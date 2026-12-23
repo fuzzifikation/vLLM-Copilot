@@ -3,7 +3,7 @@ name: bug-diagnosis
 description: "Load before theorising about a hard bug, a failure nobody can reproduce, a flaky test, or a performance regression. Holds WP43–WP46: build one command that goes red on this bug first, reproduce then minimise one cut at a time, rank falsifiable hypotheses and change one variable, then lock the fix with a regression test or name the missing seam."
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Bug Diagnosis: WP43–WP46
 

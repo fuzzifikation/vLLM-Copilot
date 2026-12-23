@@ -1,4 +1,4 @@
-// Qwen3.8-27B — Model configuration
+// Qwen3.8-27B - Model configuration
 // Model card: https://huggingface.co/Qwen/Qwen3.8-27B
 // Verified 2026-11-06 against the released model card, config.json
 // (model_type "qwen3_5") and generation_config.json (temp=1.0, top_p=0.95,
@@ -6,8 +6,7 @@
 //
 // Dense 27B causal LM with a native vision encoder: image AND video input
 // (card pipeline_tag image-text-to-text). Context: 262,144 tokens natively,
-// extensible to 1M with RoPE (yarn) scaling — the server's --max-model-len
-// decides what you actually get.
+// extensible to 1M with RoPE (YaRN) scaling, which the server configures.
 //
 // NOTE: These params work for ANY quantization variant (FP8, GGUF, AWQ, etc.).
 // Preset matching is substring-based, so a preset for the base model applies to
@@ -15,9 +14,9 @@
 // its exact server model id; the preset does not rename it.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — enables/disables reasoning token generation
+//   - `enable_thinking: true/false` - enables/disables reasoning token generation
 //     (thinking is ON by default, can be disabled per request)
-//   - `preserve_thinking: true` — keeps thinking blocks from earlier turns visible
+//   - `preserve_thinking: true` - keeps thinking blocks from earlier turns visible
 //     in multi-turn conversation history. On by default for the Qwen3.8 family.
 //
 // Reasoning depth (Qwen3.8 family control, top-level request param):

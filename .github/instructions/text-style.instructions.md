@@ -4,7 +4,7 @@ description: "Prose law for all text a human reads, AI replies and reasoning inc
 applyTo: "**/*.md,**/*.tex,**/*.rst,**/*.txt"
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Text Style
 

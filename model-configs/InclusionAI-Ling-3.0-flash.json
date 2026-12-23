@@ -1,4 +1,4 @@
-// Ling-3.0-flash (InclusionAI / Ant Group) — Model configuration
+// Ling-3.0-flash (InclusionAI / Ant Group) - Model configuration
 // Source: https://huggingface.co/inclusionAI/Ling-3.0-flash (released 2026-08)
 // Verified against the model card, chat_template.jinja and config.json.
 //
@@ -13,14 +13,14 @@
 // (FP8, NVFP4, GGUF). The user model entry keeps its exact server model id.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — normalised to thinking_option 'on'/'off';
+//   - `enable_thinking: true/false` - normalised to thinking_option 'on'/'off';
 //     "Thinking mode is enabled by default" (card).
 //   - Historical thinking is preserved by the template itself, not by a kwarg.
 //
 // Sampling: no generation_config.json in the repo. Card, verbatim: "Thinking
 // mode is enabled by default. Unless otherwise specified, the default parameters
 // for Ling-3.0-flash are as follows: temperature=0.6, top_p=0.95, top_k=20."
-// That is the ONLY official recipe for this model — note it is temp 0.6, where
+// That is the ONLY official recipe for this model - note it is temp 0.6, where
 // the newer 3.1-flash recommends 1.0. The two presets are not interchangeable.
 //
 // To apply manually, merge "config" into an existing model entry.

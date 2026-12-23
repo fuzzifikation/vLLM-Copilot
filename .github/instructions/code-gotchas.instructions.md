@@ -4,7 +4,7 @@ description: "TG11–TG24 (TG19, TG21 retired), the code half of the tooling got
 applyTo: "**/*.ts,**/*.mts,**/*.cts,**/*.js,**/*.mjs,**/*.cjs,**/*.json,**/*.yml,**/*.yaml,**/*.ps1,**/*.sh"
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Code Gotchas: Silent Liars, Code Half
 

@@ -1,4 +1,4 @@
-// Qwen3.6-27B — Model configuration
+// Qwen3.6-27B - Model configuration
 // Source: Qwen model card + technical report
 // https://huggingface.co/Qwen/Qwen3.6-27B
 // Verified 2026-07-10.
@@ -9,8 +9,8 @@
 // its exact server model id; the preset does not rename it.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — enables/disables reasoning token generation
-//   - `preserve_thinking: true` — keeps <think>...</think> blocks visible in multi-turn
+//   - `enable_thinking: true/false` - enables/disables reasoning token generation
+//   - `preserve_thinking: true` - keeps <think>...</think> blocks visible in multi-turn
 //     conversation history. Controls this Jinja conditional in the template:
 //     `{%- if (preserve_thinking is defined and preserve_thinking is true) or ... %}`
 //     Without it, thinking is stripped from earlier turns. Useful for coding/agent
@@ -20,8 +20,8 @@
 // Keep that entry's id, server and actual server model ID unchanged.
 //
 // Token budgets:
-//   - Context window: 262,144 tokens (fixed by vLLM)
-//   - maxOutputTokens ladder [32768, 16384, 8192] — default 32,768 (official
+//   - Context window: 262,144 tokens (vendor-published window)
+//   - maxOutputTokens ladder [32768, 16384, 8192] - default 32,768 (official
 //     recommendation for "most queries"), 8,192 for quick answers
 //   - maxInputTokens: auto-computed as ~229,376 (context window minus output)
 //   - For complex tasks needing larger output, increase maxOutputTokens in settings

@@ -39,9 +39,15 @@ export interface ServedVerdict {
 export interface SnapshotInput {
   servers: readonly ServerEntry[]
   models: readonly ModelConfig[]
-  /** User preference; falls back to the first usable model when unusable. */
+  /**
+   * Which model to aim at. The editor host passes nothing any more (the default
+   * model is dsh's own setting to make, standing ruling 12), so the snapshot
+   * carries the first usable model; the rails name one explicitly because a rail
+   * proves a specific model works. An unusable value falls back to the first
+   * usable model and says so in `warnings`.
+   */
   defaultModelId?: string
-  title?: AuxChoice
+  /** Summarize-with: dsh has no compaction model or budget setting to defer to. */
   compaction?: AuxChoice
   /** Mirrored from `vllm-copilot.fixEmptyToolParameters` so harness requests
    *  and Copilot requests build identical tool payloads. */
@@ -89,10 +95,6 @@ export interface SnapshotInput {
    * one recording destination at a time.
    */
   captureFile?: string
-  /** Whether any-to-any subagent model authorization is enabled by default.
-   *  Absent or true enables all live models across all registered providers
-   *  unless overridden in dsh's Plugins -> Official -> Subagent page. */
-  subagentAllowAllByDefault?: boolean
   /** Reasons surfaced to the user rather than dropped silently. */
   onWarning?(message: string): void
 }
@@ -109,8 +111,6 @@ export interface SnapshotPayload {
   /** The workspace recording target, verbatim from SnapshotInput when it was
    *  an absolute path (absent = recording has no destination and stays off). */
   captureFile?: string
-  /** Default any-to-any subagent model authorization flag (absent = true). */
-  subagentAllowAllByDefault?: boolean
   warnings: string[]
 }
 
@@ -294,20 +294,18 @@ export function buildSnapshot(input: SnapshotInput): SnapshotPayload {
     aux: {},
     warnings,
   }
-  const title = usableAux('session-title', input.title, newIds, warn, remap, registryLabel)
+  // The key is dsh's purpose string verbatim: the adapter looks it up by
+  // `options.purpose`, and a mismatch means the setting silently does nothing.
+  // Compaction is the only purpose left. A title model or output budget used to
+  // ride here too, and both are dsh's own settings (`session-title-llm` declares
+  // provider, model and maxOutputTokens), so the title request now arrives with
+  // dsh's cap on it and the adapter honours it instead of overruling it.
   const compaction = usableAux('compaction', input.compaction, newIds, warn, remap, registryLabel)
-  // Keys are dsh's purpose strings verbatim ('session-title', not 'title'):
-  // the adapter looks them up by `options.purpose`, and a mismatch there means
-  // every session title silently runs on the big model.
-  if (title) snapshot.aux['session-title'] = title
   if (compaction) snapshot.aux['compaction'] = compaction
   if (typeof input.fixEmptyToolParameters === 'boolean') snapshot.fixEmptyToolParameters = input.fixEmptyToolParameters
   if (persona) snapshot.persona = persona
   if (personalityFile) snapshot.personalityFile = personalityFile
   if (captureFile) snapshot.captureFile = captureFile
-  if (typeof input.subagentAllowAllByDefault === 'boolean') {
-    snapshot.subagentAllowAllByDefault = input.subagentAllowAllByDefault
-  }
   return snapshot
 }
 

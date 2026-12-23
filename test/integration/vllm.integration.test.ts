@@ -9,9 +9,16 @@ import * as configModule from '../../src/vscode/state/config.js';
  *   npm run test:integration
  *
  * Environment knobs (all optional):
- *   VLLM_SERVER_URL  default http://localhost:8000
- *   VLLM_API_KEY     sent as Authorization: Bearer when set
- *   VLLM_MODEL_ID    default: first model the server lists
+ *   VLLM_SERVER_URL      default http://localhost:8000
+ *   VLLM_API_KEY         sent as Authorization: Bearer when set
+ *   VLLM_EXTRA_HEADERS   JSON object of header names to values, the shape a
+ *                        server registry entry's `requestHeaders` carries. A
+ *                        gateway behind Cloudflare Access answers 403 to a bare
+ *                        bearer token (measured 2026-12-17), so the registry's
+ *                        own headers have to be able to travel here. Same
+ *                        convention as VLLM_E2E_HEADERS in the live e2e rail:
+ *                        secrets come from the environment, never from a file.
+ *   VLLM_MODEL_ID        default: first model the server lists
  *
  * Skipped unless the integration mode sets VLLM_INTEGRATION=1 (vitest.config.ts),
  * so `npm test` never dials a server.
@@ -23,7 +30,18 @@ const API_KEY = process.env.VLLM_API_KEY || '';
 const MODEL_OVERRIDE = process.env.VLLM_MODEL_ID;
 
 /** Per-model server config used by all streaming tests. */
-const REQUEST_HEADERS: Record<string, string> = API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {};
+const REQUEST_HEADERS: Record<string, string> = (() => {
+  const raw = process.env.VLLM_EXTRA_HEADERS;
+  const parsed: unknown = raw ? JSON.parse(raw) : {};
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('VLLM_EXTRA_HEADERS must be a JSON object of header names to values');
+  }
+  const headers = { ...(parsed as Record<string, string>) };
+  // The bare key is a convenience, not an override: an Authorization the
+  // registry already carries stays exactly as the user wrote it.
+  if (API_KEY && !headers.Authorization) headers.Authorization = `Bearer ${API_KEY}`;
+  return headers;
+})();
 const SERVER_CONFIG = {
   serverUrl: SERVER_URL,
   requestHeaders: REQUEST_HEADERS,

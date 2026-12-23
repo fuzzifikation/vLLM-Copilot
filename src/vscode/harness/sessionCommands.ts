@@ -271,17 +271,17 @@ async function runCleanSessions(janitor: Janitor): Promise<void> {
 }
 
 /** Run every opted-in category, in the order that keeps each later gate honest. */
-function execute(
+async function execute(
   janitor: Janitor,
   recordingPath: string | undefined,
   selection: Selection,
-): CleanupRun {
+): Promise<CleanupRun> {
   const { paths } = janitor
   const run: CleanupRun = {}
   // Sessions first: the attachment sweep re-scans the home and refuses while ANY
   // session survives, and the temp sweep calls a spill orphaned by this delete.
   if (selection.ids.length > 0 || selection.tidy) {
-    run.sessions = deleteHarnessSessions(paths.root, selection.ids, {
+    run.sessions = await deleteHarnessSessions(paths.root, selection.ids, {
       tidyRegistry: selection.tidy,
       tempRoot: janitor.tempRoot,
     })

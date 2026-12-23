@@ -21,16 +21,28 @@
  */
 
 /**
- * Rows that reach a DeepSeek service or export telemetry. Verified against the
- * 0.2.0-rc.2 packages, not against their names: each maps to a bundle holding
- * `deepseek.com` endpoints or an OTLP exporter.
+ * Rows that reach a DeepSeek service or export telemetry. Each maps to a package
+ * that either names a `deepseek.com` endpoint in its shipped code or asks the
+ * `deepseekAuth` credential service to open one, which is the derivation that
+ * matters: `dsh-speech-to-text-deepseek` and `dsh-text-to-speech-deepseek` carry
+ * no URL string of their own and would pass a host scan as local.
+ * Re-derived against the 0.3.0-rc.4 packages on 2026-12-19, and against the
+ * 0.2.0-rc.2 packages before that.
+ *
+ * Voice input and read-aloud are absent on purpose. They arrive only through the
+ * optional `dsh-experimental-voice-input-bundle` and `dsh-read-aloud-bundle`,
+ * which a profile has to install, and no row exists to disable until someone
+ * installs one. Upstream defaults that bundle's recognizer to its cloud service,
+ * so a user who installs it chose the network; forcing a local recognizer from
+ * our overlay would be a guard over a row we do not mount.
  *
  * `otel` and `credentials` stay enabled on purpose: the first is the SDK the
  * exporters plug into (no exporter, no egress, and disabling it breaks rows
  * that inject it), the second is `dsh-credentials-local`, a local store.
  */
 export const PRIVACY_ROWS = [
-  'deepseek-account', // dsh-deepseek-account-platform: account/login platform endpoints
+  'deepseek-account', // dsh-deepseek-account: account/login platform endpoints
+  'deepseek-auth', // dsh-deepseek-auth (0.3 base row): the credential door every row below asks to open
   'llm-deepseek', // api-key-backed DeepSeek provider: must not be reachable at all
   'llm-deepseek-account', // same provider, account-bound
   'session-log-deepseek', // session transcripts to DeepSeek
@@ -39,19 +51,25 @@ export const PRIVACY_ROWS = [
   'web-deepseek-api', // the Search/Fetch API rows: api.deepseek.com/v1/tools, inert only while no DeepSeek key exists
   'session-telemetry-otel', // OTLP session telemetry exporter
   'desktop-product-telemetry', // OTLP product telemetry (present only in web/desktop compositions)
+  'deepseek-chat-import', // dsh-deepseek-chat-import (0.3 web row): imports chats from the DeepSeek app
 ]
 
 /**
  * Rows that exist only to serve a disabled feature. Disabling the service rows
  * above without these leaves the composition warning `pending (waiting for
- * service: deepseekAccount)` on every single boot, which trains the user to
- * ignore warnings; disabling the dependents composes the tree clean. Verified
- * against the 0.2.0-rc.2 web composition, where `account-controller` was the
- * one entry left dangling by disabling `deepseek-account`.
+ * service: deepseekAccount)` on every boot, or strands a browser client whose
+ * declared inject is disabled, which the Plugins page reports as a sync
+ * failure. Disabling the dependents composes the tree clean. Verified against
+ * the 0.3.0-rc.4 web composition. Connector accounts are unrelated and stay
+ * enabled. A row a release removed is reported as `drift`, not carried here
+ * as a wish.
  */
 export const DEPENDENT_ROWS = [
-  'account-controller',
   'ui-settings-account',
+  // Its client declares ui-settings-account in `inject`; leaving this host row
+  // enabled strands the browser module as "waiting for activation" and makes
+  // the Plugins page report a sync failure. Connector accounts are separate.
+  'ui-account-notifications',
 ]
 
 export const DEFAULT_MODEL_ROW = 'agent-default-model'
@@ -187,10 +205,14 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
  * session on `preset-ptc` saw zero editor tools while the overlay logged a
  * successful mount on its one preset). `preset-cordis` authors presets and
  * must be able to test the editor surface it composes. `preset-minimal` is
- * deliberately read-only-by-design and stays unmounted. Absent rows skip
+ * deliberately read-only-by-design and stays unmounted. `preset-chat` arrives
+ * with 0.3.0 and is the ordinary conversation mode, so its users get the same
+ * editor surface as everyone else; upstream's own declaration of it limits the
+ * model's tools to search and fetch, which is their choice about what the model
+ * may call and does not remove what our children mount. Absent rows skip
  * gracefully, so a composition without the web-app presets is unaffected.
  */
-export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis']
+export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis', 'preset-chat']
 
 /** The preset child ids spliced into each row above. Double as dedupe needles. */
 export const EDITOR_TOOLS_CHILD_ID = 'vllmc-editor-tools'
@@ -239,6 +261,160 @@ export function stripManagedChildLines(cfgLines) {
       i-- // a sibling or a dedent: it survives; this loop ate only the child
       break
     }
+  }
+  return out
+}
+
+/**
+ * Drop preset child entries whose `name:` names a package nothing installs.
+ *
+ * This is the echo-loop cure, and the loop is the reason it must exist: the
+ * mount restates each preset's whole child list from `--dump-config`, the dump
+ * composes the profile's own patch, and the patch carries the previous
+ * generation's restatement. A child therefore survives every regeneration by
+ * quoting itself, long after the runtime swap removed its package. That is not
+ * cosmetic: dsh 0.3 validates every preset child at session creation, so one
+ * dead name (`tool-office`, removed in 0.3 in favour of `office-kit`) makes
+ * every New Session die with `agent-preset/invalid: ... never started` while
+ * the harness itself boots happily. The measured incident, 2026-12-19.
+ *
+ * Conservative by construction: only an entry with a readable scalar `name:`
+ * that `isInstalled` rejects is dropped. Id-only overrides (they name a child
+ * that exists), virtual group nodes (`cordis:group`, no package at all) and
+ * any scalar this parser cannot read all survive verbatim.
+ *
+ * @param cfgLines one preset row's config lines, as carried by the mount
+ * @param isInstalled full package name -> whether the runtime or the profile tree holds it
+ * @returns {{lines: string[], dropped: Array<{id: string, name: string}>}}
+ */
+export function dropUnresolvableChildLines(cfgLines, isInstalled) {
+  const out = []
+  const dropped = []
+  for (let i = 0; i < cfgLines.length; i++) {
+    const m = cfgLines[i].match(/^(\s*)- id: '?(\w[\w.@-]*)'?\s*$/)
+    if (!m) {
+      out.push(cfgLines[i])
+      continue
+    }
+    const indent = m[1].length
+    let end = i + 1
+    for (; end < cfgLines.length; end++) {
+      const line = cfgLines[end]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length > indent) continue
+      break
+    }
+    const block = cfgLines.slice(i, end)
+    const nameLine = block.slice(1).find((l) => /^\s+name:\s*\S/.test(l))
+    const name = nameLine === undefined ? undefined : yamlScalar(nameLine.match(/^\s*name:\s*(\S.*)$/)[1])
+    if (name !== undefined && !name.includes(':') && !isInstalled(name)) {
+      dropped.push({ id: m[2], name })
+      i = end - 1
+      continue
+    }
+    out.push(...block)
+    i = end - 1
+  }
+  return { lines: out, dropped }
+}
+
+/** The identity a preset persona gets when it claims the assistant IS DeepSeek. */
+const HONEST_PRESET_PERSONA = 'You are a helpful assistant powered by the {{model}} model.'
+
+/**
+ * Persona config keys a sanitised preset keeps verbatim: switches, never prompt
+ * text. Keep this list short and named — every entry is a promise that we know
+ * what the key does and that it cannot carry an identity claim.
+ */
+const PERSONA_CARRY_KEYS = ['includeRuntimeContext']
+
+/**
+ * An assistant's own identity claim, not a sentence that happens to contain the
+ * brand. `preset-cordis` legitimately says the user is customizing DeepSeek Harness,
+ * which is the name of the application this product runs; rewriting that would be
+ * editing upstream's prose about a fact. What cannot ship here is a persona that
+ * tells the model it IS DeepSeek: `preset-chat` says so in as many words, and no
+ * user of ours has a DeepSeek account or a DeepSeek model.
+ *
+ * The Chinese half is measured, in the shipped `preset-chat`. The English half is
+ * that same sentence in another language, and it is there because a missed claim is
+ * silent while a false rewrite of a persona we are already restating is not.
+ */
+const ASSISTANT_IS_DEEPSEEK =
+  /深度求索|助手\s*[为是]\s*DeepSeek|(?:I am|this assistant is|the assistant is|created by|developed by|made by|built by)\s+DeepSeek/i
+
+/**
+ * Restate a preset's `persona` child so the emitted composition never ships two
+ * things it cannot stand behind. dsh's `preset-chat` sets the prefix
+ * `该助手为DeepSeek，由深度求索公司创造。` together with `complete: true`, and
+ * `@deepseek-ai/dsh-persona` documents `complete` as "make the prefix the complete
+ * system prompt, suppressing the suffix and every other section": in a Chat session
+ * that one sentence replaces our persona row, the instruction law and every tool
+ * description. Both halves are disqualifying here. The harness runs the user's own
+ * models with no DeepSeek account, so no session of ours may claim otherwise; and a
+ * session whose system prompt is one line is a session where the editor tools we
+ * mounted and the repository law we inject were never announced. So a prefix that
+ * identifies the assistant as DeepSeek becomes the sentence the `chat` preset can
+ * stand behind, and `complete` never survives into our profiles. A persona child
+ * with neither trait is carried verbatim, which is what `standard`, `ptc` and
+ * `cordis` get: their "coding agent powered by the {{model}} model" is true here.
+ */
+export function sanitizePresetPersonaLines(cfgLines) {
+  const out = []
+  for (let i = 0; i < cfgLines.length; i++) {
+    const m = cfgLines[i].match(/^(\s*)- id: '?persona'?\s*$/)
+    if (!m) {
+      out.push(cfgLines[i])
+      continue
+    }
+    out.push(cfgLines[i])
+    const childIndent = m[1].length
+    let j = i + 1
+    for (; j < cfgLines.length; j++) {
+      const line = cfgLines[j]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length <= childIndent) break
+    }
+    const block = cfgLines.slice(i + 1, j)
+    const cAt = block.findIndex((l) => /^\s*config:\s*$/.test(l))
+    if (cAt === -1) {
+      out.push(...block)
+      i = j - 1
+      continue
+    }
+    const configIndent = block[cAt].match(/^\s*/)[0].length
+    let k = cAt + 1
+    for (; k < block.length; k++) {
+      const line = block[k]
+      if (line.trim() === '') continue
+      if (line.match(/^\s*/)[0].length <= configIndent) break
+    }
+    const body = block.slice(cAt + 1, k)
+    // One replacement rather than a line edit: the claim can sit in a folded
+    // block scalar, and `complete: true` exists to serve that claim — it makes
+    // the persona the whole system prompt, which is how a preset declares the
+    // assistant to be DeepSeek and forbids everything else. The `prefix` swap
+    // alone is not enough, because 0.2 and 0.3 also shipped a persona with
+    // `complete: true` WITHOUT any claim: the flag on its own is the bug, so
+    // both directions strip it and let dsh's own sections back in.
+    //
+    // What is NOT prompt text survives the swap, because it is a switch and not
+    // a claim, and dropping it quietly undoes an upstream decision: 0.3's Chat
+    // preset pairs `complete: true` with `includeRuntimeContext: false`, and
+    // that second key is the only thing calling
+    // `systemPrompt.suppressRuntimeContext()` — which is what keeps the
+    // working-directory line out of a Chat session, and the vendor's
+    // v0.3.0-rc.2 `chat-tools` guide says to keep it out. A key
+    // `PERSONA_CARRY_KEYS` does not name is dropped with the body on purpose:
+    // the next `complete`-class landmine must not earn a free pass by sitting
+    // in the same block.
+    const claim = ASSISTANT_IS_DEEPSEEK.test(body.join('\n'))
+    const carried = body.filter((l) => PERSONA_CARRY_KEYS.some((key) => l.trimStart().startsWith(`${key}:`)))
+    const restated = claim
+      ? [`${' '.repeat(configIndent + 2)}prefix: ${HONEST_PRESET_PERSONA}`, ...carried]
+      : body.filter((l) => !/^\s*complete:\s*['"]?true['"]?\s*$/i.test(l))
+    out.push(...block.slice(0, cAt), block[cAt], ...restated, ...block.slice(k))
+    i = j - 1
   }
   return out
 }
@@ -317,8 +493,30 @@ export function rowConfigLines(dumpText, rowId) {
  *   tool-bearing preset; omit to compose a harness without editor tools
  *   (rails, headless prepares). The child finds its window in the editor
  *   phonebook at runtime, so no address and no token is ever written here.
+ * @param opts.isInstalled full package name -> installed truth (see
+ *   `dropUnresolvableChildLines`); omit only where the profile is always fresh
+ *   against the current runtime (the rails' scratch homes), because without it
+ *   a preset child removed by a runtime swap echoes through every regenerate.
+ * @param opts.stateDefaultModel whether this compose owns the `agent-default-model`
+ *   row: true (the default, and what the rails get) aims the harness at `model`;
+ *   false leaves the row to the profile's own rows, which is what the user set in
+ *   dsh's Models page. The CALLER decides, from `decideDefaultModel` on the patch
+ *   layer - never from the composed dump, where our own previous row would pose as
+ *   the user's choice.
+ * @param opts.defaultModelRow verbatim lines of an `agent-default-model` row that
+ *   a dsh write left inside our own fence, re-emitted untouched instead of aimed
+ *   (see `decideDefaultModel`). Only meaningful with `stateDefaultModel`.
+ * @param opts.expectPrivacyRows whether this composition is one we certify the
+ *   privacy law against: true (the default) reports a named privacy row that the
+ *   dump no longer carries as `drift`. false reports it as a skip, for a
+ *   composition that never mounted the product rows in the first place - the
+ *   headless profile a rail boots has no account UI, no product telemetry surface
+ *   and no chat import, so its absence says nothing about a rename. A caller that
+ *   passes false is stating a fact it created (`--from-default-profile headless`),
+ *   and it is giving up the one check that catches a privacy row moving house, so
+ *   nothing that ships to a user may pass it.
  */
-export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools } = {}) {
+export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled, stateDefaultModel = true, defaultModelRow, expectPrivacyRows = true } = {}) {
   const present = rowIds(dumpText)
   if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
@@ -327,9 +525,18 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
   const disabledRows = [...new Set([...PRIVACY_ROWS, ...DEPENDENT_ROWS])]
   let disabled = 0
   const skipped = []
+  // A privacy row we named and the release no longer has is not a benign skip:
+  // the next DeepSeek-reaching row arrives under a different id and the profile
+  // keeps phoning home while every check passes. `skipped` is for the notes a
+  // user would only shrug at; `drift` is for the ones the caller must say out loud.
+  const drift = []
   for (const row of disabledRows) {
     if (!present.has(row)) {
-      skipped.push(row)
+      if (PRIVACY_ROWS.includes(row) && expectPrivacyRows) {
+        drift.push(`privacy row '${row}' is not in the composed tree: nothing disables it any more`)
+      } else {
+        skipped.push(row)
+      }
       continue
     }
     lines.push(`- id: ${row}`, '  disabled: true')
@@ -341,31 +548,57 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
         'dsh composition drifted; re-verify row ids against --dump-config before trusting this overlay.',
     )
   }
-  if (!present.has(DEFAULT_MODEL_ROW)) {
-    throw new Error(`row '${DEFAULT_MODEL_ROW}' not found in the dump; cannot aim the default model at ${provider}/${model}`)
+  // The default model is dsh's decision, not ours (standing ruling 12): its
+  // Models page writes this very row, and restating it on every prepare used to
+  // put that page's choice back the moment the harness restarted. So the row is
+  // aimed in exactly two situations: a profile that has never named a model, so
+  // a fresh install still works with no clicks at all, and a row naming a vllmc
+  // model that is no longer in the registry, where silence would strand every
+  // new session on a model that does not exist. Whatever else the user picked
+  // inside dsh composes untouched, thinking level included. The caller owns that
+  // call; see `stateDefaultModel`.
+  // Declared outside the gate because the result reports the level it kept or
+  // dropped whichever way this compose went; with the row left to dsh there is
+  // none to report, which the empty shape says honestly.
+  let level = { lines: [] }
+  if (stateDefaultModel) {
+    if (!present.has(DEFAULT_MODEL_ROW)) {
+      throw new Error(`row '${DEFAULT_MODEL_ROW}' not found in the dump; cannot aim the default model at ${provider}/${model}`)
+    }
+    if (defaultModelRow !== undefined) {
+      // Somebody decided this route inside our own fence (see
+      // `decideDefaultModel`), so their bytes travel, not ours: the quoting, the
+      // thinking level, and any key that plugin gained in between. One guard,
+      // because a caller that hands us the wrong row would silently re-home it.
+      const echo = defaultModelRow.map((l) => String(l).replace(/\s+$/, ''))
+      if (echo[0] !== `- id: ${DEFAULT_MODEL_ROW}`) {
+        throw new Error(`defaultModelRow must start with '- id: ${DEFAULT_MODEL_ROW}'`)
+      }
+      lines.push(...echo)
+    } else {
+      // Drop only the row's OWN provider/model keys (exactly the row config's
+      // indent). A deeper provider/model belongs to a nested map and must travel
+      // verbatim; an indent-blind filter used to delete those silently.
+      const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
+      const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
+      // The thinking level travels through its own gate: it names a mode of a
+      // model, and this row is about to name a different one. See
+      // `restateDefaultModelEffort`.
+      level = restateDefaultModelEffort(carried, efforts)
+      lines.push(
+        `- id: ${DEFAULT_MODEL_ROW}`,
+        '  config:',
+        ...level.lines,
+        // JSON quoting is YAML quoting: the model is a user-chosen display name,
+        // and an unquoted "gpt: fast" turns the row into a broken mapping while
+        // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
+        // model; neither is acceptable for a name typed by a user.
+        `    provider: ${JSON.stringify(provider)}`,
+        `    model: ${JSON.stringify(model)}`,
+        ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
+      )
+    }
   }
-
-  // Drop only the row's OWN provider/model keys (exactly the row config's
-  // indent). A deeper provider/model belongs to a nested map and must travel
-  // verbatim; an indent-blind filter used to delete those silently.
-  const carriedAll = rowConfigLines(dumpText, DEFAULT_MODEL_ROW)
-  const carried = carriedAll.filter((l) => !/^ {4}(provider|model):/.test(l))
-  // The thinking level travels through its own gate: it names a mode of a
-  // model, and this row is about to name a different one. See
-  // `restateDefaultModelEffort`.
-  const level = restateDefaultModelEffort(carried, efforts)
-  lines.push(
-    `- id: ${DEFAULT_MODEL_ROW}`,
-    '  config:',
-    ...level.lines,
-    // JSON quoting is YAML quoting: the model is a user-chosen display name,
-    // and an unquoted "gpt: fast" turns the row into a broken mapping while
-    // "gpt #1" truncates at the comment marker. Boot dies or aims the wrong
-    // model; neither is acceptable for a name typed by a user.
-    `    provider: ${JSON.stringify(provider)}`,
-    `    model: ${JSON.stringify(model)}`,
-    ...(level.effort === undefined ? [] : [`    reasoningEffort: ${JSON.stringify(level.effort)}`]),
-  )
 
   // State the Preview Notice acknowledgement (owner ruling 2026-10-05, see
   // WELCOME_NOTICE_ACK_* above). Restating the row replaces its whole config,
@@ -384,6 +617,7 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
   // fresh, never skipped.
   const mountTools = Boolean(mountEditorTools)
   const presetMounts = []
+  const staleChildren = []
   if (!mountTools) {
     skipped.push('editor tools not mounted: this caller has no editor (headless prepare)')
   }
@@ -392,7 +626,15 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
       if (mountTools) skipped.push(`${row} (editor tools not mounted: preset absent)`)
       continue
     }
-    const cfg = stripManagedChildLines(rowConfigLines(dumpText, row))
+    let cfg = sanitizePresetPersonaLines(stripManagedChildLines(rowConfigLines(dumpText, row)))
+    if (isInstalled) {
+      // Break the echo: a child whose package no install provides would
+      // restate itself forever and, since 0.3's preset validation, kill every
+      // session on this preset. Logged by the caller, which knows the versions.
+      const kept = dropUnresolvableChildLines(cfg, isInstalled)
+      cfg = kept.lines
+      for (const d of kept.dropped) staleChildren.push({ row, ...d })
+    }
     const at = cfg.findIndex((l) => /^\s{4}plugins:\s*$/.test(l))
     if (at === -1) {
       if (mountTools) skipped.push(`${row} (editor tools not mounted: no plugins list)`)
@@ -411,7 +653,9 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
     yml: lines.join('\n') + '\n',
     disabled,
     skipped,
+    drift,
     presetMounts,
+    staleChildren,
     provider,
     model,
     ...level.effort === undefined ? {} : { effort: level.effort },
@@ -421,10 +665,11 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
 
 /**
  * The bridge's rows live in the profile's own patch layer (cordis.patch.yml),
- * between these markers, so the boot never needs \`--patch\`. The patch layer
- * is also the file the plugin manager and config editor edit comment-
- * preservingly, so regeneration preserves everything outside the generated
- * block.
+ * between these markers, so the boot never needs \`--patch\`. The markers are
+ * only a regenerated region, not proof that every row between them is ours:
+ * DSH's config editor appends a new row at the end of the YAML sequence, which
+ * lands before the trailing end marker. The merge therefore replaces only row
+ * ids the fresh overlay emits and rescues every other row found inside.
  */
 export const PATCH_LAYER_START = '# >>> dsh-bridge generated layer: do not edit inside; regenerated by the bridge >>>'
 export const PATCH_LAYER_END = '# <<< dsh-bridge generated layer <<<'
@@ -440,17 +685,40 @@ export const PATCH_LAYER_END = '# <<< dsh-bridge generated layer <<<'
  * @param overlayYml freshly rendered rows (buildOverlay().yml)
  */
 export function mergePatchLayer(existing, overlayYml) {
+  const rows = String(overlayYml ?? '').trim()
+  const managedIds = rowIds(rows)
   const kept = []
-  let skipping = false
+  const inside = []
+  let inGenerated = false
   for (const line of String(existing ?? '').split(/\r?\n/)) {
-    if (line.trimEnd() === PATCH_LAYER_START) { skipping = true; continue }
-    if (line.trimEnd() === PATCH_LAYER_END) { skipping = false; continue }
-    if (skipping) continue
+    if (line.trimEnd() === PATCH_LAYER_START) { inGenerated = true; continue }
+    if (line.trimEnd() === PATCH_LAYER_END) { inGenerated = false; continue }
+    if (inGenerated) { inside.push(line); continue }
     if (/^\[\]\s*$/.test(line)) continue // the scaffold's empty list; rows replace it
     kept.push(line)
   }
   while (kept.length && kept[kept.length - 1].trim() === '') kept.pop()
-  const rows = String(overlayYml ?? '').trim()
+
+  // DSH appends new rows before our trailing marker, and also preserves such
+  // rows when it edits a plugin setting. The old block is our previous output
+  // plus those appended rows. A top-level row id we are about to emit is ours
+  // to replace; everything else found inside the markers is rescued verbatim,
+  // including an `insert` item that has no scalar id.
+  const starts = []
+  for (let i = 0; i < inside.length; i++) if (/^- /.test(inside[i])) starts.push(i)
+  const foreign = []
+  for (let n = 0; n < starts.length; n++) {
+    const block = inside.slice(starts[n], starts[n + 1] ?? inside.length)
+    const id = /^- id:\s*['"]?([^\s'"]+)['"]?\s*$/.exec(block[0])?.[1]
+    if (id !== undefined && managedIds.has(id)) continue
+    while (block.length && block[block.length - 1].trim() === '') block.pop()
+    if (block.length) foreign.push(...block)
+  }
+  if (foreign.length) {
+    if (kept.length && kept[kept.length - 1].trim() !== '') kept.push('')
+    kept.push(...foreign)
+  }
+  while (kept.length && kept[kept.length - 1].trim() === '') kept.pop()
   if (rows === '') {
     if (!kept.some((l) => l.trim() === '[]')) kept.push('[]')
     return kept.join('\n') + '\n'
@@ -458,4 +726,136 @@ export function mergePatchLayer(existing, overlayYml) {
   const block = [PATCH_LAYER_START, ...rows.split(/\r?\n/).map((l) => l.replace(/\s+$/, '')), PATCH_LAYER_END]
   const body = kept.length ? [...kept, '', ...block] : block
   return body.join('\n') + '\n'
+}
+
+/**
+ * The lines of a TOP-LEVEL row's `config:` as the profile's OWN rows state it,
+ * with the generated fence excluded - which is exactly what dsh's own settings
+ * pages write, and the only honest source for "did the user already decide this?"
+ * `[]` means nobody has said anything at that level, which is the caller's signal
+ * to speak.
+ *
+ * The fence is excluded on purpose. This question is asked of the file the
+ * previous prepare wrote, so a scan over the whole file would find OUR OWN row
+ * and read it back as a user decision: the next restart would then write nothing,
+ * the row would vanish, and the aim set on the first start would quietly undo
+ * itself. Only a row the user (or dsh's page) owns counts as theirs.
+ *
+ * @param patchText the current `cordis.patch.yml` ('' when absent)
+ * @param rowId the row to read, unquoted
+ */
+export function patchUserRowConfig(patchText, rowId) {
+  return scanRowConfig(patchText, rowId, false)
+}
+
+/**
+ * The same row read from INSIDE the generated block, with its lines. This is the
+ * half `patchUserRowConfig` refuses to read, and it needs a different answer
+ * because the file's declared row and its effective row are the same text here:
+ * dsh's `configEditor` splices a write into the layer that declares the row, so
+ * after a bootstrap aim every write it makes lands inside our fence.
+ *
+ * @returns `{ provider, model, lines }` with the `- id:` line first, or null
+ */
+export function patchGeneratedRowConfig(patchText, rowId) {
+  const lines = scanRowConfig(patchText, rowId, true)
+  if (lines.length === 0) return null
+  let provider
+  let model
+  for (const line of lines) {
+    const kv = /^ {4}(provider|model):\s*(.*?)\s*$/.exec(line)
+    if (!kv) continue
+    const value = kv[2].replace(/^["']|["']$/g, '')
+    if (!value) continue
+    if (kv[1] === 'provider') provider = value
+    else model = value
+  }
+  // The `- id:` line is what the scan stopped at, and the config lines follow it.
+  const row = [`- id: ${rowId}`, ...lines]
+  return provider !== undefined && model !== undefined ? { provider, model, lines: row } : null
+}
+
+function scanRowConfig(patchText, rowId, insideFence) {
+  const isRow = new RegExp(`^- id: '?${rowId}'?\\s*$`)
+  const lines = []
+  let inGenerated = false
+  let inRow = false
+  for (const raw of String(patchText ?? '').split(/\r?\n/)) {
+    const line = raw.trimEnd()
+    if (line === PATCH_LAYER_START) { inGenerated = true; continue }
+    if (line === PATCH_LAYER_END) { inGenerated = false; continue }
+    if (inGenerated !== insideFence) continue
+    // Top level only: rows live at column 0, and a nested `- id:` (a preset
+    // child) is somebody else's row wearing the same key.
+    if (/^- /.test(line)) {
+      inRow = isRow.test(line)
+      if (!inRow) lines.length = 0
+      continue
+    }
+    if (inRow) lines.push(line)
+  }
+  return lines
+}
+
+/**
+ * The route the profile's own rows aim the default model at, or null while nobody
+ * has named one. dsh's Models page writes `provider` and `model` into
+ * `agent-default-model`, and per standing ruling 12 that choice outranks ours, so
+ * the compose asks here before it aims anything. Keys are read at the row config's
+ * own indent: a deeper `provider` belongs to a nested map, not to this row.
+ *
+ * @returns `{ provider, model }` with YAML quoting removed, or null
+ */
+export function patchStatesDefaultModel(patchText) {
+  let provider
+  let model
+  for (const line of patchUserRowConfig(patchText, DEFAULT_MODEL_ROW)) {
+    const kv = /^ {4}(provider|model):\s*(.*?)\s*$/.exec(line)
+    if (!kv) continue
+    const value = kv[2].replace(/^["']|["']$/g, '')
+    if (!value) continue
+    if (kv[1] === 'provider') provider = value
+    else model = value
+  }
+  return provider !== undefined && model !== undefined ? { provider, model } : null
+}
+
+/**
+ * Whose turn it is to state the default model, asked of the WHOLE file.
+ *
+ * `patchStatesDefaultModel` alone was not enough, and the hole was invisible for
+ * a good reason. dsh's `configEditor` persists a config by splicing that row's
+ * `config` into the layer that declares the row, and after our bootstrap aim the
+ * declaring layer is our own generated block. So every model switch in a session
+ * header - the session controller calls `agentDefaultModel.saveSelection` on
+ * every one - rewrote the row inside our fence, where the reader could not see
+ * it and `mergePatchLayer` deleted it. The user's pick came back the other way
+ * after a restart, silently, which is exactly what ruling 12 forbids.
+ *
+ * A row inside our fence is therefore ours only while it still says what we
+ * would write. Comparing the route rather than the bytes is deliberate: our own
+ * rendering quotes, dsh's does not, and a route that matches ours matches no
+ * matter who typed the last byte.
+ *
+ * @param patchText the current profile `cordis.patch.yml` ('' when absent)
+ * @param homeText the current home-level `cordis.patch.yml` ('' when absent)
+ * @param opts.provider, opts.model the route this compose would aim at
+ * @param opts.modelIds the registry's current vllmc ids; a named model missing
+ *   from them strands every new session, so that one row is ours to correct
+ * @returns `{ action: 'aim' }` to write our route, `{ action: 'leave' }` to say
+ *   nothing, or `{ action: 'echo', lines }` to re-emit their row verbatim
+ */
+export function decideDefaultModel(patchText, homeText, { provider, model, modelIds }) {
+  const named = patchStatesDefaultModel(patchText) ?? patchStatesDefaultModel(homeText)
+  if (named !== null) {
+    return stranded(named, modelIds) ? { action: 'aim' } : { action: 'leave' }
+  }
+  const generated = patchGeneratedRowConfig(patchText, DEFAULT_MODEL_ROW)
+  if (generated === null) return { action: 'aim' }
+  if (generated.provider === provider && generated.model === model) return { action: 'aim' }
+  return stranded(generated, modelIds) ? { action: 'aim' } : { action: 'echo', lines: generated.lines }
+}
+
+function stranded(route, modelIds) {
+  return route.provider === 'vllmc' && !modelIds.includes(route.model)
 }

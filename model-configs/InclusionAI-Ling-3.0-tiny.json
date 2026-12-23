@@ -1,4 +1,4 @@
-// Ling-3.0-tiny (InclusionAI / Ant Group) — Model configuration
+// Ling-3.0-tiny (InclusionAI / Ant Group) - Model configuration
 // Source: https://huggingface.co/inclusionAI/Ling-3.0-tiny (released 2026-08)
 // Verified against the model card, chat_template.jinja, config.json and
 // generation_config.json.
@@ -11,12 +11,12 @@
 // The user model entry keeps its exact server model id.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — card, verbatim: "Thinking is enabled by
-//     default by both the chat template and the `ling3` reasoning parser.
+//   - `enable_thinking: true/false` - card, verbatim: "Thinking is enabled by
+//     default by the chat template.
 //     Disable it per request with \"chat_template_kwargs\": {\"enable_thinking\": false}."
 //   - Historical thinking is preserved by the template, not by a kwarg.
 //
-// Sampling: card and generation_config.json agree exactly — temperature=1.0,
+// Sampling: card and generation_config.json agree exactly - temperature=1.0,
 // top_p=0.95, top_k=20. Both modes use them; the card gives no separate
 // thinking-off recipe.
 //

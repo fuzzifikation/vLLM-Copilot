@@ -1,29 +1,29 @@
-// GLM-5.3-Flash (Z.ai) — Model configuration
-// Source: https://huggingface.co/zai-org/GLM-5.3-Flash + vLLM recipe
-// (recipes.vllm.ai/zai-org/GLM-5.3-Flash). Verified 2026-08-27.
+// GLM-5.3-Flash (Z.ai) - Model configuration
+// Source: https://huggingface.co/zai-org/GLM-5.3-Flash
+// Verified 2026-08-27.
 //
 // Keyed "GLM-5.3-Flash" (longer than "GLM-5.3"): the longest-match rule
 // routes every served id containing "GLM-5.3-Flash" here, while the full
-// GLM-5.3 (a different architecture — glm_moe_dsa, text-only) gets
+// GLM-5.3 (a different architecture - glm_moe_dsa, text-only) gets
 // GLM-5.3.json. Do not merge them again.
 //
 // NEW ARCHITECTURE: model_type "glm5_next" (NOT glm_moe_dsa like GLM-5.2).
 // 320B total / 18B active MoE, first natively multimodal model in the
 // GLM-5 series (image + video input), hybrid KDA linear attention + sparse MLA.
-// 1,048,576-token native context — NO YaRN-style extension needed.
+// 1,048,576-token native context - NO YaRN-style extension needed.
 //
 // NOTE: These params work for ANY quantization variant. Preset matching is
 // substring-based, so this preset also matches "GLM-5.3-Flash-BF16". The
 // user model entry keeps its exact server model id.
 //
-// ⚠️ THINKING IS ALWAYS ON — the chat template opens a  block
+// ⚠️ THINKING IS ALWAYS ON - the chat template opens a  block
 // unconditionally. There is no thinking-off mode for this model (unlike
 // GLM-5.2, which has enable_thinking:false). Reasoning depth is controlled
 // ONLY through `reasoning_effort`.
 //
-// Reasoning effort (vLLM recipe + card):
+// Reasoning effort (card):
 //   - low | high | max. Template resolves to "max" unless reasoning_effort is
-//     explicitly "low" or "high" — any other value falls back to "max".
+//     explicitly "low" or "high" - any other value falls back to "max".
 //   - Card: keep the default "max" for benchmark/leaderboard reproduction.
 //   - `clear_thinking` (chat_template_kwargs): defaults to false; the card
 //     says to pass clear_thinking=true for chat scenarios (strips historical
@@ -34,7 +34,7 @@
 //
 // Token budgets (1,048,576 native context):
 //   - Card benchmarks generate up to 163,840 (HLE) / 65,536 (Terminal-Bench)
-//     tokens, so the ladder tops at 131,072 — at full 1M context that still
+//     tokens, so the ladder tops at 131,072 - at full 1M context that still
 //     leaves ~917K input. On smaller serve windows pick a shorter length in
 //     the Output Length dropdown.
 //   - input = context − max_tokens, so output budgets here never starve input.

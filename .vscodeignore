@@ -18,7 +18,11 @@ node_modules/
 !node_modules/jsonrepair/lib/esm/**/*.js
 # best-effort-json-parser is a runtime dependency (truncated tool-call recovery).
 # It is CommonJS with no sub-dependencies, so re-include its dist build + package.json.
+# Its BSD-2-Clause license text rides along: the clause requires the copyright notice
+# and this list of conditions to be reproduced in the product, and THIRD-PARTY-NOTICES
+# is our own file, no substitute for shipping the package's own LICENSE beside its code.
 !node_modules/best-effort-json-parser/package.json
+!node_modules/best-effort-json-parser/LICENSE
 !node_modules/best-effort-json-parser/dist/**/*.js
 out/**/*.map
 # The core's typed public surface ships with the JS: the dsh bridge stages
@@ -72,10 +76,6 @@ resources/dsh-working.png
 # OR-logo.svg is the build-time source for the U+E002 glyph in vllm-icon.woff2
 # (read by scripts/build-icon-font.py). The runtime only loads the woff2.
 resources/OR-logo.svg
-# The whale SVGs are the build-time sources for dsh-icons.woff2 (read by
-# scripts/harness/build-pill-font.py). The runtime only loads the woff2.
-resources/dsh-icon_whale.svg
-resources/dsh-pill_whale.svg
 
 # The root LICENSE is the BUSL-1.1 source-repository license. The shipped
 # extension is MIT (package.json "license"); the package wrapper copies the
@@ -88,6 +88,10 @@ licenses/
 
 # Repo/build config (not needed at runtime)
 .gitignore
+# The development Node line (see .github/instructions/build-and-test.instructions.md).
+# A version-manager hint for whoever builds this repo; the extension host and the
+# dsh process decide their own runtimes and never read this file.
+.nvmrc
 package-lock.json
 .dependency-cruiser.cjs
 .dependency-cruiser.consumers.cjs

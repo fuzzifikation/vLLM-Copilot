@@ -1,42 +1,39 @@
 /**
- * Editor glue. Everything with an `import * as vscode` lives here, in
- * `settings.ts`, or in `editor-tools.ts` (the MCP tool implementations),
- * which is what keeps the bridge's logic testable in plain node.
+ * Editor glue for harness activation and lifecycle. This module owns the
+ * live state shared by commands, status, and the bridge. Cohesive editor-only
+ * work lives in promptCommands.ts, copilotCommands.ts, sessionCommands.ts,
+ * stale-tabs.ts, and uninstall.ts; everything without vscode stays testable
+ * under plain Node.
  */
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
-import { acquireStartLock, isStartLockHeld } from './start-lock.js'
-import { INSTALL_STAMP_FILE, isDshRuntimeInstalled, isSafeVersionSpec } from './runtime.js'
-import {
-  findHarnessProcesses,
-  listLiveEditorWindows,
-  probeHarness,
-  readPidRecord,
-  registerEditorWindow,
-  sweepDetachedHarnesses,
-  unregisterEditorWindow,
-} from './supervisor.js'
-import { deletableWithin, directorySize, formatBytes, removeTree } from './disk.js'
+import { acquireStartLock } from './start-lock.js'
+import { INSTALL_STAMP_FILE, installedRuntimeVersion, isDshRuntimeInstalled, isExactVersionSpec, isSafeVersionSpec } from './runtime.js'
+import { listLiveEditorWindows, probeHarness, readPidRecord, registerEditorWindow, unregisterEditorWindow } from './supervisor.js'
+import { deletableWithin } from './disk.js'
 import { spawn } from 'node:child_process'
 import { ControlServer } from './control-server.js'
 import { EmbedProxy } from './embed-proxy.js'
 import { createEditorTools } from './editor-tools.js'
+import { createStaleTabSweep } from './stale-tabs.js'
+import { createUninstallHarness } from './uninstall.js'
 import { readBridgeSettings } from './settings.js'
 import { harnessBundledPersonalitiesDir, resolveHarnessPersonality } from './harnessPersonalities.js'
 import { drainActiveRequests, isProcessAlive } from './ingest.js'
-import { originAnswers, readServedHostPorts, servedUrlsFile } from './served-urls.js'
 import { runPreflight, type PrereqCheck } from './preflight.js'
 import { registryAdmission } from './snapshot.js'
 import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
 import { registerHarnessSessionCommands } from './sessionCommands.js'
 import { registerCopilotCommands } from './copilotCommands.js'
-import { getLatestExternalRequest, recordExternalRequests } from '../state/externalUsage.js'
-import { fmtTokPerSec } from '../ui/dashboard.js'
+import { getExternalPeaks, getLatestExternalRequest, recordExternalRequests, resetExternalPeaks } from '../state/externalUsage.js'
+import { foldRequestPeak, measureRequest } from '../../core/usage/speed.js'
+import { fmtCount, fmtTokPerSec } from '../ui/dashboard.js'
+import { buildRequestHover, requestIcon } from '../ui/requestHover.js'
 import { HarnessTreeProvider } from '../ui/harnessView.js'
 
 const RESTART_DEBOUNCE_MS = 1500
@@ -45,10 +42,38 @@ const SHUTDOWN_DRAIN_BUDGET_MS = 5000
 
 /**
  * Bridge settings the harness reads at boot, so changing one means a restart.
- * Everything else (`drainTimeoutSeconds` is read per stop, `ingestIntervalSeconds`
- * just re-arms a timer) must never cut a live turn.
+ * Everything else must never cut a live turn: `drainTimeoutSeconds` is read per
+ * stop, and the outbox pass runs on a fixed timer nobody configures.
+ *
+ * The list is short because most of it moved into dsh: the default model, the
+ * title row, the subagent authorization and Computer Use are dsh's settings now
+ * (standing ruling 12), and a change made in the harness UI takes effect the way
+ * dsh itself applies it, not through a VS Code restart of our choosing.
  */
-const BRIDGE_RESTART_KEYS = ['defaultModelId', 'titleModel', 'titleMaxTokens', 'compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile', 'subagentAllowAllByDefault'] as const
+const BRIDGE_RESTART_KEYS = ['compactionModel', 'compactionMaxTokens', 'dshVersion', 'personality', 'personalityFile'] as const
+
+/**
+ * How often completed harness requests are folded into the usage ledger, and
+ * ONLY WHILE THE HARNESS RUNS (see `syncInstalledState`): a stopped harness
+ * writes no records, so the timer does not run, and what it left behind is
+ * folded by the Stop pass, by activation and by focus. Not a setting: the number
+ * decided only how often a timer re-armed itself, which is a choice with no
+ * second useful answer, and the pass is background work the user never waits on.
+ * A `vllm-copilot.harness.ingestIntervalSeconds` left in settings.json does
+ * nothing. This poll is the latency tax of the cross-process outbox; the gateway
+ * that pushes stats takes the transport over, so nothing here earns more
+ * machinery than one interval and three drain points.
+ */
+const INGEST_INTERVAL_MS = 10_000
+
+/**
+ * Hover link that zeroes the harness pill's session maxima. Deliberately not in
+ * the palette and not contributed: a reset belongs where its numbers are read,
+ * and the **DeepSeek Harness** sidebar row list comes from the manifest, which
+ * this command has no business joining. Same shape as the ledger chip's
+ * `vllm-copilot.statusBar.resetPeaks`.
+ */
+const RESET_PEAKS = 'vllm-copilot.harness.resetPeaks'
 
 let output: vscode.LogOutputChannel | undefined
 
@@ -118,6 +143,57 @@ function armEditorChannel(): void {
   void ensureEditorChannel().catch((err: Error) => log().warn(`editor control channel did not start: ${err.message}`))
 }
 
+/**
+ * The only schemes a link inside the embedded GUI may leave the editor on. A
+ * webview's Chromium blocks popups and lets an unhandled `href` navigate the
+ * frame, so the GUI cannot open anything itself and asks this window instead -
+ * which makes this the one line where a model-written markdown link meets the
+ * operating system. `vscode://` stays shut: it reaches workbench commands, and
+ * no chat answer earns that. `file://` stays shut too, because real file links
+ * already travel as `dsh-resource://` addresses into the editor.
+ */
+const OPENABLE_LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
+
+/**
+ * Open a clicked harness link in the OS, or refuse it out loud. Never logs the
+ * URL: harness law keeps private URLs out of the log, and a clicked link is
+ * exactly the kind of URL that may be one. The scheme is safe to name.
+ *
+ * Exported for one reason: `OPENABLE_LINK_SCHEMES` is the only thing standing
+ * between a link a model wrote and the operating system, so the set is pinned by
+ * `test/harness/embedLink.test.js` instead of by a reader's confidence.
+ */
+export function openEmbedLink(url: string): void {
+  const decline = (message: string): void => {
+    log().debug?.(`embed link beacon: ${message}`)
+    void vscode.window.showWarningMessage(message)
+  }
+  let scheme = ''
+  try {
+    scheme = new URL(url).protocol
+  } catch {
+    // Loud, and at the tier a user actually sees: `logLevel` defaults to `info`,
+    // so a debug line here would leave a dead click with no trace at all, which
+    // is the failure mode this whole path exists to remove.
+    decline('That harness link was not a valid address, so nothing opened.')
+    return
+  }
+  if (!OPENABLE_LINK_SCHEMES.has(scheme)) {
+    decline(`That harness link used the ${scheme.slice(0, -1)} scheme. Only web and mail links open outside the editor.`)
+    return
+  }
+  log().debug?.(`embed link beacon: opening a ${scheme.slice(0, -1)} link externally`)
+  // `openExternal` resolves to false when the OS declines the address: no default
+  // browser, no mail handler. The boolean is its only report, so discarding it
+  // turns a real refusal into a silent dead click.
+  void vscode.env.openExternal(vscode.Uri.parse(url)).then(
+    (opened) => {
+      if (!opened) decline('Nothing opened that link outside the editor. Check that a default browser or mail program is set.')
+    },
+    () => decline('Nothing opened that link outside the editor. Check that a default browser or mail program is set.'),
+  )
+}
+
 /** The embed proxy is lazy: only a panel or app-window open needs its door. */
 function ensureEmbed(): Promise<string> {
   embed ??= new EmbedProxy({
@@ -137,6 +213,14 @@ function ensureEmbed(): Promise<string> {
     },
     onKey: (chord) => {
       void runBridgeKey(chord)
+    },
+    onOpen: (url) => {
+      openEmbedLink(url)
+    },
+    onClientLog: (line) => {
+      // Warn, not debug: a browser failure is something the user should be able
+      // to discover from the harness log without first meeting it in the UI.
+      log().warn(line)
     },
   })
   embedStart ??= embed.listen().catch((err: Error) => {
@@ -474,6 +558,7 @@ export async function activateHarness(
   const logger = log()
   const version = String(context.extension.packageJSON.version ?? '0.0.0')
   const paths = bridgePaths(context.globalStorageUri.fsPath)
+  const { sweepStaleTabs, sweepNow, closeOwnEmbeddedTabs } = createStaleTabSweep(paths.vllmc, logger)
   panelResources = vscode.Uri.joinPath(context.extensionUri, 'resources')
 
   // Dormant until installed: activation creates no folders, shows no pill and
@@ -490,8 +575,11 @@ export async function activateHarness(
   // nobody's to auto-delete.
   if (!isInstalled()) {
     try {
-      if (readdirSync(paths.root).length === 0 && deletableWithin(paths.root, path.dirname(paths.root))) {
-        rmSync(paths.root, { recursive: true, force: true })
+      if (deletableWithin(paths.root, path.dirname(paths.root))) {
+        // `rmdirSync` IS the promise: it succeeds only on a directory that is
+        // empty at the moment of the delete, so nothing that appeared after a
+        // separate emptiness check can be swept away by a recursive hammer.
+        rmdirSync(paths.root)
         logger.info(`removed the empty harness folder a held delete left behind: ${paths.root}`)
       }
     } catch {
@@ -500,7 +588,15 @@ export async function activateHarness(
     }
   }
 
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90)
+  // Right side, priority above the last-request chip's 90: on the right, the
+  // higher number sits further left, so this pill and the chip form one readable
+  // pair, harness first. On the left end this item read as editor furniture
+  // beside the remote indicator, and a tok/s number at each end of the bar read
+  // as the same number twice.
+  const status = vscode.window.createStatusBarItem('vllm-copilot.harness', vscode.StatusBarAlignment.Right, 91)
+  // The label the status-bar customize list and a screen reader show; the text
+  // itself is a glyph plus a number, which names nothing.
+  status.name = 'DeepSeek Harness'
   // The pill's click means one thing in every state: give me the harness UI.
   // `harness.open` starts a stopped harness on the way there, because a pill
   // that only ever CONNECTED left users clicking a second time for the window
@@ -513,7 +609,7 @@ export async function activateHarness(
 
   // The sidebar section is this extension's own entry point: the pitch until the
   // runtime exists, the harness's command rows from then on.
-  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running)
+  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running, describeUpdateRow)
   context.subscriptions.push(
     harnessTree,
     vscode.window.createTreeView('vllm-copilot.harness', { treeDataProvider: harnessTree }),
@@ -643,11 +739,8 @@ export async function activateHarness(
     choices: () => {
       const s = readBridgeSettings()
       return {
-        defaultModelId: s.defaultModelId || undefined,
-        title: s.title,
         compaction: s.compaction,
         drainTimeoutMs: s.drainTimeoutSeconds * 1000,
-        subagentAllowAllByDefault: s.subagentAllowAllByDefault,
       }
     },
     captureEnabled: () => readBridgeSettings().captureSystemMessages,
@@ -682,6 +775,22 @@ export async function activateHarness(
       const channel = log()
       channel.show(false)
       channel.info('the lines below are the harness installer speaking (npm, pnpm, dsh), streamed live - silence here means the step is done, not that the window froze')
+    },
+    onCompositionWarning: (line) => {
+      // A plugin that refuses to load, or profile rows a new release dropped, used
+      // to be visible only in the log panel. A user who just updated has every
+      // reason to assume the harness came up whole, so the line is quoted rather
+      // than paraphrased: it names the plugin and the two versions, which is also
+      // what an issue report needs.
+      logger.warn(`harness composition: ${line}`)
+      void vscode.window
+        .showWarningMessage(
+          `The harness reported a composition problem and kept starting: ${line}. Sessions and settings are untouched.`,
+          'Show Log',
+        )
+        .then((choice) => {
+          if (choice === 'Show Log') void output?.show()
+        })
     },
     onUnexpectedExit: (info) => {
       render()
@@ -726,6 +835,41 @@ export async function activateHarness(
     }
   }
 
+  /**
+   * A hand-pinned exact dsh version that the plugin this build stages will not load
+   * on, or nothing. That plugin declares the exact dsh it was certified against in
+   * its own manifest and dsh's plugin manager refuses any other, so a pin kept
+   * across an extension upgrade is a harness with no model catalog. An unreadable
+   * pin answers `undefined` here and is reported by the start itself.
+   */
+  function stalePinnedVersion(): { target: string; certified: string } | undefined {
+    const target = readBridgeSettings().dshVersion
+    if (!isExactVersionSpec(target)) return undefined
+    try {
+      const certified = readBundledPin()
+      return target === certified ? undefined : { target, certified }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The Install or Update row's description: what is on disk, against what this
+   * build certifies. The panel carried no harness version at all, so the one number
+   * a user needs before deciding to click was only in Show Status or in the log of a
+   * download already under way.
+   */
+  function describeUpdateRow(): string | undefined {
+    const installed = installedRuntimeVersion(paths.runtime)
+    if (!installed) return undefined
+    try {
+      const certified = readBundledPin()
+      return installed === certified ? `dsh ${installed}` : `dsh ${installed} installed, ${certified} certified`
+    } catch {
+      return `dsh ${installed}`
+    }
+  }
+
   // Declared before render(): the pill reads this promise to show the
   // starting state, and render() runs at activation, before any start.
   let starting: Promise<string | undefined> | undefined
@@ -743,6 +887,67 @@ export async function activateHarness(
   // `withInstallProgress`.
   let installLogRevealed = false
   let lastTreeRunning = false
+
+  /**
+   * The harness address for anything this window shows the user, origin only.
+   * The URL's query IS the UI token, so this is the redaction every pill state
+   * goes through; the old pill printed its own `?<token redacted>` scar
+   * instead, next to a URL nobody could click anyway.
+   */
+  function harnessAddress(): string | undefined {
+    const url = bridge.supervisor.url
+    if (!url) return undefined
+    // Host and port only: the query goes because it IS the token, and the scheme
+    // goes because every character here is width the panel has to pay for.
+    return url.replace(/\?.*$/, '').replace(/^https?:\/\//, '').replace(/\/$/, '')
+  }
+
+  /**
+   * The harness's own facts for the pill hover, one paragraph each: what this
+   * boot is made of, who owns the process, what the panel dials, what the
+   * privacy law switched off, and what the usage sweep has not folded in yet.
+   * Nothing here probes the harness: the queue line is one directory read, the
+   * same one the in-flight count beside it already pays. The address is a code
+   * span, not a link - the renderer autolinks a bare URL, and this one carries
+   * no token, so a click on it would open an auth dead end while the pill click
+   * is the road that actually works.
+   */
+  function harnessFacts(): string[] {
+    const info = bridge.preparedInfo
+    const version = info ? `dsh ${info.dshVersion} · core ${info.coreVersion}` : (describeUpdateRow() ?? 'runtime not prepared')
+    const queued = pendingUsageRecords()
+    // Two lines, not five. Every paragraph under the table is a line of height
+    // AND a candidate for the widest line that sets the panel's width, so what
+    // does not fit is moved rather than stacked: the locked-off settings count
+    // lives in Report, where the whole picture already is.
+    return [
+      `_$(tag) ${version}_`,
+      `_$(device-desktop) \`${harnessAddress() ?? 'no address yet'}\` · ${bridge.supervisor.adopted ? 'another window' : 'this window'}_`,
+      ...(queued > 0 ? [`_$(clock) ${queued} ${queued === 1 ? 'turn' : 'turns'} waiting for the sweep_`] : []),
+    ]
+  }
+
+  /** The links of the running hover: the harness itself, and forgetting the
+   *  session maxima the panel shows. Neither is in the palette: a reset belongs
+   *  where its numbers are read, same law as the ledger chip's. */
+  const HOVER_LINKS = [
+    { command: 'vllm-copilot.harness.open', icon: 'rocket', label: 'Open Harness', tooltip: 'Start the harness if needed and open it here' },
+    { command: RESET_PEAKS, icon: 'clear-all', label: 'Reset session max', tooltip: 'Forget the session maxima and start counting from this turn' },
+  ]
+
+  /**
+   * The pill's hand-written hovers. `harnessFacts()` opens its lines with a
+   * codicon, and the workbench rewrites `$(name)` only when the MarkdownString
+   * asks for it: without the flag the user reads `$(tag) dsh 0.3.0` verbatim,
+   * which is the same class of scar the pill was rewritten to stop printing.
+   */
+  function pillTooltip(lines: (string | undefined)[]): vscode.MarkdownString {
+    // Join, do not filter: the empty entries ARE the paragraph breaks, and a
+    // MarkdownString hover runs single newlines together into one paragraph.
+    const md = new vscode.MarkdownString(lines.join('\n'))
+    md.supportThemeIcons = true
+    return md
+  }
 
   function render(): void {
     const active = bridge.activeRequests()
@@ -763,34 +968,51 @@ export async function activateHarness(
     // exactly when there is something to uninstall.
     void vscode.commands.executeCommand('setContext', 'vllm-copilot.harness.installed', isInstalled())
     if (bridge.supervisor.running) {
-      // The last harness turn this window folded in from the outbox, as decode
-      // speed. Harness traffic never crosses this window's provider, so the
-      // ledger chip and the dashboard cannot show it, and "running" with no
-      // number is a pill that says nothing about the work it just did. A reply
-      // with under a quarter second of decode is dominated by the request, not
-      // by its tokens, so that number is a rounding error wearing a costume.
+      // The last harness turn this window folded in from the outbox. Harness
+      // traffic never crosses this window's provider, so the ledger chip and the
+      // dashboard cannot show it, and "running" with no number is a pill that
+      // says nothing about the work it just did. The rates, the panel, and the
+      // session maxima beside them are the Copilot chip's, shared so the two
+      // pills can never disagree about what "generation speed" means.
       const last = getLatestExternalRequest()
-      const decodeMs =
-        last !== undefined && last.totalTimeMs !== null && last.firstTokenTimeMs !== null
-          ? last.totalTimeMs - last.firstTokenTimeMs
-          : 0
-      const speed = last !== undefined && decodeMs >= 250 ? (Math.max(last.completionTokens - 1, 1) / decodeMs) * 1000 : undefined
-      status.text = `$(vllm-copilot-dsh) DSH${speed !== undefined ? ` ${fmtTokPerSec(speed)}` : ''}${active ? ` $(zap)${active}` : ''}`
-      status.tooltip = new vscode.MarkdownString(
-        [
-          `**DeepSeek Harness: running**`,
-          '',
-          `URL: \`${bridge.supervisor.url ? bridge.supervisor.url.replace(/\?.*$/, '?<token redacted>') : 'unknown'}\``,
-          `In-flight requests: ${active}`,
-          speed !== undefined ? `Last request: ${fmtTokPerSec(speed)}` : '',
-          bridge.preparedInfo ? `dsh ${bridge.preparedInfo.dshVersion}, core ${bridge.preparedInfo.coreVersion}` : '',
-          bridge.preparedInfo ? `privacy rows disabled: ${bridge.preparedInfo.rowsDisabled}` : '',
-          '',
-          'Click to open the harness.',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      )
+      const rates = last ? measureRequest(last) : null
+      // The turn on screen belongs to the odometer shown beside it: a fold is a
+      // max, so re-rendering changes nothing, and this is what re-seeds a reset.
+      if (last && rates) foldRequestPeak(getExternalPeaks(), last, rates)
+      // Word, not glyph, and the speed only. No in-flight count: the harness web
+      // view already shows the running requests, and this number comes from a
+      // directory poll, so in the bar it read as a live signal while being up to
+      // a sweep late. It stays in the hover and in Report, where the draining
+      // Stop and Restart argument actually needs it.
+      //
+      // Why the chip beside this one updates instantly and this one does not: the
+      // Copilot path is in-process (`consumeStream` fires the store event in this
+      // host), while a harness turn runs in the dsh process and reaches this
+      // window through the outbox. The file is the journal and stays (a turn that
+      // finished with VS Code shut down must still be counted); only its latency
+      // is the poll's, and the gateway that pushes stats replaces that transport.
+      status.text = `DSH${rates?.decode ? ` ${fmtTokPerSec(rates.decode.rate)}` : ''}`
+      status.tooltip = last && rates
+        ? buildRequestHover({
+            framing: `_Last harness turn${active ? ` · $(zap) ${active} in flight` : ''}_`,
+            lastLabel: 'Last turn',
+            icon: requestIcon(last),
+            data: last,
+            rates,
+            peaks: getExternalPeaks(),
+            facts: harnessFacts(),
+            links: HOVER_LINKS,
+            footnotes: ['Maxima: this window, in memory', 'Totals: the Dashboard'],
+          })
+        : pillTooltip([
+            '**DeepSeek Harness: running**',
+            '',
+            'No harness turn has reached this window yet. Finished turns arrive with the usage sweep, which runs while the harness is up.',
+            '',
+            ...harnessFacts(),
+            '',
+            'Click to open the harness.',
+          ])
       status.backgroundColor = undefined
       return
     }
@@ -799,7 +1021,7 @@ export async function activateHarness(
       // before anything can listen; two-plus minutes of "stopped" reads as
       // death. Say what is happening instead of gaslighting the user.
       status.text = '$(sync~spin) DSH: starting'
-      status.tooltip = new vscode.MarkdownString([
+      status.tooltip = pillTooltip([
         '**DeepSeek Harness: starting**',
         '',
         'The first run after an install downloads and installs the harness once.',
@@ -807,25 +1029,41 @@ export async function activateHarness(
         'Progress: "DeepSeek Harness" output channel.',
         '',
         'Click to open the harness as soon as it is up.',
-      ].join('\n'))
+      ])
       status.backgroundColor = undefined
       return
     }
-    status.text = '$(vllm-copilot-dsh-off) DSH: stopped'
-    status.tooltip = 'The DeepSeek Harness is not running. Click to start it and open it here.'
+    status.text = 'DSH: stopped'
+    // Stopped still says what is on disk: the version the next click may
+    // download belongs in the hover of the click that triggers it.
+    const onDisk = describeUpdateRow()
+    const address = harnessAddress()
+    status.tooltip = pillTooltip([
+      '**DeepSeek Harness: stopped**',
+      '',
+      'The DeepSeek Harness is not running. Click to start it and open it here.',
+      '',
+      onDisk && `_$(tag) ${onDisk}_`,
+      address && `_$(device-desktop) ${address}_`,
+    ])
   }
 
   /**
    * What the dormant/installed divide looks like, in one place: the pill is
    * there when there is something to say, the ingest timer only runs over a real
-   * install, and the sidebar section repaints its rows. Called at activation,
-   * after everything this window does that writes or deletes the runtime stamp
-   * (an install, a start that prepared one, an uninstall), and when the window
-   * regains focus, because another window shares that stamp.
+   * install AND only while the harness runs, and the sidebar section repaints its
+   * rows. Called at activation, after everything this window does that writes or
+   * deletes the runtime stamp (an install, a start that prepared one, an
+   * uninstall), and when the window regains focus, because another window shares
+   * that stamp.
    */
   function syncInstalledState(): void {
     const installed = isInstalled()
-    if (installed) {
+    // A stopped harness writes no records, so an idle window does not wake up ten
+    // times a minute to read an empty directory. What a stopped harness left
+    // behind is folded by the pass the Stop itself runs, by activation, and by
+    // focus, so nothing waits on a timer that only fires when work can exist.
+    if (installed && (bridge.supervisor.running || starting)) {
       if (!ingestTimer) armIngestTimer()
     } else if (ingestTimer) {
       clearInterval(ingestTimer)
@@ -854,6 +1092,10 @@ export async function activateHarness(
     vscode.window.onDidChangeWindowState((state) => {
       if (!state.focused) return
       syncInstalledState()
+      // The catch-up for a window whose timer is not running because the harness
+      // is stopped here while it ran somewhere else: focus is the moment a stale
+      // number gets looked at, so drain the outbox on it.
+      if (isInstalled()) void ingestPass()
       publishWorkspace?.()
     }),
     // An added or removed root changes which session folders this window owns,
@@ -861,106 +1103,8 @@ export async function activateHarness(
     vscode.workspace.onDidChangeWorkspaceFolders(() => publishEditorWindow()),
   )
 
-  /**
-   * Stale embedded tabs kill the window's menus, and the harness manufactures
-   * them by design: port and token are reissued every boot, so a harness tab
-   * restored after a restart can never connect. In VS Code 1.140 the browser
-   * tab is a native Electron child view, and a restored fail-load one breaks
-   * the window's menu layer (owner-reproduced 2026-10-11: tab open across a
-   * restart equals dead menus; closing the tab afterwards does NOT heal the
-   * menus, only a window reload does; upstream sibling
-   * microsoft/vscode#317715). The bridge cannot prevent the restore and
-   * cannot heal the latched damage, so this sweep is prevention for future
-   * boots, executed the moment the bridge wakes: it closes exactly its own
-   * zombies, and a closed tab is never restored. Nothing else is ever
-   * touched: tabs match on loopback host:ports we ourselves served, and
-   * never while the origin answers anything.
-   */
-  async function sweepStaleTabs(): Promise<number> {
-    const hostPorts = readServedHostPorts(servedUrlsFile(paths.vllmc))
-    let closed = 0
-    for (const hostPort of hostPorts) {
-      for (;;) {
-        if (!tabGroupShowing(hostPort)) break
-        if (await originAnswers(hostPort)) {
-          logger.info(`keeping the browser tab on ${hostPort}: something answers there now`)
-          break
-        }
-        if (!(await closeStaleTab(hostPort))) {
-          logger.warn(`could not close the stale harness tab on ${hostPort}: close it by hand, then reload the window to bring its menus back`)
-          break
-        }
-        closed += 1
-        logger.info(`closed the stale harness tab on ${hostPort}: its URL died with the last session`)
-      }
-    }
-    if (closed)
-      logger.info(
-        `stale-tab sweep: closed ${closed} dead harness tab(s); the next session starts clean, and if this window's menus are hidden, one "Developer: Reload Window" brings them back`,
-      )
-    return closed
-  }
-
-  /** Browser tabs carry the origin as label, so `127.0.0.1:port` IS the match. */
-  function tabGroupShowing(label: string): vscode.TabGroup | undefined {
-    for (const group of vscode.window.tabGroups.all) {
-      if (group.tabs.some((tab) => tab.label === label)) return group
-    }
-    return undefined
-  }
-
-  /**
-   * 1.140 ships no command that closes one NAMED tab (`workbench.action.closeTabs`
-   * is absent from the build, verified against every bundle chunk), so the
-   * close walks to the tab: cycle groups until the target's group is active,
-   * cycle tabs inside it until the target is active, close the active editor.
-   * Focus is a suggestion, not a promise, so reality is re-read after every
-   * step and the walk is bounded. This dance is Microsoft's fault, not ours.
-   */
-  async function closeStaleTab(label: string): Promise<boolean> {
-    const nap = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-    for (let step = 0; step < 24; step += 1) {
-      const group = tabGroupShowing(label)
-      if (!group) return true
-      const active = vscode.window.tabGroups.activeTabGroup
-      if (active.viewColumn === group.viewColumn && active.activeTab?.label === label) {
-        await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
-        await nap(400)
-      } else {
-        await vscode.commands.executeCommand(
-          active.viewColumn === group.viewColumn ? 'workbench.action.nextEditorInGroup' : 'workbench.action.focusNextGroup',
-        )
-        await nap(60)
-      }
-    }
-    return !tabGroupShowing(label)
-  }
-
-  /** Fire the sweep without ever blocking or rejecting a caller. */
-  function sweepNow(): void {
-    void sweepStaleTabs().catch((err: Error) => logger.warn(`stale-tab sweep failed: ${err.message}`))
-  }
-
-  // The sweep runs before anything else spends time: every second a fail-load
-  // view sits in the window is a second the user cannot open a menu.
+  // Close stale harness tabs before anything else spends time.
   sweepNow()
-
-  /**
-   * Shutdown variant: close this window's harness tabs whether or not the
-   * origin still answers, because no server will own that URL in the NEXT
-   * session, and only a tab that was never restored cannot poison a boot.
-   * Best effort: the host may not wait for the focus walk, and whatever
-   * survives is exactly what the next activation's sweep was built for.
-   */
-  async function closeOwnEmbeddedTabs(): Promise<void> {
-    for (const hostPort of readServedHostPorts(servedUrlsFile(paths.vllmc))) {
-      for (;;) {
-        if (!tabGroupShowing(hostPort)) break
-        if (!(await closeStaleTab(hostPort))) break
-        logger.info(`closed the harness tab on ${hostPort} before shutdown: dead URLs must not survive into the next session`)
-      }
-    }
-  }
 
   /**
    * Machine prerequisites, asked once per window. The extension host's PATH is
@@ -1136,6 +1280,26 @@ export async function activateHarness(
       announceMissingPrereqs(missing, 'start')
       return undefined
     }
+    // A version pinned by hand survives an extension update, and this build stages
+    // a plugin that dsh loads only on the release it was certified against. Booting
+    // the pinned version anyway leaves a harness with no model catalog and one line
+    // of explanation in the log, so the mismatch is named while it is still cheap
+    // to answer. `latest` is not named: it floats, and the picker already says an
+    // uncertified release can change the rows under us.
+    const pinned = stalePinnedVersion()
+    if (pinned) {
+      const choice = await vscode.window.showWarningMessage(
+        `The harness is pinned to dsh ${pinned.target}, and the plugin this build stages loads only on the certified ${pinned.certified}. The pinned version would start with no models.`,
+        `Use ${pinned.certified}`,
+        `Start ${pinned.target} anyway`,
+      )
+      if (choice === undefined) return undefined
+      if (choice === `Use ${pinned.certified}`) {
+        await vscode.workspace
+          .getConfiguration('vllm-copilot.harness')
+          .update('dshVersion', '', vscode.ConfigurationTarget.Global)
+      }
+    }
     // Best effort: a harness whose control channel failed to start still
     // runs; its agent simply never sees the editor tools (the MCP client
     // cannot dial a dead endpoint and mounts nothing).
@@ -1179,6 +1343,12 @@ export async function activateHarness(
     // The failure is reported here, never escaped: the settings timer has no
     // caller to receive a rejection, and a palette click that quietly reverts
     // the pill teaches users that buttons lie.
+    // A restart can install: the version picker clears the install stamp and the
+    // drain-restart's prepare re-runs npm under this path, not under
+    // withInstallProgress. Without the reset the flag stays true from the last
+    // install this window showed, and a dsh update downloads for minutes into a
+    // panel nobody opened.
+    installLogRevealed = false
     starting = (async () => {
       try {
         const result = await bridge.restart()
@@ -1201,6 +1371,10 @@ export async function activateHarness(
         // can install on the way.
         starting = undefined
         syncInstalledState()
+        // The drain ran so the running turn would land, and the sync above just
+        // disarmed the sweep over a harness that stayed down. Fold here, or that
+        // record waits for the user to change windows.
+        void ingestPass()
       }
     })()
     return starting
@@ -1301,9 +1475,7 @@ export async function activateHarness(
       // while a session runs is exactly the moment it earns its keep.
       if (event.affectsConfiguration('vllm-copilot.harness.logLevel')) applyLogLevel()
       // Only boot-time settings justify draining and restarting a live
-      // session. The ingest cadence re-arms here so the setting takes effect
-      // without a restart; none of these may cut an in-flight turn.
-      if (event.affectsConfiguration('vllm-copilot.harness.ingestIntervalSeconds') && ingestTimer) armIngestTimer()
+      // session; none of the rest may cut an in-flight turn.
       // Capture consent is deliberately NOT a restart key: the adapter re-reads
       // the on-disk marker at every capture and inside the write queue, so an
       // OFF stops the NEXT request instead of recording through a long drain.
@@ -1323,16 +1495,6 @@ export async function activateHarness(
       }
     }),
   )
-
-  /** The dsh version sitting in the runtime directory, read from its own manifest. */
-  function installedDshVersion(): string | undefined {
-    try {
-      const marker = path.join(paths.runtime, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
-      return String((JSON.parse(readFileSync(marker, 'utf8')) as { version?: string }).version ?? '') || undefined
-    } catch {
-      return undefined
-    }
-  }
 
   /**
    * Usage records waiting to be ingested. A dormant install has no outbox at
@@ -1359,6 +1521,39 @@ export async function activateHarness(
    * under the same start lock Start holds, because concurrent npm installs
    * into one runtime tree is the exact corruption start-lock.ts exists for.
    */
+  const FIRST_STEPS_FLAG = 'vllmCopilot.firstSteps.shown'
+
+  /**
+   * The shipped onboarding page, opened exactly the way the release-note page is:
+   * a Markdown preview of a file inside the VSIX. `resources/first-steps.md` holds
+   * what only this extension can say about the harness, that your own servers are
+   * the only egress, that web search stays off until you choose it, and the two
+   * real routes to a provider plugin. The `web_search` answer points here rather
+   * than trying to explain installation from inside a tool result.
+   */
+  async function showFirstSteps(): Promise<void> {
+    const uri = vscode.Uri.joinPath(context.extensionUri, 'resources', 'first-steps.md')
+    await vscode.commands.executeCommand('markdown.showPreview', uri, undefined, { locked: true })
+  }
+
+  /**
+   * Once, on the install the user just asked for. A repair and an update stay
+   * quiet, and the flag commits only after the preview opened, so a window that
+   * could not show it tries again on the next install. Onboarding is never a
+   * reason to report a finished install as failed: every failure here is one
+   * log line and the sidebar row that still works.
+   */
+  async function maybeShowFirstSteps(): Promise<void> {
+    if (context.globalState.get<boolean>(FIRST_STEPS_FLAG) === true) return
+    try {
+      await showFirstSteps()
+    } catch (err) {
+      logger.warn(`first steps could not be opened: ${(err as Error).message}`)
+      return
+    }
+    await context.globalState.update(FIRST_STEPS_FLAG, true)
+  }
+
   async function installOrUpdateHarness(): Promise<void> {
     // The same setup step ahead of the version picker: choosing a dsh version is
     // a download decision, and there is nothing to download for yet.
@@ -1386,7 +1581,7 @@ export async function activateHarness(
     }
     const cfg = vscode.workspace.getConfiguration('vllm-copilot.harness')
     const currentSpec = (cfg.get<string>('dshVersion') ?? '').trim()
-    const installed = installedDshVersion()
+    const installed = installedRuntimeVersion(paths.runtime)
     const targetName = (spec: string): string => (spec === '' ? `certified ${pin}` : spec)
     type Target = vscode.QuickPickItem & { spec?: string; repair?: boolean }
     const items: Target[] = [
@@ -1399,12 +1594,13 @@ export async function activateHarness(
       {
         label: '$(rocket) Latest from npm (experimental)',
         description: currentSpec === 'latest' ? 'current choice' : undefined,
-        detail: "dsh's semver is decorative: an uncertified release can change its config rows under vLLM-Copilot.",
+        detail:
+          "dsh's semver is decorative: an uncertified release can change its config rows under vLLM-Copilot, and one newer than the certified build can refuse the plugin this build stages, which leaves the harness with no models.",
         spec: 'latest',
       },
       {
         label: '$(tag) An exact version…',
-        detail: 'Pin a specific release, e.g. to retest one vLLM-Copilot does not certify.',
+        detail: `Pin a specific release, e.g. to retest one vLLM-Copilot does not certify. Only ${pin} loads the plugin this build stages.`,
       },
     ]
     if (installed) {
@@ -1427,7 +1623,7 @@ export async function activateHarness(
       const typed = await vscode.window.showInputBox({
         title: `Exact @deepseek-ai/dsh version (the certified one is ${pin})`,
         value: pin,
-        validateInput: (value) => (isSafeVersionSpec(value.trim()) ? undefined : 'Enter "latest" or an exact version like 0.2.0-rc.2'),
+        validateInput: (value) => (isSafeVersionSpec(value.trim()) ? undefined : `Enter "latest" or an exact version like ${pin}`),
         ignoreFocusOut: true,
       })
       if (typed === undefined) return
@@ -1489,6 +1685,9 @@ export async function activateHarness(
       // The download the user just asked for has landed: the pill, the ingest
       // timer and the sidebar rows all switch over on the stamp it wrote.
       syncInstalledState()
+      // `installed` is the state before this prepare: a first harness gets the
+      // page, a repair or an update does not push a tab in front of the user.
+      if (!installed) void maybeShowFirstSteps()
       void vscode.window
         .showInformationMessage(
           `DeepSeek Harness ${prepared.dshVersion} is installed and ready, not running. Start it from the pill whenever you like.`,
@@ -1541,275 +1740,13 @@ export async function activateHarness(
     return guardedStart()
   }
 
-  /**
-   * Take the harness off the machine, never the bridge: paths.ts promises one
-   * directory holds everything the harness owns, so uninstall is stop,
-   * confirm, and one recursive delete. What SURVIVES is the promise the
-   * confirmation makes out loud - the vLLM-Copilot registry, its usage
-   * totals, and this extension's settings all live elsewhere by design.
-   *
-   * The report reads the folder, not the error code: a delete that took every
-   * file and lost only the shell is the finished uninstall it is, never a
-   * failure. The running harness stops on this window's word even when another
-   * window started it - behind its own confirmation - because "stop it there"
-   * is a dead end when "there" no longer exists.
-   */
-  async function uninstallHarness(): Promise<void> {
-    if (starting) {
-      void vscode.window.showWarningMessage('A harness start is in flight; let it finish (or stop it) before uninstalling.')
-      return
-    }
-    // Nothing on disk to delete. A second window's palette keeps offering
-    // Uninstall from a context key that predates another window's delete (the
-    // same stale-key family that once pulled a deleted harness back down
-    // through "Open"), and "Try Again" can land after the folder finally gave
-    // way. Either way `deletableWithin` reads the missing folder exactly like
-    // a planted junction, and screaming "something replaced that folder" at a
-    // finished uninstall is a lie with a threat in it.
-    if (!existsSync(paths.root)) {
-      syncInstalledState()
-      void vscode.window.showInformationMessage('The DeepSeek Harness is not installed on this machine; there is nothing to uninstall.')
-      return
-    }
-    // Another window is installing or booting THIS home right now: a start lock
-    // with a live, fresh holder is its signature. Taking the harness over, or
-    // sweeping processes, under that window would kill its boot mid-flight and
-    // then refuse to delete anything, so the honest refusal arrives before
-    // either. `isStartLockHeld` is the same steal law `acquireStartLock`
-    // follows: a dead holder or a lock past the cold-prepare budget names nobody
-    // and is walked past.
-    if (isStartLockHeld(paths.startLock)) {
-      void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
-      return
-    }
-    // A harness this window never spawned answers through the pid record long
-    // before this window would adopt it, and Windows denies deleting files a
-    // live process has open: force-deleting under it yields a half-deleted
-    // tree nobody can finish removing. A booting harness has no URL to probe,
-    // so a live pid counts even while the record still says `url: ''`.
-    // The harness is taken over HERE, on this uninstall's own word: the
-    // window that started it may have reloaded or died without running its
-    // dispose, and "stop it there first" then sent the user to a window that
-    // no longer exists - the dead end this refusal used to be. `Supervisor.stop()`
-    // recognises exactly this takeover (a borrowing window may stop what it
-    // adopted on an explicit request, and re-verifies the pid record first);
-    // declining the modal below hands the harness straight back, untouched.
-    let tookOver = false
-    if (!bridge.supervisor.running) {
-      const record = readPidRecord(paths.pid)
-      if (record && (isProcessAlive(record.pid) || (await probeHarness(record.url)))) {
-        try {
-          bridge.supervisor.adopt(record)
-          tookOver = true
-        } catch {
-          // This window owns a child that has only just exited; the holders
-          // scan and the sweep below are its reapers, as before.
-        }
-      }
-    }
-    if (bridge.supervisor.running || bridge.supervisor.adopted) {
-      const adopted = bridge.supervisor.adopted
-      const active = bridge.activeRequests()
-      const go = await vscode.window.showWarningMessage(
-        `Uninstall the DeepSeek Harness?` +
-          (adopted ? ' It runs in a window that is not this one, or was left running by one that has closed, and it stops here.' : '') +
-          ` ${active ? `Its ${active} in-flight request(s) end with it.` : 'The running harness stops first.'}`,
-        { modal: true },
-        'Stop and continue',
-      )
-      if (go !== 'Stop and continue') {
-        // A takeover made for this modal goes back the way it came: the
-        // harness, its pid record and its detached servers all untouched.
-        if (tookOver) bridge.supervisor.release()
-        return
-      }
-      const result = await bridge.stop()
-      if (!result.drained) {
-        void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by the uninstall stop.`)
-      }
-      render()
-      // Read the served-URL history and close the tabs while the record still
-      // exists: a harness tab that outlives the delete is tomorrow's poisoned
-      // restore, and the sweep is the only thing that knows these URLs.
-      await sweepStaleTabs()
-    }
-    const pendingUsage = pendingUsageRecords()
-    const confirm = await vscode.window.showWarningMessage(
-      'Uninstall the DeepSeek Harness?',
-      {
-        modal: true,
-        detail:
-          `This deletes the harness runtime, its profile and every saved session` +
-          `${pendingUsage ? `, plus ${pendingUsage} usage record(s) your dashboard has not received yet` : ''} from:\n${paths.root}\n\n` +
-          'Workspace prompt recordings (.vllm/dsh-system-messages.json) and harness personality files live OUTSIDE this folder and survive the uninstall. ' +
-          'Only recording files older versions left inside this folder go with it. ' +
-          'Your vLLM-Copilot servers, models, and usage totals are untouched - vLLM-Copilot itself stays installed. ' +
-          '"Install or Update Harness…" brings the harness back with fresh sessions.',
-      },
-      'Uninstall',
-    )
-    if (confirm !== 'Uninstall') return
-    // Recursive delete only where the bytes are truly ours: a junction
-    // planted at the harness home would hand rmSync whatever it points at.
-    if (!deletableWithin(paths.root, path.dirname(paths.root))) {
-      void vscode.window.showErrorMessage('Refusing to delete the harness home: it does not resolve inside vLLM-Copilot\'s storage directory. Something replaced that folder - look into it before deleting anything by hand.')
-      return
-    }
-    // The pid record cannot say whether anything still runs in that folder. It
-    // names one launcher, and it is deliberately cleared BEFORE the kill it
-    // authorises, while dsh servers and session processes detach from that
-    // launcher entirely - so a home can be full of live processes no record
-    // mentions. The process table is the only witness, and naming what it finds
-    // is what turns "permission denied" into a decision the user can make.
-    const holders = await findHarnessProcesses(paths.root)
-    // The image name rides along because a command-line match is a candidate and
-    // not a verdict: anything started with this path in its arguments answers it.
-    const label = (proc: { pid: number; name: string }): string => (proc.name ? `${proc.name} (pid ${proc.pid})` : `pid ${proc.pid}`)
-    if (holders.length) {
-      logger.info(`uninstall found processes naming that folder: ${holders.map(label).join(', ')}`)
-      const go = await vscode.window.showWarningMessage(
-        `${holders.length} process(es) name that folder in their command line: ${holders.map(label).join(', ')}. A harness launcher is usually among them, and so is any program merely started with that path in its arguments, so read the names before agreeing. Ending them is what lets the delete proceed.`,
-        { modal: true },
-        'End them and continue',
-      )
-      if (go !== 'End them and continue') return
-    }
-    // The same lock a start or an install takes, held across the delete. Holding
-    // it here means no window can be mid-install or mid-boot while we delete,
-    // which the pid record cannot promise: it names one launcher and says nothing
-    // about the processes that detached from it. A prior partial uninstall (e.g.
-    // "Try Again" after `removeChildren` deleted `vllmc` while `runtime` refused)
-    // or an empty shell leaves `paths.root` without `paths.vllmc`, so ensure the
-    // lock's parent exists before opening it; `removeTree` deletes it right after.
-    mkdirSync(path.dirname(paths.startLock), { recursive: true })
-    const held = await acquireStartLock({ lockFile: paths.startLock, pidFile: paths.pid, log: logger, waitMs: 15_000, isAdoptable: async () => true })
-    if (held.kind === 'adopt') {
-      void vscode.window.showWarningMessage('The DeepSeek Harness is running; stop it before uninstalling. Nothing was deleted.')
-      return
-    }
-    if (held.kind === 'busy') {
-      void vscode.window.showWarningMessage('Another editor window is installing or starting the harness; try the uninstall again once it reports. Nothing was deleted.')
-      return
-    }
-    let freed = 0
-    let failure: Error | undefined
-    try {
-      if (holders.length) {
-        await sweepDetachedHarnesses(paths.root)
-        logger.info(`ended the harness processes this window had no record of: ${holders.map(label).join(', ')}`)
-      }
-      await Promise.resolve(
-        vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: 'Uninstalling the DeepSeek Harness', cancellable: false },
-          async (progress) => {
-            // A 1.1 GB home is a hundred-thousand-file walk before the first
-            // byte goes; a silent card across that stretch reads as a hang.
-            progress.report({ message: 'measuring the folder' })
-            freed = directorySize(paths.root)
-            progress.report({ message: 'deleting' })
-            try {
-              await removeTree(paths.root, {
-                // Private bytes first, the re-downloadable 1.1 GB package tree
-                // last. Every child is attempted on every pass, so this is not what
-                // makes the delete finish; it is what makes an uninstall that never
-                // finishes, this window closed mid-walk, leave packages behind
-                // instead of credentials, session transcripts, and uploads.
-                prioritize: ['.credentials.yaml', 'sessions', 'attachments', 'storages', 'profiles'],
-                onAttempt: (message) => progress.report({ message }),
-              })
-            } catch (err) {
-              // Caught here, or the command runner turns it into VS Code's generic
-              // "A system error occurred (EPERM …)" toast: no cause, no next step,
-              // and not one line in the harness log. What is actually left is
-              // judged from the folder afterwards, not from this error.
-              failure = err as Error
-            }
-          },
-        ),
-      )
-    } finally {
-      held.lock.release()
-    }
-    // Whatever the delete achieved, the installed state on disk just changed.
-    syncInstalledState()
-    const done = `DeepSeek Harness uninstalled (${formatBytes(freed)} freed). vLLM-Copilot stays installed; "Install or Update Harness…" brings the harness back.`
-    if (failure) {
-      // What is ACTUALLY left, judged from the folder now rather than from the
-      // error code. The failure mode this command keeps meeting on Windows is a
-      // program standing in the folder: the child-by-child walk takes every
-      // file first, the last delete is the one refused, and telling a person
-      // their uninstall FAILED when every byte of the harness is gone sends
-      // them to restart the editor over nothing - which is exactly what
-      // happened, measured, on 2026-12-11.
-      const stillThere = existsSync(paths.root)
-      let left: string[] | undefined
-      if (stillThere) {
-        try {
-          left = readdirSync(paths.root)
-        } catch {
-          /* contents unreadable: assume the failure is real */
-        }
-      }
-      // The honest success reports first: gone is gone, and an empty shell
-      // holds nothing of the user's - no credentials, no transcripts, no
-      // uploads. Only the name is still on disk, and the next activation
-      // deletes it (or the button below does, now).
-      if (!stillThere) {
-        logger.info(`uninstall: ${paths.root} is gone although the last delete attempt reported "${failure.message}"; nothing is left to delete`)
-        void vscode.window.showInformationMessage(done)
-        return
-      }
-      if (left !== undefined && left.length === 0) {
-        logger.info(`uninstall emptied ${paths.root} (${formatBytes(freed)} freed); only the empty folder itself refused to go: ${failure.message}`)
-        const choice = await vscode.window.showWarningMessage(
-          `DeepSeek Harness uninstalled: every file under ${paths.root} is gone (${formatBytes(freed)} freed). ` +
-            'Only the empty folder itself is left, and a program standing INSIDE it - a terminal or an Explorer window - is holding it; that holder never appears in the process scan and no delete succeeds while it stands. ' +
-            'Close what is opened there and take the folder now, or leave it: the next editor start deletes it. Nothing of yours remains.',
-          'Remove Empty Folder',
-          'Show Log',
-        )
-        if (choice === 'Remove Empty Folder') {
-          if (deletableWithin(paths.root, path.dirname(paths.root))) {
-            try {
-              rmSync(paths.root, { recursive: true, force: true })
-              void vscode.window.showInformationMessage('The empty harness folder is gone.')
-            } catch (err) {
-              void vscode.window.showWarningMessage(`The empty folder is still held (${(err as Error).message}). The next editor start removes it.`)
-            }
-          }
-        } else if (choice === 'Show Log') void output?.show()
-        return
-      }
-      // A real failure: files are still inside. Name them, name the holders the
-      // process table can see, and describe the holder it cannot.
-      const survivors = left === undefined ? [] : left.slice(0, 8)
-      const remaining = await findHarnessProcesses(paths.root)
-      const inside =
-        left === undefined
-          ? ' The folder is there, but its contents cannot even be read.'
-          : ` What is left in it: ${survivors.join(', ')}${survivors.length === 8 ? ', among others' : ''}.`
-      logger.error(
-        `uninstall could not delete ${paths.root}: ${failure.message}${inside}` +
-          (remaining.length ? `; still naming that folder: ${remaining.map(label).join(', ')}` : '; nothing in the process table names that folder'),
-      )
-      const choice = await vscode.window.showErrorMessage(
-        `DeepSeek Harness was NOT fully uninstalled; the folder is still at ${paths.root}.${inside} ` +
-          (remaining.length
-            ? `Still naming it in their command lines: ${remaining.map(label).join(', ')}.`
-            : 'Nothing in the process table names that folder, which is not the same as nothing holding it: a program standing INSIDE the folder, a terminal or an Explorer window, blocks the delete and is invisible from here. Close anything opened in it and try again.'),
-        'Try Again',
-        'Show Log',
-      )
-      // Through the command, not a recursive call: a user who clicks "Try Again"
-      // ten times must not stack ten uninstalls behind each other.
-      if (choice === 'Try Again') void vscode.commands.executeCommand('vllm-copilot.harness.uninstall')
-      else if (choice === 'Show Log') void output?.show()
-      return
-    }
-    // Gone is gone: the pill hides, the ingest timer stops, the sidebar section
-    // falls back to the pitch.
-    void vscode.window.showInformationMessage(done)
-  }
+  const uninstallHarness = createUninstallHarness({
+    paths, bridge, logger,
+    isStarting: () => starting !== undefined,
+    syncInstalledState, pendingUsageRecords, sweepStaleTabs,
+    ingest: ingestPass,
+    showOutput: () => output?.show(),
+  })
 
   // Ingestion runs on a timer rather than on a file watch: the outbox is a
   // directory the harness writes into from another process, and polling a
@@ -1821,11 +1758,22 @@ export async function activateHarness(
     try {
       const outcome = await bridge.ingest()
       if (outcome.accepted || outcome.duplicate || outcome.malformed) {
+        // Name the newest accepted turn. A harness request never crosses this
+        // window's provider, so the Copilot channel has nothing to say about it
+        // and this line is the per-turn trace the editor keeps: wire model id and
+        // counts only, never prompt text (harness law).
+        const last = outcome.accepted > 0 ? getLatestExternalRequest() : undefined
+        const rates = last ? measureRequest(last) : null
+        const detail = last
+          ? ` (${last.modelId} · ${fmtCount(last.promptTokens)} in / ${fmtCount(last.completionTokens)} out`
+            + ` · ${rates?.decode ? `${fmtTokPerSec(rates.decode.rate)} decode` : 'decode too short to time'})`
+          : ''
         logger.info(
           `usage ingest: ${outcome.accepted} new, ${outcome.duplicate} duplicate, ${outcome.preReset} before last reset` +
             `${outcome.malformed ? `, ${outcome.malformed} quarantined` : ''}` +
             `${outcome.rejected ? `, ${outcome.rejected} refused` : ''}` +
-            `${outcome.deferred ? `, ${outcome.deferred} deferred` : ''}`,
+            `${outcome.deferred ? `, ${outcome.deferred} deferred` : ''}` +
+            detail,
         )
       }
     } catch (err) {
@@ -1837,9 +1785,7 @@ export async function activateHarness(
   }
 
   function armIngestTimer(): void {
-    const seconds = Math.max(2, readBridgeSettings().ingestIntervalSeconds)
-    if (ingestTimer) clearInterval(ingestTimer)
-    ingestTimer = setInterval(() => void ingestPass(), seconds * 1000)
+    ingestTimer = setInterval(() => void ingestPass(), INGEST_INTERVAL_MS)
     ingestTimer.unref?.()
   }
 
@@ -1863,7 +1809,7 @@ export async function activateHarness(
       `dsh version: ${info?.dshVersion ?? 'not prepared'}`,
       `vLLM-Copilot core: ${info?.coreVersion ?? 'not staged'}`,
       `snapshot version: ${info?.snapshotVersion ?? 'not written'}`,
-      `privacy rows disabled: ${info?.rowsDisabled ?? 'unknown'}`,
+      `dsh settings locked off for privacy: ${info?.rowsDisabled ?? 'unknown'}`,
       `in-flight requests: ${bridge.activeRequests()}`,
       `pending usage records: ${pendingUsageRecords()}`,
       `editor control channel: ${control?.url ? `listening on ${control.url}` : 'not started'}`,
@@ -1890,6 +1836,14 @@ export async function activateHarness(
       if (!result.drained) {
         void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by this stop.`)
       }
+      // The turn that was still running when the user said Stop just finished or
+      // died: fold it now. Stop is a state change, and only syncInstalledState
+      // disarms the sweep, so without this call the poll keeps waking an idle
+      // window every ten seconds over a harness the user just brought down.
+      // Disarm first, then fold: a pass already mid-await can still swallow this
+      // one, and that record waits for focus as it did before.
+      syncInstalledState()
+      await ingestPass()
       render()
       // The tab's server is gone by the user's own hand: close the tab too.
       sweepNow()
@@ -1957,6 +1911,12 @@ export async function activateHarness(
     vscode.commands.registerCommand('vllm-copilot.harness.showLogs', async () => {
       output?.show()
     }),
+    // Hover-only, like the ledger chip's twin: forget the session maxima, then
+    // let the next render fold the turn on screen back in as the new baseline.
+    vscode.commands.registerCommand(RESET_PEAKS, () => {
+      resetExternalPeaks()
+      render()
+    }),
     vscode.commands.registerCommand('vllm-copilot.harness.report', () => showReport()),
     // Visible on purpose: if a stale harness tab ever eats the menus again
     // (ours or a restored one the sweep missed), this is the recovery button
@@ -1967,6 +1927,15 @@ export async function activateHarness(
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.installOrUpdate', async () => {
       await installOrUpdateHarness()
+    }),
+    // Reachable before any install as well: the page is the honest answer to
+    // "what am I about to install", and the search-off ruling belongs in it.
+    vscode.commands.registerCommand('vllm-copilot.harness.firstSteps', async () => {
+      try {
+        await showFirstSteps()
+      } catch (err) {
+        void vscode.window.showWarningMessage(`Could not open the First Steps page: ${(err as Error).message}`)
+      }
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.uninstall', async () => {
       await uninstallHarness()

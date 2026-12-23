@@ -1,4 +1,4 @@
-// Mistral Small 4 (Mistral AI) — Model configuration
+// Mistral Small 4 (Mistral AI) - Model configuration
 // Source: https://huggingface.co/mistralai/Mistral-Small-4-119B-2603 (2026-03)
 // Verified against the model card, chat_template.jinja and config.json.
 //
@@ -12,13 +12,13 @@
 // any served variant whose id contains it. The user model entry keeps
 // its exact server model id; the preset does not rename it.
 //
-// Reasoning depth (per-request parameter — NOT a chat_template_kwarg; this is
+// Reasoning depth (per-request parameter - NOT a chat_template_kwarg; this is
 // how the card's own examples pass it):
 //   - `reasoning_effort`: "high" | "none".
 //     Card: "high" = deep step-by-step reasoning for complex problems; "none" =
 //     fast, lightweight responses for everyday tasks. Undefined defaults to "none".
 //   - Any other value raises `reasoning_effort must be either "none" or "high"`.
-//     There is NO intermediate effort for this model — unlike Mistral Large 4,
+//     There is NO intermediate effort for this model - unlike Mistral Large 4,
 //     which takes low/medium/high and cannot be switched off.
 //
 // Sampling (card): "Temperature: 0.7 for reasoning_effort="high". Temp between

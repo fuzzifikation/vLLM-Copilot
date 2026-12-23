@@ -1,12 +1,11 @@
-// Nemotron-3-Ultra-550B-A55B (NVIDIA) — Model configuration
+// Nemotron-3-Ultra-550B-A55B (NVIDIA) - Model configuration
 // Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16
 // (released 2026-06). Verified against the model card, chat_template.jinja,
 // config.json and generation_config.json.
 //
 // model_type "nemotron_h", 550B total / 55B active MoE, text-only. Context
-// 262,144 in config.json; card serves 256K by default and documents 1M behind
-// VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 --max-model-len 1048576.
-//
+// 262,144 in config.json; the card documents a 1M window that this preset does
+// not assume.
 // ⚠️ NO "NO-THINK" MODE ON PURPOSE. The card is explicit: "when calling the chat
 // completions endpoint with `tools`, you **must** set
 // \"chat_template_kwargs\": {\"enable_thinking\": true,
@@ -20,7 +19,7 @@
 //   - `enable_thinking: true` (required with tools) and
 //     `force_nonempty_content: true` (same mandate, and repeated for coding
 //     agents elsewhere in the card).
-//   - `medium_effort: true` — the card's reduced-effort call is
+//   - `medium_effort: true` - the card's reduced-effort call is
 //     {"enable_thinking": True, "medium_effort": True}.
 //
 // Sampling: generation_config.json ships temperature=1.0, top_p=0.95 and the

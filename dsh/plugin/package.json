@@ -8,7 +8,6 @@
   "exports": {
     ".": "./index.js",
     "./search": "./search.js",
-    "./subagent-models": "./subagent-models.js",
     "./editor-open": "./editor-open.js",
     "./editor-registry": "./editor-registry.js",
     "./editor-tools": "./editor-tools.js",
@@ -19,14 +18,11 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "engines": {
-    "node": ">=22"
-  },
   "dependencies": {
     "vllm-copilot-core": "file:../vllm-copilot-core"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4"
   },
   "dsh": {
     "manifestVersion": 1,

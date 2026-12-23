@@ -20,7 +20,7 @@ Models that run on paid infrastructure cost real money, and that money is your b
 
 ## Your responsibility
 
-You choose the servers, keys, models, personalities, parameters, and backends. You review output before you trust it. You own access control, secrets, compliance, production change control, and whatever a model does with tools in your workspace. You are in charge, and you are fully responsible.
+You choose the servers, keys, models, personalities, parameters, and backends, and you choose which harness plugins to install. A plugin is separate software with its own keys, connections, and terms; nothing this page says about this extension transfers to it. You review output before you trust it. You own access control, secrets, compliance, production change control, and whatever a model does with tools in your workspace. You are in charge, and you are fully responsible.
 
 ## Source
 

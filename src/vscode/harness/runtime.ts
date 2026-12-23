@@ -135,6 +135,25 @@ export function isDshRuntimeInstalled(runtimeDir: string): boolean {
   return existsSync(path.join(runtimeDir, INSTALL_STAMP_FILE))
 }
 
+/** The dsh version sitting in the runtime tree, or `''` when nothing is installed. Never creates folders. */
+export function installedRuntimeVersion(runtimeDir: string): string {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(path.join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8'),
+    ) as { version?: unknown }
+    return typeof manifest.version === 'string' ? manifest.version : ''
+  } catch {
+    return ''
+  }
+}
+
+const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+
+/** Whether a version spec names one exact release rather than `latest`. */
+export function isExactVersionSpec(spec: string): boolean {
+  return EXACT.test(spec)
+}
+
 function manifestBin(binDir: string): string {
   const manifest = JSON.parse(readFileSync(path.join(binDir, 'package.json'), 'utf8')) as {
     version?: string
@@ -167,18 +186,11 @@ export async function ensureDshRuntime(opts: {
   }
   mkdirSync(runtimeDir, { recursive: true })
   const marker = path.join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh')
-  const installedVersion = (): string | undefined => {
-    try {
-      return (JSON.parse(readFileSync(path.join(marker, 'package.json'), 'utf8')) as { version?: string }).version
-    } catch {
-      return undefined
-    }
-  }
-  const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+  const installedVersion = (): string | undefined => installedRuntimeVersion(runtimeDir) || undefined
   // An exact pin must match what is on disk; a range only has to be present,
   // otherwise a range would reinstall on every single editor start.
   const matches = (current: string | undefined): boolean =>
-    current !== undefined && (EXACT.test(version) ? current === version : true)
+    current !== undefined && (isExactVersionSpec(version) ? current === version : true)
   // dsh's own package.json lands long before npm finishes its dependencies, so a window closed mid-install leaves a tree that looks installed.
   const stamp = path.join(runtimeDir, INSTALL_STAMP_FILE)
   if (!matches(installedVersion()) || !existsSync(stamp)) {

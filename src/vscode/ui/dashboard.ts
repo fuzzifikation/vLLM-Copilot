@@ -20,7 +20,7 @@ import {
   getModelStartedAt,
   type UsageCounts, type CostRates, type LastRequestData,
 } from '../state/usageStore.js';
-import { formatCost, formatCostFine, formatCostRate, formatCostSummary } from '../../core/usage/money.js';
+import { formatCost, formatCostFine, formatCostRate, formatCostSummary, hasConfiguredCost } from '../../core/usage/money.js';
 import { firstEntryById } from '../../core/config/serverRegistry.js';
 import { isValidContextWindow } from '../../core/shared/tokenBudget.js';
 import { GATEWAY_NAME, getCachedGatewayTopology, getGatewayTopology, getGatewayVersion, pruneGatewayTopologies, projectGatewayServers, type GatewayConfig } from '../../core/backends/gateway.js';
@@ -51,11 +51,20 @@ function fmtN(v: number | null): string {
  * `25678 tok/s` is unreadable next to the k/M-abbreviated token rows.
  */
 export function fmtTokPerSec(tokPerSec: number | null): string {
+  const value = fmtTokPerSecNumber(tokPerSec);
+  return value === '-' ? value : `${value} tok/s`;
+}
+
+/**
+ * The number of a tokens/sec reading WITHOUT the unit, for the surfaces that
+ * state the unit once instead of in every cell: a status-bar hover sizes its
+ * box to the widest table row, and ` tok/s` in both columns of both rate rows
+ * was most of that width. Same rounding rules as `fmtTokPerSec`.
+ */
+export function fmtTokPerSecNumber(tokPerSec: number | null): string {
   if (tokPerSec == null || tokPerSec <= 0) return '-';
-  if (tokPerSec >= 1000) return `${fmtCount(tokPerSec)} tok/s`;
-  return tokPerSec >= 100
-    ? `${Math.round(tokPerSec)} tok/s`
-    : `${tokPerSec.toFixed(1)} tok/s`;
+  if (tokPerSec >= 1000) return fmtCount(tokPerSec);
+  return tokPerSec >= 100 ? String(Math.round(tokPerSec)) : tokPerSec.toFixed(1);
 }
 
 /**
@@ -82,11 +91,10 @@ export function fmtCount(n: number): string {
  * math (cluster finding C-1).
  */
 export function computeCost(counts: UsageCounts, rates: CostRates | undefined): number | undefined {
-  if (!rates) return undefined;
+  if (!hasConfiguredCost(rates)) return undefined;
   const input = rates.input ?? 0;
   const output = rates.output ?? 0;
   const cachedInput = rates.cachedInput ?? 0;
-  if (input === 0 && output === 0 && cachedInput === 0) return undefined;
   const freshInput = Math.max(0, counts.prompt - counts.cached);
   return (freshInput / 1e6) * input
     + (counts.cached / 1e6) * cachedInput

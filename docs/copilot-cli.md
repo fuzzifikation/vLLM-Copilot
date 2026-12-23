@@ -15,9 +15,11 @@ All three speak OpenAI-compatible HTTP to the same vLLM endpoint you already run
 
 ---
 
-## Quick start (3 environment variables)
+## Quick start
 
-The Copilot CLI routes all model traffic to a custom provider when these are set ([official docs](https://docs.github.com/copilot/concepts/agents/about-copilot-cli#using-your-own-model-provider)). The `openai` provider type works with **any OpenAI-compatible endpoint - vLLM included** (it's named in GitHub's own docs).
+A provider and model registry file is the primary route. `providers.json` lives in the CLI configuration directory (`~/.copilot` by default) as a JSON object with `providers` and `models` keys, and it takes precedence over the environment variables as soon as it declares any provider or model ([CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference), [add LLM models](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-llm-models)). Set `COPILOT_PROVIDERS_CONFIG` to name a different file. A file with invalid JSON or an invalid entry is a configuration error, not a silent fallback to the environment.
+
+The `COPILOT_PROVIDER_*` variables are the route GitHub documents as legacy, and they stay the shortest path to one server: three lines, no file.
 
 **PowerShell:**
 
@@ -35,14 +37,16 @@ export COPILOT_MODEL="Qwen-Qwen3.8-27B"
 copilot
 ```
 
+The `openai` provider type covers any OpenAI-compatible endpoint, vLLM included ([Copilot CLI concepts](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli#using-your-own-model-provider)).
+
 | Variable | Meaning |
 |---|---|
 | `COPILOT_PROVIDER_BASE_URL` | Base URL of your endpoint - include the `/v1` path for vLLM |
-| `COPILOT_PROVIDER_TYPE` | `openai` (default - correct for vLLM), `azure`, or `anthropic` |
+| `COPILOT_PROVIDER_TYPE` | `openai` (default, correct for vLLM) or `anthropic` |
 | `COPILOT_PROVIDER_API_KEY` | Only if vLLM was started with `--api-key` |
 | `COPILOT_MODEL` | Required with a custom provider; also settable via `--model` |
 
-Run `copilot help providers` in your terminal for the full provider reference.
+GitHub's reference pages carry the full variable list and the registry schema: [CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) and [Copilot CLI](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli).
 
 ---
 
@@ -50,8 +54,7 @@ Run `copilot help providers` in your terminal for the full provider reference.
 
 The CLI is an **agent**: unlike chat, it cannot work with a plain text-completion model.
 
-1. **Tool calling (function calling) and streaming are mandatory** - the CLI errors out
-   without them. Serve the model with tool support, e.g.:
+1. **Tool calling (function calling) and streaming are mandatory** - the CLI errors out without them. Serve the model with tool support, e.g.:
 
    ```bash
    vllm serve Qwen/Qwen3-32B \
@@ -62,15 +65,11 @@ The CLI is an **agent**: unlike chat, it cannot work with a plain text-completio
 
    (Pick the `--tool-call-parser` that matches your model family; see the [vLLM tool-calling docs](https://docs.vllm.ai/en/latest/features/tool_calling.html).)
 
-2. **Context window:** GitHub recommends at least **128k tokens** for real agent work -
-   agents accumulate file contents, tool results, and reasoning fast. A 32k model technically works but will compact sessions constantly.
+2. **Context window:** an agent turn carries file contents, tool results, and reasoning, so the window is what runs out first. A 32k model answers chat happily and leaves almost nothing once files land, which forces constant compaction. Serve the largest window the GPU fits.
 
-3. **Reasoning models:** the CLI passes reasoning effort through to bring-your-own-model
-   providers (`--reasoning-effort` flag / `/model` picker), which maps naturally onto vLLM reasoning parsers.
+3. **Reasoning models:** the CLI passes reasoning effort through to bring-your-own-model providers (`--reasoning-effort` flag / `/model` picker), which maps onto vLLM reasoning parsers.
 
-> **Tip:** the model presets in this repo's `model-configs/` directory document each model's
-> context window, output budget, and recommended sampling parameters - the same numbers you
-> need when choosing what to serve for the CLI.
+> **Tip:** the model presets in this repo's `model-configs/` directory document each model's context window, output budget, and recommended sampling parameters, the same numbers you need when choosing what to serve for the CLI.
 
 ---
 
@@ -99,9 +98,6 @@ That's a full agent loop (tools, file edits, shell) running against your GPU - u
 
 ## What this does *not* do
 
-- The CLI does **not** read vLLM-Copilot's `vllm-copilot.models` settings - point it at the
-  same servers yourself (the env vars above).
-- vLLM-specific request-body parameters (chat_template_kwargs, custom stop strings, and the
-  rest of this extension's moat) are **not** sent by the CLI - it speaks stock OpenAI requests. Fine-tuned per-model behavior stays a vLLM-Copilot feature.
-- ACP: the CLI can *also* act as an [ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
-  so other agent clients (Zed, etc.) can drive it - again against your endpoint via the same env vars.
+- The CLI does **not** read vLLM-Copilot's `vllm-copilot.models` settings - point it at the same servers yourself (the registry file or the env vars above).
+- vLLM-specific request-body parameters (chat_template_kwargs, custom stop strings, and the rest of this extension's moat) are **not** sent by the CLI - it speaks stock OpenAI requests. Fine-tuned per-model behavior stays a vLLM-Copilot feature.
+- ACP: the CLI can *also* act as an [ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) so other agent clients (Zed, etc.) can drive it - again against your endpoint via the same registry file or env vars.

@@ -49,10 +49,10 @@ export async function ensureByokUtilityDefault(): Promise<void> {
 }
 
 /**
- * VS Code setting keys for the Agent Host (VS Code 1.135+, experimental). The
- * "Open in Agents" window runs Copilot-harness sessions in a separate Agent
- * Host process that does NOT see LanguageModelChatProvider models unless
- * BYOK/extension-provider models are explicitly allowed:
+ * VS Code setting keys for the Agent Host (experimental). The "Open in Agents"
+ * window runs Copilot-harness sessions in a separate Agent Host process that
+ * does not see LanguageModelChatProvider models unless BYOK or extension
+ * provider models are explicitly allowed:
  * - `chat.agentHost.byokModels.enabled` — exposes provider models to agent-host
  *   sessions (docs: "AI language models in VS Code", BYOK note). VS Code 1.146
  *   defaulted it to `true`, but the setting is tagged `experimental` with
@@ -61,13 +61,12 @@ export async function ensureByokUtilityDefault(): Promise<void> {
  * - `extensions.supportAgentsWindow` — opt-in map deciding which extensions
  *   activate inside the Agents window (docs: "Use the Agents window"). Since
  *   1.137 an author can declare support instead, via `capabilities.agentsWindow.supported`
- *   in package.json (we do), and from 1.137 that declaration is what loads us
- *   because `extensionManifestPropertiesService.ts` reads it before its "no
- *   executable code without declared support" rule. This write stays for two
- *   reasons: it is the only door on 1.135 and 1.136, and the user value outranks
- *   the declaration (and any product allowlist), so it survives an experiment
- *   flipping our declaration off.
- * Both are gated on registration at runtime (absent on older builds). Current
+ *   in package.json (we do), and current supported builds load us through that
+ *   declaration. The explicit map entry stays because user values outrank a
+ *   manifest declaration and any product or experiment allowlist, so it keeps
+ *   the opt-in stable if an experiment flips our declaration off. The package's
+ *   VS Code floor is 1.140; builds before that are not supported.
+ * Both keys are read at runtime only when the editor registers them. Current
  * VS Code versions synchronize BYOK model availability to a running Agent Host.
  */
 const AGENT_HOST_BYOK_MODELS_SECTION_KEY = 'agentHost.byokModels.enabled';
@@ -133,6 +132,11 @@ export async function ensureAgentHostModelsEnabled(): Promise<void> {
 
 /**
  * Show the packaged guide once per PAGE revision, including first installs.
+ *
+ * UNHOOKED at activation since 1.40.12, by owner decision (see the note in
+ * `src/extension.ts`), so a rent census reports this export as test-only
+ * while the page stays shipped and stamped. Putting the one call back in
+ * `activate()` is all it takes to resume; nothing here needs changing.
  *
  * The marker key comes from the `<!-- updatePage: X.Y.Z -->` stamp at the top of
  * `resources/update.md`, which names the release that page belongs to, not from

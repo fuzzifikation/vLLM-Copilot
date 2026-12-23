@@ -1,11 +1,11 @@
-// Gemma 4 (Google) — Model configuration
+// Gemma 4 (Google) - Model configuration
 // Source: https://huggingface.co/google/gemma-4-31B-it (2026-03) plus the
 // 26B-A4B, E4B and E2B cards. Verified against each repo's card,
 // chat_template.jinja, config.json and generation_config.json.
 //
 // model_type "gemma4", multimodal (text + image; audio on E2B/E4B/12B per the
 // card). Native function calling. All sizes share the same thinking knob and the
-// same sampling, so one preset covers them — with ONE deliberate exclusion:
+// same sampling, so one preset covers them - with ONE deliberate exclusion:
 //   - gemma-4-12B publishes NO chat_template.jinja and its tokenizer_config.json
 //     carries no template at all, so its enable_thinking support cannot be
 //     verified from official files. It is excluded from the match list rather
@@ -17,7 +17,7 @@
 // still leaves ~96K input on the smallest window.
 //
 // Chat template parameters (chat_template_kwargs):
-//   - `enable_thinking: true/false` — the template declares
+//   - `enable_thinking: true/false` - the template declares
 //     `enable_thinking | default(false)`, i.e. thinking is OFF by default, and
 //     the card says "To enable reasoning, set enable_thinking=True". Both modes
 //     therefore state it explicitly; this preset's default mode turns thinking ON

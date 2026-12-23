@@ -5,7 +5,7 @@
  * Two production callers, which is why this is a shared module and not a helper
  * living inside one of them:
  *
- * - `src/commands/presets.ts`, for shipped `model-configs/*.json`, which carry
+ * - `src/vscode/commands/presets.ts`, for shipped `model-configs/*.json`, which carry
  *   `//` comments above and beside the envelope.
  * - `src/shared/sessionManager.ts`, for `.code-workspace` files, which VS Code
  *   writes as plain JSON but which a user may hand-edit into any shape its own

@@ -3,18 +3,19 @@
  * core's OpenAI wire vocabulary. Input is deep-frozen by the loop: every result
  * is a freshly built object, and no field is ever written back.
  *
- * Image handling: the adapter pre-resolves image blocks through the harness
- * attachment service and hands this layer a synchronous resolver; a forwarded
- * image becomes an OpenAI `image_url` part on the roles the wire tolerates
- * (user, tool — the same role set dsh's own pi-ai route admits). Anything the
- * resolver cannot serve (offloaded occurrence, unreadable bytes, a model that
- * does not declare image input) projects to stable placeholder text: silently
- * dropping attachments would make the model lie about what it sees. File
- * attachments stay placeholder text for now (the wire has no file part).
+ * Image handling: before dispatch, DSH itself projects files to handle text and
+ * images to `textOnlyImageText` for models that declare text-only input. This
+ * layer receives that projected history. For an image the model can accept,
+ * the adapter pre-resolves bytes through the harness attachment service and
+ * hands this layer a synchronous resolver; a forwarded image becomes an OpenAI
+ * `image_url` part on the roles the wire tolerates (user, tool — the same role
+ * set dsh's own pi-ai route admits). An offloaded occurrence keeps DSH's own
+ * placeholder; only an unreadable or unavailable image degrades to our honest
+ * fallback text. Silently dropping it would make the model lie about what it
+ * sees. Do not add a second file or text-only projection here.
  */
 
 const IMAGE_PLACEHOLDER = '[image attached to this message; not forwarded by the bridge]'
-const FILE_PLACEHOLDER = '[file attached to this message; not forwarded by the bridge]'
 
 function blocksOf(content) {
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : []
@@ -31,7 +32,7 @@ function blocksToText(blocks, resolveImage) {
   for (const block of blocksOf(blocks)) {
     if (block.type === 'text') parts.push(block.text ?? '')
     else if (block.type === 'image') parts.push(imageText(block, resolveImage?.(block)))
-    else if (block.type === 'file') parts.push(FILE_PLACEHOLDER)
+    // Files are already DSH handle text by the time they reach an adapter.
     // reasoning/tool-call/tool-addition/tool-removal are handled per-role, not as text
   }
   return parts.join('')
@@ -78,7 +79,6 @@ function blocksToContent(blocks, resolveImage) {
   }
   for (const block of list) {
     if (block.type === 'text') text += block.text ?? ''
-    else if (block.type === 'file') text += FILE_PLACEHOLDER
     else if (block.type === 'image') {
       const answer = served.get(block)
       if (typeof answer?.url === 'string') {
@@ -99,24 +99,40 @@ function blocksToContent(blocks, resolveImage) {
  * @param resolveImage - optional (block) => { url: string } to forward one
  * image block as a data URL, { text: string } to render it with honest text,
  * or undefined for the generic placeholder. Absent resolver = text-only bridge.
- * @returns {{ messages: object[], notice?: string }} fresh wire messages; a
- * leading one-shot `system` string becomes the first system message.
+ * @returns {{ messages: object[] }} fresh wire messages: ONE leading `system`
+ * message carrying the one-shot `system` string and every `system` message the
+ * transcript carries, joined in transcript order, then the conversation.
  */
 export function toWireMessages(options, resolveImage) {
-  const out = []
+  // Exactly ONE system message, always first. The OpenAI wire admits the role
+  // only ahead of the first user/assistant turn, and a mid-array one trips the
+  // core's system-first validation. Hoisting alone is not enough: Qwen's chat
+  // template on vLLM refuses a second system entry with HTTP 400 "System
+  // message must be at the beginning.", and dsh re-renders its system prompt
+  // mid-session - a persona change, a runtime-context refresh, a settings
+  // toggle - keeping the refreshed `system` message INSIDE retained history.
+  // So every system text is collected in transcript order and folded into one
+  // prompt, the blank-line join upstream's dsh-llm-pi-ai uses for the same slot
+  // and Copilot's messageConverter uses for its several system texts. An empty
+  // re-render adds nothing, and a re-render byte-identical to one already
+  // collected is the same prompt.
+  const prompts = []
   if (typeof options.system === 'string' && options.system.length > 0) {
-    out.push({ role: 'system', content: options.system })
+    prompts.push(options.system)
   }
+  const body = []
   for (const message of options.messages ?? []) {
     const blocks = blocksOf(message.content)
     switch (message.role) {
-      case 'system':
-        out.push({ role: 'system', content: blocksToText(blocks, resolveImage) })
+      case 'system': {
+        const text = blocksToText(blocks, resolveImage)
+        if (text && !prompts.includes(text)) prompts.push(text)
         break
+      }
       case 'user':
       case 'developer':
         // The wire has no developer role; instruction-shaped context stays model-visible as user text.
-        out.push({ role: 'user', content: blocksToContent(blocks, resolveImage) })
+        body.push({ role: 'user', content: blocksToContent(blocks, resolveImage) })
         break
       case 'assistant': {
         let text = ''
@@ -136,14 +152,14 @@ export function toWireMessages(options, resolveImage) {
         const wire = { role: 'assistant', content: text }
         if (reasoningParts.length > 0) wire.reasoning = reasoningParts.join('\n\n')
         if (toolCalls.length > 0) wire.tool_calls = toolCalls
-        out.push(wire)
+        body.push(wire)
         break
       }
       case 'tool': {
         // Images in tool results (read_image, screenshots) forward as parts,
         // mirroring dsh's own pi-ai route, which admits user and tool images.
         const text = blocksToContent(blocks, resolveImage)
-        out.push({
+        body.push({
           role: 'tool',
           tool_call_id: message.toolCallId,
           content: message.isError ? withErrorPrefix(text) : text,
@@ -155,7 +171,8 @@ export function toWireMessages(options, resolveImage) {
         break
     }
   }
-  return { messages: out }
+  const lead = prompts.length > 0 ? [{ role: 'system', content: prompts.join('\n\n') }] : []
+  return { messages: [...lead, ...body] }
 }
 
 /** dsh ToolSchema[] → core RequestTool[] (`parameters` is the harness name for `inputSchema`). */

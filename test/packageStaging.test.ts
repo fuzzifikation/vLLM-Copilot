@@ -33,13 +33,15 @@ describe('dual-license invariants', () => {
   // machine. Everything the packager must hand to the runtime is asserted in
   // THIS one run, because a second `vsce ls` would double the cost for no new
   // signal.
-  it('includes the runtime update page and the harness payload in the actual VSCE payload list', { timeout: 30_000 }, () => {
+  it('includes the runtime update page and the harness payload in the actual VSCE payload list', { timeout: 120_000 }, () => {
     const stage = mkdtempSync(join(tmpdir(), 'vllm-copilot-payloadcheck-'));
     let result;
     try {
       stageForVsce(ROOT, stage);
+      // No --no-dependencies here: the payload's node_modules entries are part of
+      // what this checks, and a rule that drops one is invisible to the rest.
       result = spawnSync(process.execPath, [
-        join(ROOT, 'node_modules', '@vscode', 'vsce', 'vsce'), 'ls', '--no-dependencies',
+        join(ROOT, 'node_modules', '@vscode', 'vsce', 'vsce'), 'ls',
       ], { cwd: stage, encoding: 'utf8' });
     } finally {
       rmSync(stage, { recursive: true, force: true });
@@ -47,6 +49,16 @@ describe('dual-license invariants', () => {
     expect(result.status, result.stderr).toBe(0);
     const lines = result.stdout.split(/\r?\n/);
     expect(lines).toContain('resources/update.md');
+    // Both shipped Markdown pages. The onboarding page is the one the harness's
+    // web_search answer routes a user to, so a `.vscodeignore` edit that drops it
+    // leaves instructions pointing at a file that is not in the product.
+    expect(lines).toContain('resources/first-steps.md');
+    // A BSD-2-Clause dependency ships compiled code, and the clause requires its
+    // license text to travel with it. `.vscodeignore` re-includes that package file
+    // by file, so an edit to that list can drop the LICENSE and every other gate
+    // stays green: license:check reads manifests, and license:notices:check compares
+    // THIRD-PARTY-NOTICES.txt to the dependency list, never the payload to the rules.
+    expect(lines).toContain('node_modules/best-effort-json-parser/LICENSE');
     // The harness is a feature of this extension now, and it runs from files
     // outside out/: the plugin dsh loads, the shared helpers the extension
     // imports at runtime, the certified version pin and the status-bar font.
@@ -57,7 +69,7 @@ describe('dual-license invariants', () => {
       'dsh/plugin/index.js',
       'dsh/plugin/adapter.js',
       'dsh/plugin/capture.js',
-      'dsh/plugin/subagent-models.js',
+      'dsh/plugin/copilot-instructions.js',
       'dsh/plugin/editor-open.js',
       // The editor phonebook and its two consumers: one dsh serves every VS
       // Code window, so the registry reader, the tool child and the workspace
@@ -72,7 +84,6 @@ describe('dual-license invariants', () => {
       'dsh/plugin/cordis.patch.yml',
       'dsh/shared/overlay.mjs',
       'dsh/shared/core-staging.mjs',
-      'resources/dsh-icons.woff2',
       'harness-personalities/supportive-mentor.json',
       'harness-personalities/critical-senior-dev.json',
       'harness-personalities/sarcastic-robot.json',

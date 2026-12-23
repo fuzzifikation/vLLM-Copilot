@@ -10,7 +10,7 @@ import {
   isPreviewMediaPath,
   isVscodeApplication,
   parseFileAddress,
-  patchSessionControllerOpen,
+  patchDesktopFilesOpen,
   resolveWithinRoot,
 } from '../../dsh/plugin/editor-open.js'
 
@@ -138,19 +138,21 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
     expect(isVscodeApplication('/Applications/Preview.app')).toBe(false)
   })
 
-  it('intercepts sessionController.openWorkspacePath through a Cordis proxy for VS Code / default opens only', async () => {
-    const workspace = makeTempDir('vllmc-sc-')
+  it('intercepts desktopFiles.open through a Cordis proxy for VS Code / default opens only', async () => {
+    const workspace = makeTempDir('vllmc-desktop-')
     const file = path.join(workspace, 'notes.md')
     writeFileSync(file, '# hi\n')
+    const clip = path.join(workspace, 'shot.png')
+    writeFileSync(clip, 'x')
 
     const origCalls = []
-    class FakeSessionController {
-      async openWorkspacePath(req) {
+    class FakeDesktopFiles {
+      async open(req) {
         origCalls.push(req)
         return { opened: true, native: true }
       }
     }
-    const target = new FakeSessionController()
+    const target = new FakeDesktopFiles()
     const shadow = Object.create(target)
     // Emulate Cordis createTraceable: reads return from target, writes go to shadow,
     // and Symbol.for('cordis.original') exposes the shared target instance.
@@ -166,15 +168,17 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
 
     const forwarded = []
     let forwardOk = true
-    const unpatch = patchSessionControllerOpen(proxy, {
+    let status = { available: true, mode: 'all', editorName: 'VS Code' }
+    const unpatch = patchDesktopFilesOpen(proxy, {
+      queryStatus: async () => status,
       forwardOpen: async (p) => {
         forwarded.push(p)
         return forwardOk ? { ok: true, path: p } : { ok: false, error: 'bridge down' }
       },
     })
 
-    // Built-in right-click "Open in Visual Studio Code" (regular Code.exe) routes to current window!
-    const r1 = await target.openWorkspacePath({
+    // Picking a VS Code-family app from dsh's "Open with" list routes to the live window.
+    const r1 = await target.open({
       path: file,
       application: 'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
     })
@@ -182,30 +186,58 @@ describe('dsh/plugin/editor-open.js path grammar & confinement', () => {
     expect(forwarded).toEqual([file])
     expect(origCalls).toHaveLength(0)
 
-    // Default-app open (no application field) also routes to current window.
-    await target.openWorkspacePath({ path: file })
+    // Default-app open (no application field) also routes to the live window.
+    await target.open({ path: file })
     expect(forwarded).toHaveLength(2)
     expect(origCalls).toHaveLength(0)
 
     // "Reveal in File Explorer" bypasses interception and runs natively.
-    await target.openWorkspacePath({ path: file, action: 'reveal' })
+    await target.open({ path: file, action: 'reveal' })
     expect(origCalls).toHaveLength(1)
 
     // Non-VS-Code app (Notepad) bypasses interception and runs natively.
-    await target.openWorkspacePath({ path: file, application: 'C:\\Windows\\notepad.exe' })
+    await target.open({ path: file, application: 'C:\\Windows\\notepad.exe' })
     expect(origCalls).toHaveLength(2)
+
+    // A directory is not a regular file, so the native opener keeps it.
+    await target.open({ path: workspace })
+    expect(origCalls).toHaveLength(3)
 
     // When ControlServer is unreachable, falls back cleanly to native opener.
     forwardOk = false
-    await target.openWorkspacePath({ path: file })
-    expect(origCalls).toHaveLength(3)
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(4)
+    expect(forwarded).toHaveLength(3)
+
+    // openFilesInEditor: off hands the file back to the OS handler. The setting is
+    // asked on this path too, so it does not only mean off inside the browser GUI.
+    forwardOk = true
+    status = { available: true, mode: 'off', editorName: 'VS Code' }
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(5)
+    expect(forwarded).toHaveLength(3)
+
+    // mode `code` keeps a media file with the native handler and still takes a text file.
+    status = { available: true, mode: 'code', editorName: 'VS Code' }
+    await target.open({ path: clip })
+    expect(origCalls).toHaveLength(6)
+    expect(forwarded).toHaveLength(3)
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(6)
+    expect(forwarded).toHaveLength(4)
+
+    // No window answering is no window to hand the file to: native handler.
+    status = { available: false, mode: 'all', editorName: 'VS Code' }
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(7)
+    expect(forwarded).toHaveLength(4)
 
     // Unpatching cleanly removes the own-property wrapper and restores prototype lookup.
     unpatch()
-    expect(Object.prototype.hasOwnProperty.call(target, 'openWorkspacePath')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(target, 'open')).toBe(false)
     forwardOk = true
-    await target.openWorkspacePath({ path: file })
-    expect(origCalls).toHaveLength(4)
+    await target.open({ path: file })
+    expect(origCalls).toHaveLength(8)
   })
 })
 
@@ -393,6 +425,9 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
           readSession: async (id) =>
             id === 's-a' ? { session: { cwd: wsA }, events: [] } : id === 's-b' ? { session: { cwd: wsB }, events: [] } : undefined,
         },
+        // cordis has no `dispose` event; `effect` is the only disposal seam, so the
+        // fake offers that and nothing else.
+        effect: () => {},
       },
       { editorsDir },
     )
@@ -422,6 +457,105 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
     } finally {
       a.control.close()
       b.control.close()
+    }
+  })
+
+  it('asks the live mode on a native open gesture, over the wire and not from a fake', async () => {
+    // Named breakage: the desktopFiles wrapper handed every editor-family open
+    // straight to the editor, so a user who set Open Files in Host Editor to `off`
+    // still had the harness's own gestures hijacked, and `code` still dragged a
+    // screenshot into an editor tab. The mode lives in the window, not in the
+    // plugin, so nothing less than the real chain proves the fix: apply() installs
+    // the injection, the injection patches the service, and the patched service
+    // dials a live /v1/ping on the routed window before it dials /v1/open-file.
+    // ControlServer answers the mode on /v1/ping only and never consults it on
+    // /v1/open-file, so a pass here means the plugin asked and not the server.
+    const { apply } = await import('../../dsh/plugin/editor-open.js')
+    const { registerEditorWindow } = await import('../../src/vscode/harness/supervisor.ts')
+    const ws = makeTempDir('vllmc-native-')
+    const activeDir = makeTempDir('vllmc-native-active-')
+    const codeFile = path.join(ws, 'notes.md')
+    const pngFile = path.join(ws, 'shot.png')
+    writeFileSync(codeFile, '# n\n')
+    writeFileSync(pngFile, 'not-a-real-png')
+
+    let mode = 'code'
+    const opened = []
+    const control = new ControlServer({
+      token: 'tok-native',
+      activeDir,
+      mcp: { tools: () => [], serverInfo: { name: 'vllmc-editor', version: '1.0.0' } },
+      openFilesInEditor: () => mode,
+      onOpenFile: async (req) => {
+        opened.push(req)
+        return { ok: true, path: req.path }
+      },
+      log: noopLog,
+    })
+    const url = await control.listen()
+    const editorsDir = path.join(makeTempDir('vllmc-native-book-'), 'vllmc', 'editors')
+    mkdirSync(editorsDir, { recursive: true })
+    registerEditorWindow(editorsDir, 'w1', {
+      pid: process.pid,
+      url,
+      token: 'tok-native',
+      folders: [ws],
+      focusedAt: 1,
+    })
+
+    const native = []
+    class FakeDesktopFiles {
+      async open(req) {
+        native.push(req)
+        return { opened: true, native: true }
+      }
+    }
+    const target = new FakeDesktopFiles()
+    let install = null
+    apply(
+      {
+        connection: { fetch: { register: () => () => {} } },
+        sessions: new Map(),
+        sessionQuery: {},
+        // cordis fires no `dispose` event, so `apply` disposes its own routes
+        // through `effect`; the fake offers that seam and nothing else.
+        effect: () => {},
+        inject: (keys, callback) => {
+          if (keys.includes('desktopFiles')) install = callback
+        },
+      },
+      { editorsDir },
+    )
+    expect(install, 'editor-open mounted no desktopFiles injection').toBeTruthy()
+    install({ desktopFiles: target, effect: (fn) => fn() })
+
+    let down = false
+    try {
+      // `code` takes the text file, and leaves the screenshot with the OS handler.
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true })
+      expect(opened).toEqual([{ path: codeFile }])
+      expect(await target.open({ path: pngFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(1)
+      expect(native).toEqual([{ path: pngFile }])
+
+      // `off` hands both back: the setting was read, not assumed.
+      mode = 'off'
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(1)
+
+      // `all` takes the screenshot as well, on that same live read.
+      mode = 'all'
+      expect(await target.open({ path: pngFile })).toEqual({ opened: true })
+      expect(opened).toEqual([{ path: codeFile }, { path: pngFile }])
+
+      // A window that stopped answering is no window: the native handler keeps the
+      // file rather than the open dying in transit.
+      control.close()
+      down = true
+      expect(await target.open({ path: codeFile })).toEqual({ opened: true, native: true })
+      expect(opened).toHaveLength(2)
+    } finally {
+      if (!down) control.close()
     }
   })
 
@@ -491,6 +625,7 @@ describe('dsh/plugin/editor-open.js end-to-end against ControlServer', () => {
         connection: { fetch: { register: (route) => { routes.set(route.path, route); return () => {} } } },
         sessions: new Map(),
         sessionQuery: { readSession: async () => ({ session: { cwd: wsDead }, events: [] }) },
+        effect: () => {},
       },
       { editorsDir },
     )
@@ -549,7 +684,7 @@ describe('dsh/plugin/client.js browser integration', () => {
     return { registered, exports, listeners }
   }
 
-  it('intercepts default code-file clicks, bypasses media/explicit-kind, falls back on error, and cleans up on dispose', async () => {
+  it('intercepts default code-file clicks, bypasses media/explicit-kind, falls back on error, and disposes through ctx.effect', async () => {
     let openResponse = { ok: true, path: '/repo/src/a.ts' }
     const posted = []
     const fetchMock = vi.fn(async (url, init) => {
@@ -591,7 +726,6 @@ describe('dsh/plugin/client.js browser integration', () => {
         const d = fn()
         if (typeof d === 'function') disposers.push(d)
       },
-      on: (_evt, fn) => disposers.push(fn),
     }
 
     exports.apply(ctx)

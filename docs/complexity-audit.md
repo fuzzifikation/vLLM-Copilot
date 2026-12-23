@@ -98,12 +98,12 @@ code review. No structure is sacrificed for test ceremony.
 
 ### Tooling: the census is a command
 
-Four npm scripts, all read-only, all safe to run anytime:
+Four npm scripts, all runnable anytime, and only `dep:graph` writes anything, into `temp/`:
 
 - `npm run dep:check` - dependency-cruiser gates at FILE level, split in two
   cruises because one graph cannot tell two truths at once:
   `.dependency-cruiser.cjs` cruises post-compilation edges (runtime truth:
-  `no-circular` must not count `import type` edges - the config.ts <-> serverRegistry.ts cycle is a phantom that vanishes in `out/`), plus `types-ts-stays-pure`, `state-layer-no-ui-or-commands` (P5-2 exception encoded there, dies with the finding; P5-8 proposes closing the `backends/` hole), `provider-no-ui`. `.dependency-cruiser.consumers.cjs` cruises pre-compilation edges:
+  `no-circular` must not count `import type` edges - the config.ts <-> serverRegistry.ts cycle is a phantom that vanishes in `out/`), plus `types-ts-stays-pure`, `state-layer-no-ui-or-commands` (P5-2 exception encoded there, dies with the finding; P5-8 proposes closing the `backends/` hole), `copilot-no-ui`. `.dependency-cruiser.consumers.cjs` cruises pre-compilation edges:
   a type-only importer IS a consumer when the question is "does anything read me" (`no-orphans`). Both currently clean.
 - `npm run dep:graph` - writes `temp/dependency-graph.md`, a Mermaid
   rendering of the runtime module graph (same edges the gate checks).
@@ -132,7 +132,7 @@ No open queue. Executed history from Pass 3 and Rounds 7-10 lives in git history
 - **Accepted behavior ruling (`P2-5`)**: `everStreamed` counts `hadReasoning`
   so a thinking block the user watched suppresses "the model returned no output", while `shouldRetry` still nudges reasoning-only stops.
 - **Module-boundary & state-guarding waivers**: `autoConfigureOpenRouterModel`
-  (owns `@throws OpenRouterCatalogUnavailable`), `resolveOpenRouterRuntimeLimits` (encodes load-order rule), `fetchVllmModelInfo`, `toSelectorEndpoint` / `toListPrice` / `perMillion` (shared wire utility; moving view vocabulary into vendor pollutes it), `fetchOpenRouterAccount`/`fetchOpenRouterCredits`, `refreshEngineHeaders`/`updateDeepDiveTitle`/`clearPersonalityCache`/ `mergePresetWithUserConfig`/`loadPersonalityMeta` (guard module-private state), `usageStore` getters, `FileLogger#isActive`, `isVersionAtLeast`, `DashboardDndController`, `migratePersonalityPathRefs`, `register*` ENTRY wiring, `formatMigrationPreview` (parked), and the `auth` test-seam crew (`isModelNotInRuntimeError`, `isRetriableFetchError`, `isAuthError`, `ensureServerEntry`, `runOpenRouterAddFlow`, `userDataRootFromGlobalStorage`, `resolveWorkspaceFolders` - re-check membership whenever a flow's test dies).
+  (owns `@throws OpenRouterCatalogUnavailable`), `resolveOpenRouterRuntimeLimits` (encodes load-order rule), `fetchVllmModelInfo`, `toSelectorEndpoint` / `toListPrice` / `perMillion` (shared wire utility; moving view vocabulary into vendor pollutes it), `fetchOpenRouterAccount`/`fetchOpenRouterCredits`, `refreshEngineHeaders`/`updateDeepDiveTitle`/`clearPersonalityCache`/ `mergePresetWithUserConfig`/`loadPersonalityMeta` (guard module-private state), `usageStore` getters, `FileLogger#isActive`, `DashboardDndController`, `migratePersonalityPathRefs`, `register*` ENTRY wiring, `formatMigrationPreview` (parked), and the `auth` test-seam crew (`isModelNotInRuntimeError`, `isRetriableFetchError`, `isAuthError`, `ensureServerEntry`, `runOpenRouterAddFlow`, `userDataRootFromGlobalStorage`, `resolveWorkspaceFolders` - re-check membership whenever a flow's test dies).
 
 ## Settled rulings (single source of truth for standing decisions)
 

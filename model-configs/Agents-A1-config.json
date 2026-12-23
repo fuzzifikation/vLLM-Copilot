@@ -1,11 +1,11 @@
-// Agents-A1 — Model configuration
+// Agents-A1 - Model configuration
 // Source: InternScience model card, evaluation README inference parameters
 // https://huggingface.co/InternScience/Agents-A1
 // https://github.com/InternScience/Agents-A1/tree/main/evaluation
 // Verified 2026-11-10 against the model/evaluation cards and official chat template.
 //
 // Chat template parameters (all Jinja template variables, passed via chat_template_kwargs):
-//   - `enable_thinking: true/false` — enables/disables reasoning token generation
+//   - `enable_thinking: true/false` - enables/disables reasoning token generation
 // The official template retains reasoning within the current tool-call turn,
 // but drops it before the last real user query. It does not read preserve_thinking.
 //
@@ -14,7 +14,7 @@
 //
 // Token budgets:
 //   - Context window: 262,144 tokens (recommended by authors)
-//   - maxOutputTokens ladder [32768, 16384, 8192] — default 32,768
+//   - maxOutputTokens ladder [32768, 16384, 8192] - default 32,768
 //     (conservative; model supports more), 8,192 for quick answers
 //   - maxInputTokens: auto-computed as ~229,376 (context window minus output)
 //

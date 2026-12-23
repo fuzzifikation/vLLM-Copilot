@@ -48,7 +48,7 @@
     tools: el('cb-tools'), img: el('cb-img')
   };
 
-  // ── Cost formula (mirror of scripts/openrouter-cost.mjs, per provider) ──
+  // ── Cost formula (per provider) ──
   // p_eff per 1M prompt tokens. The NEW-input share pays the provider's
   // published cache-write rate IN PLACE OF input when the mix has cache
   // activity (the input buckets are disjoint - see effPerMillion); plain

@@ -190,6 +190,26 @@ describe('harness session scan', () => {
     expect(inventory.sessionCount).toBe(0)
   })
 
+  it('counts transcripts, not the lease and migration scratch that share the directory', () => {
+    const home = makeHome()
+    // dsh's write lease (`lease.ts`) and mid-migration scratch (`generation.ts`)
+    // both begin with `session.`, so a prefix test calls a one-log session a
+    // multi-generation one and offers the user a flag about files that are not
+    // transcripts. Only `session[.vN].jsonl[.zstd]` is one (`filename.ts`).
+    const leased = sessionDir(home, '--G--', 'session-leased', 40, 'session.v4.jsonl.zstd')
+    writeFileSync(path.join(leased, 'session.lock'), '4242')
+    writeFileSync(path.join(leased, 'session.migration.0f1e2d3c4b5a.jsonl.zstd.tmp'), 'half-written')
+    writeFileSync(path.join(leased, 'session.jsonl.bak'), 'nobody reads this')
+    // And the names that ARE transcripts still count, encoded or not.
+    const generations = sessionDir(home, '--G--', 'session-generations', 10, 'session.jsonl')
+    writeFileSync(path.join(generations, 'session.v12.jsonl'), 'x'.repeat(10))
+
+    const entries = scanHarnessSessions(home).groups[0].sessions
+    const byId = new Map(entries.map(entry => [entry.id, entry]))
+    expect(byId.get('session-leased').logs).toEqual(['session.v4.jsonl.zstd'])
+    expect(byId.get('session-generations').logs).toEqual(['session.jsonl', 'session.v12.jsonl'])
+  })
+
   it('reads only what a cache row actually says', () => {
     const home = makeHome()
     cacheRow(home, 'session-partial', { turnBoundary: { val: { at: 3 } } })
@@ -203,7 +223,7 @@ describe('harness session scan', () => {
     expect(readSessionProjections(path.join(home, 'storages', 'session_projcache', 'sessions'), 'absent')).toEqual({})
   })
 
-  it('reports a registry it will not write back as unusable', () => {
+  it('reports a registry it will not write back as unusable', async () => {
     const home = makeHome({ registry: JSON.stringify({ unit: { name: 'workspace', version: 9 }, global: {} }) })
     expect(readSessionRegistry(path.join(home, 'storages', 'workspace.json'))).toEqual({ usable: false, workspaces: [], archived: [], pinned: [] })
     expect(readSessionRegistry(path.join(home, 'storages', 'nowhere.json'))).toBeUndefined()
@@ -211,10 +231,10 @@ describe('harness session scan', () => {
 })
 
 describe('harness session delete', () => {
-  it('removes exactly the chosen sessions, their cached rows, and nothing else', () => {
+  it('removes exactly the chosen sessions, their cached rows, and nothing else', async () => {
     const home = fixture()
     const other = readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8')
-    const report = deleteHarnessSessions(home, ['session-old', 'a1b2c3d4-0000-0000-0000-000000000000'], {
+    const report = await deleteHarnessSessions(home, ['session-old', 'a1b2c3d4-0000-0000-0000-000000000000'], {
       tempRoot: makeTempRoot(),
     })
 
@@ -232,9 +252,9 @@ describe('harness session delete', () => {
     expect(scanHarnessSessions(home).sessionCount).toBe(2)
   })
 
-  it('refuses ids it cannot resolve to a session directory, and deletes nothing for them', () => {
+  it('refuses ids it cannot resolve to a session directory, and deletes nothing for them', async () => {
     const home = fixture()
-    const report = deleteHarnessSessions(home, ['session-nope', '..', 'session-new/../session-old', ''], {
+    const report = await deleteHarnessSessions(home, ['session-nope', '..', 'session-new/../session-old', ''], {
       tempRoot: makeTempRoot(),
     })
     expect(report.removed).toEqual([])
@@ -248,32 +268,32 @@ describe('harness session delete', () => {
     expect(scanHarnessSessions(home).sessionCount).toBe(4)
   })
 
-  it('is a fixed point: a second pass over the same ids removes nothing more', () => {
+  it('is a fixed point: a second pass over the same ids removes nothing more', async () => {
     const home = fixture()
     const tempRoot = makeTempRoot()
-    deleteHarnessSessions(home, ['session-new'], { tempRoot })
-    const again = deleteHarnessSessions(home, ['session-new'], { tempRoot })
+    await deleteHarnessSessions(home, ['session-new'], { tempRoot })
+    const again = await deleteHarnessSessions(home, ['session-new'], { tempRoot })
     expect(again.removed).toEqual([])
     expect(again.cachesRemoved).toBe(0)
     expect(again.refused).toEqual([{ id: 'session-new', reason: 'no session directory on disk' }])
   })
 
-  it('leaves an empty project directory behind rather than pruning dsh’s tree', () => {
+  it('leaves an empty project directory behind rather than pruning dsh’s tree', async () => {
     const home = makeHome()
     sessionDir(home, '--G--', 'session-lonely', 10)
-    deleteHarnessSessions(home, ['session-lonely'], { tempRoot: makeTempRoot() })
+    await deleteHarnessSessions(home, ['session-lonely'], { tempRoot: makeTempRoot() })
     const inventory = scanHarnessSessions(home)
     expect(inventory.sessionCount).toBe(0)
     // dsh owns this directory; the janitor only ever removes session directories.
     expect(existsSync(path.join(home, 'sessions', '--G--'))).toBe(true)
   })
 
-  it('keeps every byte of a registry it does not understand when asked to tidy', () => {
+  it('keeps every byte of a registry it does not understand when asked to tidy', async () => {
     const home = makeHome({ registry: JSON.stringify({ unit: { name: 'workspace', version: 9 }, global: { archivedSessionIds: ['session-x'] } }) })
     sessionDir(home, '--G--', 'session-x', 10)
     const registryFile = path.join(home, 'storages', 'workspace.json')
     const before = readFileSync(registryFile, 'utf8')
-    const report = deleteHarnessSessions(home, ['session-x'], { tidyRegistry: true, tempRoot: makeTempRoot() })
+    const report = await deleteHarnessSessions(home, ['session-x'], { tidyRegistry: true, tempRoot: makeTempRoot() })
     expect(report.removed.map(entry => entry.id)).toEqual(['session-x'])
     expect(report.registry.error).toMatch(/unexpected registry shape/)
     expect(readFileSync(registryFile, 'utf8')).toBe(before)
@@ -287,10 +307,10 @@ describe('harness session delete', () => {
     expect(readFileSync(registryFile, 'utf8')).toBe('{ broken')
   })
 
-  it('tidies the sidebar by id only, keeping dsh’s own keys and rows intact', () => {
+  it('tidies the sidebar by id only, keeping dsh’s own keys and rows intact', async () => {
     const home = fixture()
     const registryFile = path.join(home, 'storages', 'workspace.json')
-    const report = deleteHarnessSessions(home, ['session-old'], {
+    const report = await deleteHarnessSessions(home, ['session-old'], {
       tidyRegistry: true,
       tempRoot: makeTempRoot(),
     })
@@ -325,11 +345,11 @@ describe('harness session delete', () => {
 })
 
 describe('harness session delete: what the registry tidy may name', () => {
-  it('tidies what it removed plus what was already dangling, never what it refused', () => {
+  it('tidies what it removed plus what was already dangling, never what it refused', async () => {
     const home = fixture()
     rmSync(path.join(home, 'sessions', '--G--', 'session-archived'), { recursive: true, force: true })
     const registryFile = path.join(home, 'storages', 'workspace.json')
-    const report = deleteHarnessSessions(home, ['session-old', 'session-ghost'], {
+    const report = await deleteHarnessSessions(home, ['session-old', 'session-ghost'], {
       tidyRegistry: true,
       tempRoot: makeTempRoot(),
     })
@@ -346,11 +366,11 @@ describe('harness session delete: what the registry tidy may name', () => {
     expect(scanHarnessSessions(home).dangling).toEqual([])
   })
 
-  it('clears the dangling ids a tidy was asked to clear with no ids at all', () => {
+  it('clears the dangling ids a tidy was asked to clear with no ids at all', async () => {
     const home = fixture()
     rmSync(path.join(home, 'sessions', '--G--', 'session-archived'), { recursive: true, force: true })
     const registryFile = path.join(home, 'storages', 'workspace.json')
-    const report = deleteHarnessSessions(home, [], { tidyRegistry: true, tempRoot: makeTempRoot() })
+    const report = await deleteHarnessSessions(home, [], { tidyRegistry: true, tempRoot: makeTempRoot() })
 
     expect(report.removed).toEqual([])
     expect(report.freedBytes).toBe(0)
@@ -358,11 +378,11 @@ describe('harness session delete: what the registry tidy may name', () => {
     expect(JSON.parse(readFileSync(registryFile, 'utf8')).global.archivedSessionIds).toEqual([])
   })
 
-  it('names no id at all when there is nothing removed and nothing dangling', () => {
+  it('names no id at all when there is nothing removed and nothing dangling', async () => {
     const home = fixture()
     const registryFile = path.join(home, 'storages', 'workspace.json')
     const before = readFileSync(registryFile, 'utf8')
-    const report = deleteHarnessSessions(home, [], { tidyRegistry: true, tempRoot: makeTempRoot() })
+    const report = await deleteHarnessSessions(home, [], { tidyRegistry: true, tempRoot: makeTempRoot() })
     expect(report.registry).toEqual({ removedIds: [] })
     expect(readFileSync(registryFile, 'utf8')).toBe(before)
   })
@@ -402,9 +422,9 @@ describe('harness projection-cache orphans', () => {
     expect(purgeOrphanSessionCaches(home)).toEqual({ removed: 0, freedBytes: 0, errors: [] })
   })
 
-  it('leaves nothing orphaned behind a delete, and re-scans rather than trusting a list', () => {
+  it('leaves nothing orphaned behind a delete, and re-scans rather than trusting a list', async () => {
     const home = fixture()
-    deleteHarnessSessions(home, ['session-old'], { tempRoot: makeTempRoot() })
+    await deleteHarnessSessions(home, ['session-old'], { tempRoot: makeTempRoot() })
     expect(scanHarnessSessions(home).orphanCaches).toEqual([])
 
     cacheRow(home, 'ghost-row', title('Written after the scan'))
@@ -428,7 +448,7 @@ describe('harness spill cleanup', () => {
     expect(spillSessionDirName('another-id')).not.toBe(spillSessionDirName('session-new'))
   })
 
-  it('reclaims every spill directory of the session it removed, and only those', () => {
+  it('reclaims every spill directory of the session it removed, and only those', async () => {
     const home = fixture()
     const tempRoot = makeTempRoot()
     const mine = spillSessionDirName('session-old')
@@ -449,7 +469,7 @@ describe('harness spill cleanup', () => {
     put(path.join(tempRoot, 'dsh-spill-EXTRA-LONG', mine, 'blob.txt'), 11)
     put(path.join(tempRoot, mine, 'blob.txt'), 11)
 
-    const report = deleteHarnessSessions(home, ['session-old'], { tempRoot })
+    const report = await deleteHarnessSessions(home, ['session-old'], { tempRoot })
     // 200 bytes of transcript, plus the 120 and 60 bytes of spilled scratch.
     expect(report.freedBytes).toBe(380)
     expect(report.spillsRemoved).toBe(2)
@@ -466,21 +486,21 @@ describe('harness spill cleanup', () => {
     expect(existsSync(path.join(tempRoot, mine))).toBe(true)
   })
 
-  it('reclaims no scratch for a session it did not remove', () => {
+  it('reclaims no scratch for a session it did not remove', async () => {
     const home = fixture()
     const tempRoot = makeTempRoot()
     const dir = path.join(tempRoot, 'dsh-spill-cccc33', spillSessionDirName('session-ghost'))
     mkdirSync(dir, { recursive: true })
     writeFileSync(path.join(dir, 'blob.txt'), 'still wanted')
-    const report = deleteHarnessSessions(home, ['session-ghost'], { tempRoot })
+    const report = await deleteHarnessSessions(home, ['session-ghost'], { tempRoot })
     expect(report.spillsRemoved).toBe(0)
     expect(report.freedBytes).toBe(0)
     expect(existsSync(dir)).toBe(true)
   })
 
-  it('survives a temp root that is not there', () => {
+  it('survives a temp root that is not there', async () => {
     const home = fixture()
-    const report = deleteHarnessSessions(home, ['session-old'], {
+    const report = await deleteHarnessSessions(home, ['session-old'], {
       tempRoot: path.join(makeTempRoot(), 'absent'),
     })
     expect(report.removed.map(entry => entry.id)).toEqual(['session-old'])
@@ -518,7 +538,14 @@ function seedTempRoot(home) {
   put(path.join(tempRoot, 'dsh-acl-locks', 'a1b2c3d4e5f6a7b8.lock'), 5)
   put(path.join(tempRoot, 'dsh-acl-skill-123456', 'skill.md'), 5)
   put(path.join(tempRoot, 'dsh-123456', 'grant.txt'), 5)
-  put(path.join(tempRoot, 'dsh-subprocess-launch-xy1234', 'payload.json'), 5)
+  put(path.join(tempRoot, 'dsh-subprocess-launch-xy1234', 'launch-request.json'), 5)
+  // 0.3 scratch with no readable proof of death: the Linux runner's launch
+  // request, and a shell's startup files whose `state` names a DEAD pid — the
+  // sweep takes neither, because one may still be read by a bootstrap that has
+  // not started and the other proves nothing without its `state`.
+  mkdirSync(path.join(tempRoot, 'dsh-shell-aa11bb'), { recursive: true })
+  writeFileSync(path.join(tempRoot, 'dsh-shell-aa11bb', 'state'), '4242:3:idle\n')
+  put(path.join(tempRoot, 'dsh-shell-bb22cc', 'bashrc'), 30)
   return tempRoot
 }
 
@@ -565,6 +592,13 @@ describe('harness temp scratch scan and clean', () => {
     expect(existsSync(path.join(tempRoot, 'dsh-subprocess-ee55ff'))).toBe(true)
     expect(existsSync(path.join(tempRoot, 'dsh-subprocess-ff66aa'))).toBe(true)
     expect(existsSync(path.join(tempRoot, 'dsh-subprocess-launch-xy1234'))).toBe(true)
+    // Nor the two 0.3 families with no proof of death: a launch request a
+    // bootstrap has not read yet, and a shell's startup files — the second even
+    // when its `state` names a pid this probe calls dead, because the same shape
+    // with no `state` at all is a shell that never reached a prompt, and one
+    // pattern cannot tell the two apart.
+    expect(existsSync(path.join(tempRoot, 'dsh-shell-aa11bb', 'state'))).toBe(true)
+    expect(existsSync(path.join(tempRoot, 'dsh-shell-bb22cc', 'bashrc'))).toBe(true)
     // The surviving sessions keep their spills, the spill root keeps everything.
     expect(existsSync(path.join(tempRoot, 'dsh-spill-112233', spillSessionDirName('session-new')))).toBe(true)
     expect(existsSync(path.join(tempRoot, 'dsh-spill-112233', 'session-backup'))).toBe(true)
@@ -620,7 +654,7 @@ describe('harness temp scratch scan and clean', () => {
     })
   })
 
-  it('keeps the spill of a session the home still holds, and reclaims it once it does not', () => {
+  it('keeps the spill of a session the home still holds, and reclaims it once it does not', async () => {
     const home = fixture()
     const tempRoot = seedTempRoot(home)
     const spillOfOld = path.join(tempRoot, 'dsh-spill-1122aa', spillSessionDirName('session-old'))
@@ -629,7 +663,7 @@ describe('harness temp scratch scan and clean', () => {
     // Deleted through another temp root, so this one still holds the scratch -
     // which is exactly what the sweep is for: a spill under a root the delete
     // pass did not look at, or one left by a home that was cleaned elsewhere.
-    deleteHarnessSessions(home, ['session-old'], { tempRoot: makeTempRoot() })
+    await deleteHarnessSessions(home, ['session-old'], { tempRoot: makeTempRoot() })
     expect(scanHarnessTemp(home, tempRoot, deadPids).orphanSpills.map(entry => entry.path)).toContain(spillOfOld)
 
     const report = cleanHarnessTemp(home, tempRoot, deadPids)
@@ -725,18 +759,22 @@ describe('harness attachment store', () => {
     put(['attachments', 'v1', 'objects', 'ab', 'abcdef'], 100)
     if (withFilesDir) put(['attachments', 'v1', 'files', 'ab', 'abcdef', 'note.txt'], 50)
     put(['attachments', 'v1', 'tmp', 'upload.part'], 25)
+    put(['attachments', 'v1', 'file-objects', 'ab', 'abcdef'], 30)
+    put(['attachments', 'v1', 'request-images', 'ab', 'abcdef'], 15)
     put(['cache', 'attachments', 'thumb.png'], 20)
     return home
   }
 
-  it('sizes the store directories that exist and ignores the ones that do not', () => {
+  it('sizes every store directory dsh writes, and ignores the ones that are absent', () => {
     const home = attachmentFixture({ withFilesDir: false })
     const inventory = scanHarnessAttachments(home)
-    expect(inventory.fileCount).toBe(3)
-    expect(inventory.bytes).toBe(145)
+    expect(inventory.fileCount).toBe(5)
+    expect(inventory.bytes).toBe(190)
     expect(inventory.dirs).toEqual([
       path.join(home, 'attachments', 'v1', 'objects'),
       path.join(home, 'attachments', 'v1', 'tmp'),
+      path.join(home, 'attachments', 'v1', 'file-objects'),
+      path.join(home, 'attachments', 'v1', 'request-images'),
       path.join(home, 'cache', 'attachments'),
     ])
     expect(scanHarnessAttachments(makeTempDir('vllmc-sessions-noattach-'))).toEqual({
@@ -762,20 +800,22 @@ describe('harness attachment store', () => {
     expect(existsSync(path.join(home, 'cache', 'attachments'))).toBe(true)
   })
 
-  it('sweeps the whole store once the last session is gone', () => {
+  it('sweeps the whole store once the last session is gone', async () => {
     const home = attachmentFixture()
     const survivors = scanHarnessSessions(home).groups.flatMap(group => group.sessions.map(session => session.id))
-    const cleared = deleteHarnessSessions(home, survivors, { tempRoot: makeTempRoot() })
+    const cleared = await deleteHarnessSessions(home, survivors, { tempRoot: makeTempRoot() })
     expect(cleared.removed).toHaveLength(4)
     expect(scanHarnessSessions(home).sessionCount).toBe(0)
 
     const report = deleteHarnessAttachments(home)
     expect(report.refusedReason).toBeUndefined()
     expect(report.errors).toEqual([])
-    expect(report.freedBytes).toBe(195)
+    expect(report.freedBytes).toBe(240)
     expect([...report.removedDirs].sort()).toEqual([
+      path.join(home, 'attachments', 'v1', 'file-objects'),
       path.join(home, 'attachments', 'v1', 'files'),
       path.join(home, 'attachments', 'v1', 'objects'),
+      path.join(home, 'attachments', 'v1', 'request-images'),
       path.join(home, 'attachments', 'v1', 'tmp'),
       path.join(home, 'cache', 'attachments'),
     ].sort())
@@ -818,13 +858,13 @@ describe('harness attachment store', () => {
     expect(existsSync(spill)).toBe(true)
   })
 
-  it('deletes all directories when the same session id appears under two project folders', () => {
+  it('deletes all directories when the same session id appears under two project folders', async () => {
     const home = makeHome()
     const first = sessionDir(home, '--G-repo-a--', 'session-dup', 100)
     const second = sessionDir(home, '--G-repo-b--', 'session-dup', 150)
     cacheRow(home, 'session-dup', title('Duplicated id'))
 
-    const report = deleteHarnessSessions(home, ['session-dup'], { tempRoot: makeTempRoot() })
+    const report = await deleteHarnessSessions(home, ['session-dup'], { tempRoot: makeTempRoot() })
     expect(report.removed).toEqual([{ id: 'session-dup', bytes: 250 }])
     expect(report.cachesRemoved).toBe(1)
     expect(existsSync(first)).toBe(false)

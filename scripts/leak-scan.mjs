@@ -83,6 +83,13 @@ export const ALLOWED_HOSTS = new Set([
   'paulmillr.com', 'tidelift.com', 'patreon.com',
   // fixture domains that read like infrastructure and must stay pinned here
   'example-corp.com', 'ghe.com', 'proxy.corp', 'evil.com', 'myserver.com', 'promptendpoint.name',
+  // third-party infrastructure that docs name as other people's systems: the harness
+  // egress audit (docs/harness-egress.md) and the plugin/catalog page
+  // (resources/first-steps.md). None of them is ours, none is a default we ship;
+  // each is documented so a reader can check the claim behind it.
+  'cdn.jsdelivr.net', 't.dshmarket.com',
+  'docs.searxng.org', 'searx.ononoki.org', 'search.chocolatemoo53.com',
+  'devshot.co', 'dsh-otel-collector.deepseeksvc.com',
 ]);
 
 /** Matched by suffix: a subdomain of one of these is still the same fixture domain. */

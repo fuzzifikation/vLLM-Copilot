@@ -127,31 +127,31 @@ export function toolCallChunks(name, args, usage) {
 }
 
 /**
- * Loopback SearXNG stand-in: answers `GET /search?q=…&format=json` the way a
- * self-hosted SearXNG does. A rail points `VLLMC_SEARCH_SEARXNG_URL` here, which
- * certifies a search turn end to end - provider registered, engine dialed, result
- * back on the model's wire - without the rail touching the internet and without a
- * green gate depending on whether some engine feels like serving us today.
+ * The search tripwire: a loopback listener that serves nothing a search could use
+ * and records every request that reaches it. It is what remains of the SearXNG
+ * stand-in the boot rail used to hand to our deleted engine chain through the
+ * harness environment. The arbiter in `dsh/plugin/search.js` has no engine to be
+ * handed, so this address goes to NOBODY and the rail asserts the record stays
+ * empty - any entry is a search that left the machine.
  *
- * @param sources - the results to hand back; each carries a citeable URL.
- * @returns `{ url, requests, close }`.
+ * Be exact about what that certifies. It catches a build that wires a search back
+ * to an engine address a rail can hand it, or that hardcodes one this listener can
+ * see. It cannot see a provider phoning a public vendor, so the promise that the
+ * arbiter opens no connection is pinned where it can be - `test/harness/
+ * webSearchProvider.test.js` holds a tripwire over `fetch` itself.
+ *
+ * @returns `{ url, requests, close }`. `url` exists so a failure message can name
+ *   the address that caught something; no caller may put it in a child environment.
  */
-export async function startFakeSearchEngine({ sources } = {}) {
-  const cited = sources ?? [
-    { title: 'Cited by the rail', url: 'http://127.0.0.1:9/rail-citation', content: 'The engine the rail controls.', published_date: '2026-01-02' },
-  ]
+export async function startSearchTripwire() {
   const requests = []
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    if (!url.pathname.endsWith('/search')) {
-      res.writeHead(404)
-      res.end()
-      return
-    }
-    const query = url.searchParams.get('q') ?? ''
-    requests.push({ q: query, format: url.searchParams.get('format') ?? '', headers: req.headers })
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ query, results: cited }))
+    req.resume()
+    requests.push({ method: req.method, url: req.url ?? '', headers: req.headers })
+    // 503, never a plausible answer: a stray caller that reaches this address must
+    // fail visibly in its own logs too, not read a body we invented.
+    res.writeHead(503, { 'Content-Type': 'text/plain' })
+    res.end('vLLM-Copilot rail: no search may reach this address\n')
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   return {

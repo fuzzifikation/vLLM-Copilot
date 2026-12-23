@@ -1,6 +1,5 @@
-// MiniMax M3 — Model configuration
+// MiniMax M3 - Model configuration
 // Model card: https://huggingface.co/MiniMaxAI/MiniMax-M3
-// vLLM recipe: https://recipes.vllm.ai/MiniMaxAI/MiniMax-M3 (updated 2026-08-03)
 // Verified 2026-08-27. Re-checked 2026-11-06: family corrected to the repo's
 // config.json model_type, "minimax_m3_vl" (it previously said "minimax_m3").
 // The separate MiniMax-M3.1-Flash.json preset covers the M3.1 line.
@@ -12,14 +11,14 @@
 // (MiniMaxAI/MiniMax-M3-MXFP8), NVFP4/MXFP4 ~257 GB.
 // The "MiniMax-M3" id below substring-matches the MXFP8/NVFP4/MXFP4 variants.
 //
-// Thinking — controlled by chat_template_kwargs.thinking_mode (NOT a
+// Thinking - controlled by chat_template_kwargs.thinking_mode (NOT a
 // reasoning_effort level):
-//   - "enabled"  — thinks before every response, incl. after tool results.
+//   - "enabled"  - thinks before every response, incl. after tool results.
 //                  Card recommends this for complex reasoning and agents.
-//   - "adaptive" — model decides per turn (server default when unset).
-//   - "disabled" — direct answers, lowest latency.
-// The same value tunes the minimax_m3 reasoning parser, so reasoning/content
-// split correctly in every mode. vLLM exposes the block as `reasoning`.
+//   - "adaptive" - model decides per turn (server default when unset).
+//   - "disabled" - direct answers, lowest latency.
+// The same value labels the reasoning trace, so reasoning and content
+// split correctly in every mode.
 //
 // Sampling (card, local deployment): temperature = 1.0, top_p = 0.95,
 // top_k = 40. Applied in all modes.
@@ -35,7 +34,7 @@
 //
 // Modes:
 //   - Think-Always:   card-recommended for agentic use (Copilot requests)
-//   - Think-Adaptive: model decides per turn — vendor default
+//   - Think-Adaptive: model decides per turn - vendor default
 //   - none:         latency-sensitive turns
 
 {

@@ -6,10 +6,12 @@ Hard-won, empirically verified VS Code tree-view facts from building the dashboa
 
 - The `get_vscode_api` doc tool returns STALE proposal-era docs. Trust `node_modules/@types/vscode/index.d.ts` (grep it with `includeIgnoredFiles=true` - it's in `node_modules`).
 
-## Drag-and-drop API (@types/vscode 1.128 shape)
+## Drag-and-drop API (@types/vscode 1.146 shape)
+
+Verified against the installed `@types/vscode` 1.146.0 on 2026-12-23. What moved since the 1.128 autopsy: both handlers are optional members now (`handleDrag?` at `node_modules/@types/vscode/index.d.ts:12106`, `handleDrop?` at `:12117`) and may return `Thenable<void> | void`. The two mime arrays stay required, and every measured behavior below still holds.
 
 - `TreeDragAndDropController<T>` requires BOTH `dragMimeTypes` and `dropMimeTypes`.
-- `handleDrag(source, dataTransfer, token)` MUTATES the transfer - there is no return value.
+- `handleDrag(source, dataTransfer, token)` MUTATES the transfer - it returns void or a promise of void, and the host consumes no value from it.
 - Self-drops (reordering inside the same tree) fire `handleDrop` only if `dropMimeTypes` includes the tree's own mime type: `application/vnd.code.tree.<viewidlowercase>`.
 - `DataTransferItem.value` survives verbatim only for same-controller drops. Tree items are rebuilt each render, so the payload must be an **id string**, never the object.
 - Wiring: `createTreeView(..., { dragAndDropController })`. Manifest contributions need a **full dev-host restart** - hot reload will not pick them up.
@@ -18,7 +20,7 @@ Hard-won, empirically verified VS Code tree-view facts from building the dashboa
 
 - No between-row drop indicator. The list widget computes `ListViewTargetSector` but `CustomTreeViewDragAndDrop.drop()` discards it before the extension's `handleDrop` is called.
 - `onDragOver` is never proxied to extensions → cursor-following placeholders are impossible.
-- No `canDrop`.
+- No `canDrop`: the installed 1.146 types declare no such member, so gating happens in `handleDrop` or not at all.
 - **The ghost-gap-rows hack is banned** (handleDrag mutates the tree, 200 ms debounce, token cancels only on `dropEffect === 'none'`): ugly, leaky, don't.
 - Hover per-row icon buttons (`"group": "inline"` + `icon`): row action bar width/sizing is owned by VS Code CSS and NOT shrinkable by extensions. Shipped once, removed 2026-09-05 as "too wide". Reordering UX = drag + context menu.
 

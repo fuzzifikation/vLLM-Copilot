@@ -273,7 +273,7 @@ export function registerAddServerModelCommand(
     // OpenRouter branch — onboarding for the fixed managed remote. The check is
     // exactly the host: `openrouter.ai` → OpenRouter. Everything else is a normal
     // server (the Add Server field is a SERVER — never a model name). The model
-    // is then PICKED from the ~415-model catalog; a pasted model-page URL names
+    // is then picked from the live catalog; a pasted model-page URL names
     // that model directly (its flow skips the picker). Runs BEFORE the generic
     // "server already configured" gate, which groups by the raw server URL — a
     // model-page URL would never

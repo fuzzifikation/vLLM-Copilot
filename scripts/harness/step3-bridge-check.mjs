@@ -285,7 +285,13 @@ try {
   fail(`prepare with dsh ${DSH_VERSION} against vLLM-Copilot ${mainVersion}`, err.message)
 }
 ok('prepare', `dsh ${prepared.dshVersion}, core ${prepared.coreVersion}, snapshot v${prepared.snapshotVersion}, ${prepared.rowsDisabled} rows disabled`)
-if (prepared.rowsDisabled < 8) fail('overlay disabled fewer privacy rows than certified', prepared.rowsDisabled)
+// The web composition is the only one that carries the excluded rows this count
+// covers. Current overlay source emits twelve: eleven named `PRIVACY_ROWS` plus
+// the `ui-settings-account` dependent. The minimum below is a loose historical
+// tripwire, not an exact set assertion: losing one row while another appears can
+// still pass it. Until the rail compares the composed ids and values, only the
+// generator's strict named-row drift verdict is exact about those names.
+if (prepared.rowsDisabled < 11) fail('overlay disabled fewer privacy rows than certified', prepared.rowsDisabled)
 
 const snapshot = JSON.parse(readFileSync(paths.snapshot, 'utf8'))
 // Snapshot ids are display keys since 0.0.12 (dsh prints the id as the active

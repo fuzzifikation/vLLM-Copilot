@@ -1,6 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06 **Updated:** 2026-12-17 (added the dsh 0.3.0 adoption entry under Architecture, from a release-by-release read of the upstream 0.3.0 line). Previous update 2026-12-14 (added the Spider Weight Picker - parked by its own proposal, the same day the Model Selector blend was retired in v1.40.8). Previous sweep 2026-10-01: shipped entries deleted against the code, not against memory: the picker price line shipped and the rest of the picker enrichment is owner-ruled noise; the `/v1/models` re-fetch complaint was solved better than proposed, the shared metrics engine owns the only server-model fetch. Same day: the dsh bridge idea was spike-verified end to end and promoted out of this ledger into a ruled plan of its own (the `dsh-vllm-bridge` repo from 2026-10-08, now the harness law `docs/harness.md` in this repo). Earlier sweeps removed: registry, remote presets, usage tracker, OpenRouter providers, output-length picker, centralized auth update, and the stale "12 remaining parameters" table. Completed items live in git history, not here. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06. **Updated:** 2026-12-23. This is the active, evidence-gated idea list. Shipped and abandoned entries are deleted; git history and the changelog hold them. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -226,12 +226,12 @@ The UI should show the current assignment, capability warnings, and the effectiv
 Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local `vllmc` model for subagents delivers frontier orchestration at near-zero marginal cost. Today, unless the prompt explicitly names the cheap model on every delegation, subagents either inherit the expensive lead model (in DeepSeek Harness) or fall back to a metered Copilot SKU (in Copilot - verified in this repo's usage table: an unnamed subagent call billed 106 requests to `claude-sonnet-5.5` inside a free local-model session).
 
 **What it should do across both interfaces:**
-- **DeepSeek Harness:** add `vllm-copilot.harness.defaultSubagentModel` (and optional reasoning effort), surfaced alongside `titleModel` and `compactionModel` in settings and the harness sidebar. When set, `dsh/plugin/subagent-models.js` seeds the subagent default route for every new session so omitted `provider`/`model` arguments automatically land on that model while explicit per-call overrides still win.
+- **DeepSeek Harness:** add `vllm-copilot.harness.defaultSubagentModel` (and optional reasoning effort), surfaced alongside `compactionModel` in settings and the harness sidebar (the old sibling `titleModel` is gone: dsh's title plugin carries its own model, standing ruling 12). When set, the bundle's base-layer default for `subagent-model-selection-settings` seeds the route for every new session so omitted `provider`/`model` arguments automatically land on that model while explicit per-call overrides still win.
 - **GitHub Copilot:** wire the same default into Copilot's subagent model configuration as soon as VS Code exposes a stable setting and lifts the Agent Host BYOK subagent block ([microsoft/vscode#333802](https://github.com/microsoft/vscode/issues/333802), open as of 2026-12-10). While `#333802` remains open, check whether custom agent/subagent instruction hints or VS Code's subagent model setting can guide explicit model naming without silently billing a metered SKU.
 
 **Why it matters:** makes mixed frontier-lead + local-worker workflows automatic instead of requiring repeated manual prompt instructions, and protects users from accidental metered subagent billing.
 
-**Effort:** Low for DeepSeek Harness (our `subagent-models.js` seam already owns session policy seeding); blocked on upstream `#333802` for true Copilot Agent Host enforcement.
+**Effort:** Low for DeepSeek Harness, because the bundle's base-layer row for `subagent-model-selection-settings` is the whole seeding mechanism and no plugin of ours sits beside it (`dsh/plugin/subagent-models.js` is deleted). Blocked on upstream `#333802` for true Copilot Agent Host enforcement. Read [harness.md](harness.md) ruling 12 first: its 2026-12-19 note retires the session event this idea plans to seed and leaves dsh's own Subagent card as the live switch, and that card is also the bar a new `vllm-copilot.harness.*` key has to clear.
 
 ---
 
@@ -372,17 +372,17 @@ Inline completion sends code context automatically and repeatedly, so it needs a
 
 # Architecture (maintainer-side)
 
-Structural changes that make maintaining and expanding easier. None is user-facing, so all are trigger-driven: each says WHEN it pays rent, and building one before its trigger is abstraction for abstraction's sake. Considered and rejected in the same 2026-09-03 review, do not re-propose without new evidence: DI container (kills the compile-catches-everything property the registry bought), event bus (linear pipelines do not need mediation), webview TS/framework rewrite (two webviews, one maintainer; the contract is now pinned by `test/webviewContract.test.ts` instead), plugin API for backends (the descriptor below IS that interface, retrofitted cheaply if strangers ever contribute).
+Structural changes that make maintaining and expanding easier. None is user-facing, so all are trigger-driven: each says WHEN it pays rent, and building one before its trigger is abstraction for abstraction's sake. Considered and rejected in the same 2026-09-03 review, do not re-propose without new evidence: DI container (kills the compile-catches-everything property the registry bought), event bus (linear pipelines do not need mediation), webview TS/framework rewrite (three webview panels today, `modelSelectorView.ts`, `deepDiveView.ts` and the harness's own, and one maintainer; the contract is now pinned by `test/webviewContract.test.ts` instead), plugin API for backends (the descriptor below IS that interface, retrofitted cheaply if strangers ever contribute).
 
 ## 🏗️ Backend descriptor: one table per serving backend
 
 **Category:** Architecture (maintainability, not user-facing moat) **Status:** Open, trigger-driven. Do NOT build speculatively.
 
-**Problem (measured 2026-09-03):** "backend" is not a thing in the code, it is 34 `serverType ===` branches across 13 files: classifier, `runtimeLimits` (context-window endpoint), `chatTransport` (vLLM-only param stripping, the `ollama` `tool_choice` special case), `streamOrchestrator` (auto-continue vLLM-only, 3 sites), `hfDiscovery` (template probing vLLM-only), `vllmMetrics` (metrics source), `dashboard` (render paths), `serverSettingsView`, `KNOWN_SERVER_TYPES`, webview dropdown. Adding one backend is a scavenger hunt across the whole request path, and every missed branch is silent wrong behavior, not a compile error.
+**Problem (measured 2026-09-03):** "backend" is not a thing in the code, it is a spread of `serverType ===` branches across request, catalog, metrics, and UI files: classifier, `runtimeLimits` (context-window endpoint), `chatTransport` (vLLM-only param stripping, the `ollama` `tool_choice` special case), `streamOrchestrator` (auto-continue vLLM-only, 3 sites), `hfDiscovery` (template probing vLLM-only), `vllmMetrics` (metrics source), `dashboard` (render paths), `serverSettingsView`, `KNOWN_SERVER_TYPES`, webview dropdown. Adding one backend is a scavenger hunt across the whole request path, and every missed branch is silent wrong behavior, not a compile error.
 
 **Idea:** `src/core/backends/descriptor.ts`, one entry per backend, holding: endpoints (health, model list, context window, metrics source), request policy (accepted params, prefill/auto-continue capability, `tool_choice` quirks), discovery policy (probe chat template or not), render hints (full metrics vs degraded, webview capabilities). The `if`s do not die, they move into the table once and become `descriptor.x` reads. Adding a backend becomes: one table entry + optional metrics mapper + optional renderer path.
 
-**Design already exists:** [sglang-compat-plan.md](./sglang-compat-plan.md) is source-verified research and already specifies the two seams (a small fetch-descriptor table for data acquisition, a per-backend renderer strategy for the dashboard, explicitly NOT `if (serverType === ...)` patches on the shared renderer). Do not redesign, implement that.
+**Starting point when triggered:** derive the descriptor from the current backend seams at that time. No speculative backend plan is kept ahead of the trigger.
 
 **Build trigger:** the day backend number six (SGLang or anything else) is greenlit for implementation.
 
@@ -404,7 +404,7 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 ## 🧯 Typed error taxonomy on the request path
 
-**Category:** Architecture (silent-failure class prevention) **Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text.
+**Category:** Architecture (silent-failure class prevention) **Status:** Open, opportunistic. Still string archaeology as of 2026-09-08: `postStream.ts::isGracefulTermination` matches the `TypeError: terminated` message text. Its first planned consumer is Stage 1 of [retry-and-recovery.md](retry-and-recovery.md); that plan is written, not implemented.
 
 **Problem:** error classification across the request path is string archaeology. `postStream.isGracefulTermination` matches the `TypeError: terminated` message text; review finding CR-3 (2026-09-03) existed precisely because a re-wrap broke that substring match and normal VS Code cancels silently stopped being classified as graceful. `fetchRetry` (never retry aborts/timeouts) and Connection Diagnostics classify the same errors through separate prose inspection. The contract between transport and classifiers is invisible and enforced by nothing.
 
@@ -413,6 +413,18 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 **Build trigger:** the next real fix that touches the error path anyway. Not worth its own expedition.
 
 **Priority:** P3. **Effort:** Low, but spread across the transport boundary and its three consumers.
+
+## ♻️ Retry ownership and stream recovery
+
+**Category:** Reliability and cost control **Status:** Plan documented 2026-12-22, rewritten against the verified seams 2026-12-23, unbuilt. Plan: [retry-and-recovery.md](retry-and-recovery.md).
+
+**Problem:** vLLM-Copilot and DSH can retry the same failed model request. Core recovery is fast and knows vLLM continuation, empty-response nudges, and committed output. DSH retry is durable, visible, configurable, and already owns agent-step recovery. The adapter currently advertises no policy, classifies failures by regex, and hides which layer pays for extra attempts.
+
+**Direction:** keep the vLLM-aware repairs in the core. Let DSH own generic transient retry for its agent-loop calls, with typed failure facts and its normal limits. Copilot and DSH auxiliary calls keep core recovery because DSH does not wrap them. Add one internal ownership switch, no user-facing retry knob. Full stages, acceptance criteria, and non-goals are in the plan.
+
+**Build trigger:** planned, not started. Start with behavior-pinning tests and typed failure facts before moving retry ownership. Later backoff or safety changes stay evidence-gated.
+
+**Priority:** P1 for the ownership split; later stages opportunistic. **Effort:** Small first slice across the core error boundary and adapter, with provider-call-count tests. No new dependencies and no retry settings.
 
 ## 📊 Per-backend Last Request and Token Usage behind a umixer gateway
 
@@ -429,33 +441,14 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 **Priority:** P3. **Effort:** Low client-side once the endpoint exists (a fetch plus a `recordExternalRequest` fold); the real work is upstream.
 
-## 🧗 Adopt dsh 0.3.0: migrate the plugin bundle to the new extension APIs
+## 🔌 Add Server for a vendor whose `/v1/models` says nothing about context
 
-**Category:** Architecture (upstream tracking, user-facing payoff) **Status:** Open, scheduled by drift. Owner direction 2026-12-17: adopt soon, not immediately.
+**Category:** Registry UX **Status:** Open, evidence-gated.
 
-**Problem (measured 2026-12-17):** `npm run harness:fresh` exits 1 with `DRIFT: upstream latest "0.3.0-rc.3" != certified pin 0.2.2-rc.5`. The wait-for-stable instinct is void here: DeepSeek publishes no non-prerelease line, so `latest` has been an rc since November and moved twice in five days (alpha.1 Dec 11, rc.1 Dec 12, rc.2 Dec 14, rc.3 Dec 16). Staying on 0.2.2-rc.5 is now a decision with a price, not a neutral default: every upstream fix since Nov 18 accrues only on the new line.
+**Problem:** `detectServerType` classifies a server from `/v1/models` plus backend signatures, and a vendor that lists ids without `max_model_len` matches none of them, so Add Server registers the server, reports `Unsupported server`, and adds no model. The request path is fine: `buildEndpoint` puts `v1/chat/completions` beside `serverUrl`, and OpenRouter detection is host-only, so any other OpenAI-compatible host is an ordinary server. A person pointing this extension at DeepSeek's platform API today gets a registered server and must hand-write the model entry, `contextWindow` included, because a model with no usable window is skipped from the picker.
 
-**What users gain (from the English changelogs of alpha.1 and rc.1-rc.3, read in full):**
+**Idea:** when detection matches no signature, offer the vendor path instead of the error: ask for the model id and the context window, and write both entries in one flow. Detection stays the classifier and never becomes a permission.
 
-- MCP/CLI connector management with **import from Codex and Claude Code**, plus on-demand MCP tool loading. Cheapest adoption win in the release: configs users already have arrive without hand-editing profile YAML, and deferred tool schemas protect context headroom, which matters when the model is local and the window is not free.
-- Subagent conversations match main ones: image attachments, per-subagent model switching, clearer parent/child attribution. Stacks on our any-to-any policy (`dsh/plugin/subagent-models.js`).
-- Worktrees and local changes become a real git surface: stage and commit in workspace-write mode, create from remote branches with custom names or after the first message, view other branches. That surface is the argument for using the harness daily instead of Copilot.
-- Trajectory shows system-instruction updates **by source**, with the prompt in effect and which tools were added or removed. Users can finally see what a persona did to the prompt natively, which serves ruling 11 instead of working around it.
-- A broad performance pass: session init and streaming updates, long-conversation scrolling, workspace file search, lower memory, plus fixed `read`/`glob` memory retention. Our default door is a webview over their bus, so this is latency our users feel through our proxy hop, bought for zero code.
-- Compaction summaries previewable in the sidebar; side conversations via `/side`; experimental session auto-resume and Timeline plugins; plugin market accepts Git repos including private ones.
-- Adapter reliability on the family our GitHub Copilot BYOK door rides: pi-ai at 1.9.0, image tokens estimated during compaction and tool retention, gateway-relayed errors no longer misclassified as non-retryable, invalid tool arguments retried instead of ending the turn.
-- Settings save now works for entries overridden by a home patch. That was our overlay's bug class: `cordis.patch.yml` rows used to make the UI unable to save.
+**Build trigger:** one user (or one support thread) pointing the extension at a hosted OpenAI-compatible vendor that is not OpenRouter. Verify the endpoint's real `/v1/models` shape first; the claim that it omits `max_model_len` is documented, not measured here.
 
-**What it costs:** the 0.3.0 line rewrites the plugin APIs our six host rows stand on, each one announced as needing migration - tool executors replaced by composable Native/PTC registries (`dsh/plugin/editor-tools.js`), `agent-loop` factory and declarative `agents` config removed, Session lifecycle/data-state/frontend split with `Session.create` deprecated (`dsh/plugin/editor-open.js` patches `sessionController`), model catalog and default-model init interfaces adjusted (`resolveModel`, `ctx.llm.listProviders()` / `listModels()`), system prompt rebuilt after compaction with per-source incremental updates (`dsh/plugin/persona.js` hooks the `system-prompt/assemble` waterfall), error codes renamed (`dsh/plugin/adapter.js` translates into dsh's taxonomy), file editing switched to `apply_patch`, Python PTC removed. Upstream ships a `dsh-upgrade-plugin` skill to repair casualties, which tells you they expect them.
-
-**The soft-failure trap:** the bundle guards its seams duck-typed (`typeof ctx.x === 'function'`), so a moved API fails *soft*. An unmounted persona or dead editor tools logs a warning and ships upstream-default behavior. No compile error, no failing build, just a product quietly worse than plain dsh. The boot check is mandatory because a green `npm test` proves nothing here.
-
-**Decision to make while adopting:** rc.3 enables Computer Use (CUA) by default. Screen capture and synthetic input is the opposite posture from the Privacy section and dormant-until-installed law, so decide whether the overlay generator turns it off and what the Privacy report says about it. Do not inherit the default silently.
-
-**Deliberately NOT reasons to advertise to our users:** Chat mode and DeepSeek chat import, cloud voice transcription, read-aloud TTS, QR device pairing, IM bots (QQ/Telegram/Feishu/Lark). All route through DeepSeek cloud services; our users installed this product to avoid a vendor login. The Code Review page presumes GitHub plumbing Copilot already does better inside VS Code.
-
-**Still open upstream, none fixed by 0.3.0 (grepped rc.2/rc.3 for each entry in [harness-upstream-issues.md](./harness-upstream-issues.md): zero hits):** the `welcomeNoticeVersion` patch row, the cookie-jar reverse proxy needed because the session cookie is `HttpOnly; SameSite=Strict` and refuses webview frames, no session URLs, `web_search` offered when no provider can answer, no mermaid renderer. Upstream attention is going into IM bots and voice, not embedding seams. Adoption buys their features, not a lighter workaround load.
-
-**Build trigger:** already fired - the rail reports drift today. Sequence: `node scripts/harness/dsh-fresh.mjs --probe 0.3.0-rc.3` (repoints the peer, boots, restores every byte, writes nothing) to learn whether the bundle survives at all; then migrate the six host rows as one coherent unit against whatever rc is current that day; then `--adopt <version>`, which refuses to write the pin until a real boot certifies it. Probe before scheduling the migration, because if upstream moves the APIs again between probe and adopt, the plan is written against sand.
-
-**Costs:** touches every file in `dsh/plugin/`; verification is `npm run harness:bridge-check` plus a manual pass over persona, editor tools, subagent models and instructions, since those degrade silently. **Priority:** P2. **Effort:** Medium-High, dominated by the tool-registry and Session-lifecycle migrations.
+**Priority:** P3. **Effort:** Low: prompts plus one write, no transport change.

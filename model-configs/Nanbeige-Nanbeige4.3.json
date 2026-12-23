@@ -1,7 +1,7 @@
 // Nanbeige4.3 (Nanbeige / Beike): Model configuration
 // Source: https://huggingface.co/Nanbeige/Nanbeige4.3-3B (uploaded 2026-12-08)
 // Verified 2026-12-10 against the model card, config.json,
-// generation_config.json and the card's vLLM section. Looped Transformer,
+// generation_config.json. Looped Transformer,
 // model_type "nanbeige", text-only, 524,288 context, agentic-first.
 //
 // One preset for the family, and the evidence is the template: the chat_template
@@ -30,9 +30,7 @@
 // The agentic row is the baseline, because this extension exists to drive tool
 // loops. For plain chat, set temperature 0.6 on the model entry.
 //
-// Serving: card's vLLM section uses --enable-auto-tool-choice
-// --reasoning-parser qwen3 --tool-call-parser qwen3_coder. The template also
-// takes tool_call_format ("xml" recommended by the card for best tool-calling,
+// The template takes tool_call_format ("xml" recommended by the card for best
 // "json" for compatibility); it is a server/template choice, not a request
 // parameter, so it is not set here.
 //
@@ -46,7 +44,7 @@
   "meta": {
     "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
     "verified": "2026-12-10",
-    "notes": "Nanbeige4.3-3B and 4.3-33B share a byte-identical chat template, so one preset covers both (512K context, looped transformer). Thinking is on by default; enable_thinking=false is the fast mode. Card agentic sampling temp=1.0, top_p=0.95 with 65K output; chat is temp 0.6. Serves with --reasoning-parser qwen3 --tool-call-parser qwen3_coder."
+    "notes": "Nanbeige4.3-3B and 4.3-33B share a byte-identical chat template, so one preset covers both (512K context, looped transformer). Thinking is on by default; enable_thinking=false is the fast mode. Card agentic sampling temp=1.0, top_p=0.95 with 65K output; chat is temp 0.6."
   },
   "config": {
     "displayName": "Nanbeige4.3",

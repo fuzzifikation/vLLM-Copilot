@@ -12,6 +12,18 @@ export interface CostRates {
   currency?: string;
 }
 
+/**
+ * Whether a cost block can produce a nonzero charge. Omitted rates and a block
+ * whose rates are all zero are equivalent: the model has no configured price,
+ * so every surface hides its cost rows. Partial plans stay visible when at
+ * least one component is priced.
+ */
+export function hasConfiguredCost(rates: CostRates | undefined): rates is CostRates {
+  return !!rates && [rates.input, rates.output, rates.cachedInput].some(
+    value => typeof value === 'number' && Number.isFinite(value) && value !== 0,
+  );
+}
+
 /** Precision-aware amount formatting (no currency decoration). */
 function formatAmount(value: number): string {
   // Money convention for >= $1 (keep 2 decimals); extended precision with

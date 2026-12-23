@@ -27,7 +27,7 @@ import path from 'node:path'
 
 const mock = vi.hoisted(() => {
   const rec = {
-    pill: { shown: false, text: '', tooltip: '', command: '' },
+    pill: { shown: false, text: '', tooltip: '', tooltipEntry: undefined, command: '' },
     refreshes: 0,
     treeProvider: undefined,
     listeners: {},
@@ -38,6 +38,8 @@ const mock = vi.hoisted(() => {
     errors: [],
     /** The next warning's answer, standing in for the user's click. */
     warningReply: undefined,
+    /** The next error's answer, standing in for the user's click. */
+    errorReply: undefined,
     quickPicks: 0,
     progress: 0,
     executed: [],
@@ -47,6 +49,8 @@ const mock = vi.hoisted(() => {
     wizard: undefined,
     /** Messages the lifecycle reported rather than complained about. */
     infos: [],
+    /** Every settings write, so a flow that clears a setting can be held to it. */
+    configWrites: [],
     /** When set, the settings store refuses to answer: a read that fails mid-action. */
     registryThrows: undefined,
     /** URIs passed to vscode.env.openExternal and asExternalUri. */
@@ -150,7 +154,12 @@ const mock = vi.hoisted(() => {
         return rec.pill.tooltip
       },
       set tooltip(value) {
-        rec.pill.tooltip = value
+        // Both pills render a MarkdownString hover, so record the text an actual
+        // hover shows rather than the object holding it. The object goes beside it
+        // for the one claim only the object carries: whether the hover asked the
+        // workbench to render its `$(codicon)` marks.
+        rec.pill.tooltipEntry = value
+        rec.pill.tooltip = typeof value === 'string' ? value : String(value?.value ?? value)
       },
       get command() {
         return rec.pill.command
@@ -197,7 +206,7 @@ const mock = vi.hoisted(() => {
     },
     showErrorMessage: async (message, ...items) => {
       rec.errors.push({ message, items })
-      return undefined
+      return typeof rec.errorReply === 'function' ? rec.errorReply(message, items) : rec.errorReply
     },
     showQuickPick: async () => {
       rec.quickPicks++
@@ -234,7 +243,9 @@ const mock = vi.hoisted(() => {
         if (rec.registryThrows) throw rec.registryThrows
         return key in rec.registry ? rec.registry[key] : fallback
       },
-      update: async () => {},
+      update: async (key, value, target) => {
+        rec.configWrites.push({ key, value, target })
+      },
       has: () => false,
       inspect: () => undefined,
     }),
@@ -483,6 +494,8 @@ function clearNotices() {
   recorder.progress = 0
   recorder.executed = []
   recorder.warningReply = undefined
+  recorder.errorReply = undefined
+  recorder.configWrites = []
   edges.preflight.mockClear()
   edges.runtime.mockClear()
   edges.started.mockClear()
@@ -509,10 +522,11 @@ function focus() {
   fire('onDidChangeWindowState', { focused: true })
 }
 
-/** The copy the pitch state shows, straight out of `harnessView.ts`: pitch, install, and the three session prompt controls, which are discoverable before install because they create nothing on their own. */
+/** The copy the pitch state shows, straight out of `harnessView.ts`: pitch, install, the First Steps page (it answers "what am I about to install" and creates nothing), and the three session prompt controls, which are discoverable before install because they create nothing on their own. */
 const PITCH_ROWS = [
   'Run an agent on your own models',
   'Install DeepSeek Harness\u2026',
+  'First Steps\u2026',
   'Set Harness Personality\u2026',
   'Toggle Harness Prompt Recording',
   'Open Harness Recording',
@@ -591,9 +605,9 @@ describe('a window that activated before the harness existed', () => {
     expect(recorder.pill.command).toBe('vllm-copilot.harness.open')
     expect(recorder.pill.tooltip).toContain('start it and open it')
     // Stopped installed sidebar: Open + Open in Browser + Start at top, 3 collapsed groups, Add GitHub Copilot Models at the very bottom.
-    expect(rows()).toEqual(['Open Harness', 'Open in Browser', 'Start', 'Prompts', 'Diagnostics', 'Maintenance', 'Add GitHub Copilot Models\u2026'])
+    expect(rows()).toEqual(['Open Harness', 'Open in Browser', 'Start', 'First Steps', 'Prompts', 'Diagnostics', 'Maintenance', 'Add GitHub Copilot Models\u2026'])
     const topItems = recorder.treeProvider.getChildren()
-    const groupItems = topItems.slice(3, 6)
+    const groupItems = topItems.slice(4, 7)
     const groupChildren = groupItems.flatMap((g) => recorder.treeProvider.getChildren(g))
     const maintenanceGroup = groupItems.at(-1)
     const maintenanceChildren = recorder.treeProvider.getChildren(maintenanceGroup)
@@ -608,6 +622,7 @@ describe('a window that activated before the harness existed', () => {
       'Open in Browser',
       'Restart',
       'Stop',
+      'First Steps',
       'Prompts',
       'Diagnostics',
       'Maintenance',
@@ -617,8 +632,8 @@ describe('a window that activated before the harness existed', () => {
     expect(restartItem.iconPath.id).toBe('debug-restart')
     expect(restartItem.description).toBe('drains in-flight')
     const allIds = new Set([
-      ...topItems.slice(0, 3).map((i) => i.command.command),
-      ...runningTop.slice(0, 5).map((i) => i.command.command),
+      ...topItems.slice(0, 4).map((i) => i.command.command),
+      ...runningTop.slice(0, 6).map((i) => i.command.command),
       topItems.at(-1).command.command,
       ...groupChildren.map((i) => i.command.command),
     ])
@@ -635,9 +650,53 @@ describe('a window that activated before the harness existed', () => {
     // version picker, and the pill says stopped, not starting.
     expect(recorder.progress).toBe(0)
     expect(recorder.quickPicks).toBe(0)
-    // A second focus must not stack a second ingest timer on one install.
+    // A stopped harness schedules nothing: the sweep runs only while the harness
+    // runs. Once it does, a second focus must not stack a second timer.
+    expect(vi.getTimerCount()).toBe(0)
+    edges.running = true
+    focus()
     focus()
     expect(vi.getTimerCount()).toBe(1)
+    edges.running = false
+  })
+
+  it('writes the pill hover with codicons the workbench is asked to render', async () => {
+    await activateHarness(context)
+    setInstalled(true)
+    edges.running = true
+    focus()
+    // The hover text is authored with `$(tag)` and friends, and those are only
+    // glyphs when the MarkdownString asks for them: without the flag the user
+    // reads the marker verbatim, which is the scar class this pill was rewritten
+    // to remove. Assert both halves, because a hover with no markers would pass a
+    // flag-only check and prove nothing.
+    expect(String(recorder.pill.tooltipEntry.value)).toContain('$(tag)')
+    expect(recorder.pill.tooltipEntry.supportThemeIcons).toBe(true)
+    // The blank lines are structure, not decoration: a hover that loses them
+    // renders the whole card as one paragraph.
+    expect(String(recorder.pill.tooltipEntry.value)).toContain('running**\n\nNo harness turn')
+    edges.running = false
+  })
+
+  it('takes the sweep down with the harness when the user stops it', async () => {
+    await activateHarness(context)
+    setInstalled(true)
+    edges.running = true
+    focus()
+    expect(vi.getTimerCount()).toBe(1)
+    // Only syncInstalledState clears that timer, and a Stop handler that skips it
+    // leaves an idle window polling a harness the user just brought down, which is
+    // the wake-up the timer was narrowed to avoid. This fake reports whatever the
+    // test last set, so state the transition here rather than change a fake one
+    // case below depends on staying live after a stop.
+    edges.stopped.mockImplementationOnce(async () => {
+      edges.running = false
+      return { drained: true, remaining: 0 }
+    })
+    await runCommand('vllm-copilot.harness.stop')
+    await settle()
+    expect(vi.getTimerCount()).toBe(0)
+    edges.running = false
   })
 
   it('loses the pill and the ingest timer when the other window uninstalls', async () => {
@@ -652,12 +711,16 @@ describe('a window that activated before the harness existed', () => {
     expect(rows()).toEqual(PITCH_ROWS)
   })
 
-  it('promises the Node version the certified metadata requires', async () => {
+  it('promises the tools it probes and no version of them', async () => {
     await activateHarness(context)
     const [, install] = recorder.treeProvider.getChildren()
-    const stated = String(JSON.parse(readFileSync(path.join(repo, 'dsh', 'dsh.json'), 'utf8')).requiresNode)
-    expect(stated).toMatch(/^>=\d+\.\d+\.\d+$/)
-    expect(String(install.tooltip.value)).toContain(`Node.js ${stated.slice(2)} or newer`)
+    const tooltip = String(install.tooltip.value)
+    expect(tooltip).toMatch(/Node\.js, npm and pnpm/)
+    // The certified requirement is a vendor statement this product quotes in the
+    // prerequisite line and enforces nowhere, so it has no business in a promise
+    // (owner ruling 2026-12-17: never over-guard). A version number appearing
+    // here means a gate came back without the reason it was removed for.
+    expect(tooltip).not.toMatch(/\d+\.\d+/)
   })
 
   it('ignores a window that merely lost focus', async () => {
@@ -1496,9 +1559,82 @@ describe('a delete that stopped short', () => {
     const report = recorder.warnings.find((w) => w.items?.includes('Remove Empty Folder'))
     expect(report).toBeDefined()
     expect(report.message).toContain('every file')
+    expect(report.message).toContain('delete the empty folder manually')
+    expect(report.message).toContain('does not request elevation')
+    expect(report.items).toContain('Open Folder')
     // Nothing of the user's survived the walk, and the click takes the shell.
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
     expect(recorder.infos.some((m) => m.includes('empty harness folder is gone'))).toBe(true)
+  })
+
+  it('handles the user choosing Open Folder for an emptied shell', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    edges.removeTree = async (root) => {
+      for (const name of readdirSync(root)) rmSync(path.join(root, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) return 'Open Folder'
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    // Opening the locked folder itself would make it a holder again. Reveal
+    // its parent so the user can delete the leftover safely.
+    expect(recorder.openedExternal).toContain(storage)
+    expect(recorder.openedExternal).not.toContain(path.join(storage, 'dsh-home'))
+  })
+
+  it('never recursively deletes files another window creates before Remove Empty Folder is clicked', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    const root = path.join(storage, 'dsh-home')
+    const newcomer = path.join(root, 'keep-me.txt')
+    edges.removeTree = async (folder) => {
+      for (const name of readdirSync(folder)) rmSync(path.join(folder, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) {
+        // Between the report and the click, another window installs here.
+        writeFileSync(newcomer, 'new harness data', 'utf8')
+        return 'Remove Empty Folder'
+      }
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(existsSync(newcomer)).toBe(true)
+    expect(readFileSync(newcomer, 'utf8')).toBe('new harness data')
+    expect(recorder.warnings.some((w) => w.message.includes('no longer empty'))).toBe(true)
+  })
+
+  it('reports an emptied folder that disappeared before Remove Empty Folder is clicked', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    const root = path.join(storage, 'dsh-home')
+    edges.removeTree = async (folder) => {
+      for (const name of readdirSync(folder)) rmSync(path.join(folder, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) {
+        rmSync(root, { recursive: true, force: true })
+        return 'Remove Empty Folder'
+      }
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.errors).toEqual([])
+    expect(recorder.infos.some((m) => m.includes('already gone'))).toBe(true)
   })
 
   it('still reports a real failure with the survivors named when files remain', async () => {
@@ -1514,9 +1650,30 @@ describe('a delete that stopped short', () => {
     expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(false)
     const failure = recorder.errors.find((e) => e.items?.includes('Try Again'))
     expect(failure).toBeDefined()
-    expect(failure.message).toContain('NOT fully uninstalled')
+    expect(failure.message).toContain('only partly uninstalled')
+    expect(failure.message).toContain('We removed what we could')
+    expect(failure.message).toContain('The delete reported:')
+    expect(failure.message).toContain('EPERM')
+    expect(failure.message).toContain('delete the folder manually')
+    expect(failure.message).toContain('does not request elevation')
     expect(failure.message).toContain('.credentials.yaml')
+    expect(failure.items).toContain('Open Folder')
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+
+  it('opens the containing folder for manual cleanup instead of the locked directory', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    recorder.errorReply = 'Open Folder'
+    edges.removeTree = async () => {
+      throw EPERM()
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.openedExternal).toContain(storage)
+    expect(recorder.openedExternal).not.toContain(path.join(storage, 'dsh-home'))
   })
 
   it('finishes on retry even after a prior pass already deleted vllmc (no ENOENT on start.lock)', async () => {
@@ -1602,5 +1759,91 @@ describe('an uninstall that finds nothing to delete', () => {
     mkdirSync(path.join(storage, 'dsh-home', 'vllmc'), { recursive: true })
     await activateHarness(context)
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+})
+
+describe('the dsh version a user pinned by hand', () => {
+  /** The other half of the pair this feature is about: what is on disk, by hand. */
+  function installedDsh(version) {
+    const pkg = path.join(storage, 'dsh-home', 'runtime', 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(pkg, { recursive: true })
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ version }), 'utf8')
+  }
+
+  it('names the mismatch before booting, and starts nothing while it is unanswered', async () => {
+    // Named breakage: `dshVersion` survives an extension update, and the plugin this
+    // build stages declares the exact dsh it was certified against, so dsh refuses to
+    // load it on any other. The harness then comes up with no model catalog and the
+    // only explanation is a line in the log. The mismatch is now a question, asked
+    // before any of that.
+    clearNotices()
+    setInstalled(true)
+    installedDsh('0.2.2-rc.5')
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL], dshVersion: '0.2.2-rc.5' }
+    expect(pinned).not.toBe('0.2.2-rc.5')
+
+    await runCommand('vllm-copilot.harness.start')
+    const warn = recorder.warnings.find((w) => w.message.includes('0.2.2-rc.5'))
+    expect(warn, `nothing named the pinned version: ${JSON.stringify(recorder.warnings)}`).toBeDefined()
+    expect(warn.message).toContain(pinned)
+    expect(warn.items).toEqual([`Use ${pinned}`, 'Start 0.2.2-rc.5 anyway'])
+    // No answer is an answer: the gate sits before the staging and the launch.
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    expect(recorder.configWrites).toEqual([])
+  })
+
+  it('asks nobody anything when the pin is the certified version', async () => {
+    clearNotices()
+    setInstalled(true)
+    installedDsh(pinned)
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL], dshVersion: pinned }
+    await runCommand('vllm-copilot.harness.start')
+    expect(recorder.warnings.find((w) => w.message.includes('pinned to'))).toBeUndefined()
+  })
+
+  it('asks nobody anything about the setting most users never touched', async () => {
+    // The ordinary case, and the one worth pinning: an empty `dshVersion` means the
+    // certified version, so there is no mismatch to ask about, and this window has
+    // to stay as silent as it was before the question existed.
+    clearNotices()
+    setInstalled(true)
+    installedDsh(pinned)
+    await activateHarness(context)
+    clearNotices()
+    recorder.registry = { servers: [SERVER], models: [MODEL] }
+    await runCommand('vllm-copilot.harness.start')
+    expect(recorder.warnings.find((w) => w.message.includes('pinned to'))).toBeUndefined()
+  })
+
+  it('shows which dsh is on disk and which one this build certifies, on the row that fixes it', async () => {
+    // The section carried no harness version at all, so the two numbers a user needs
+    // before clicking Update were only in Show Status or in a download already under
+    // way. They now ride the row that performs the change.
+    clearNotices()
+    setInstalled(true)
+    installedDsh('0.2.2-rc.5')
+    await activateHarness(context)
+    clearNotices()
+
+    const top = await recorder.treeProvider.getChildren()
+    const group = top.find((item) => item.id === 'harness:group:maintenance')
+    expect(group, `no Maintenance group among ${rows().join(', ')}`).toBeDefined()
+    const kids = await recorder.treeProvider.getChildren(group)
+    const update = kids.find((item) => item.command?.command === 'vllm-copilot.harness.installOrUpdate')
+    expect(update, 'no Install or Update row').toBeDefined()
+    expect(update.description).toBe(`dsh 0.2.2-rc.5 installed, ${pinned} certified`)
+
+    // Current, and the row says the one thing that is true instead of a comparison.
+    installedDsh(pinned)
+    recorder.treeProvider.refresh()
+    const same = (await recorder.treeProvider.getChildren(group)).find(
+      (item) => item.command?.command === 'vllm-copilot.harness.installOrUpdate',
+    )
+    expect(same.description).toBe(`dsh ${pinned}`)
   })
 })

@@ -56,7 +56,7 @@ export const PRESET_CONFIG_KEYS: ReadonlySet<string> = new Set<keyof PresetConfi
 /**
  * Public GitHub blob base for viewing preset files in the browser — the
  * clickable/copyable link shown to users. Mirrors the raw fetch base in
- * `src/commands/presetRemote.ts` (raw content vs. rendered blob, same repo+branch+dir).
+ * `src/vscode/commands/presetRemote.ts` (raw content vs. rendered blob, same repo+branch+dir).
  */
 const PRESET_BLOB_BASE = 'https://github.com/fuzzifikation/vLLM-Copilot/blob/main/model-configs';
 

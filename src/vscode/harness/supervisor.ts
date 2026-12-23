@@ -318,13 +318,19 @@ export async function findHarnessProcesses(dshHome: string): Promise<HarnessProc
   }
   const found: HarnessProcess[] = []
   if (isWindows) {
-    // `pid|name` per match: the CIM filter is already scoped to node, and the
-    // name is what lets a caller show a person WHAT it found.
+    // `pid|name` per match: the CIM filter is already scoped to processes that
+    // can only be ours, and the name is what lets a caller show a person WHAT it
+    // found. Not just `node.exe`: since 0.3.0-rc.2 Computer Use is on by default
+    // and its helper is `dsh-cua-windows.exe`, so a node-only filter reports
+    // "nothing names that folder" while a helper still holds a file in it and the
+    // uninstall's delete answers EPERM. Anything whose command line quotes THIS
+    // home and whose image is node or a `dsh-*` helper is ours by construction;
+    // a stranger's process does not run out of our globalStorage tree.
     for (const row of await lines('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name LIKE 'dsh-%.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
     ])) {
       const [pid, name] = row.split('|')
       found.push({ pid: Number.parseInt(pid ?? '', 10), name: (name ?? '').trim() })
@@ -445,6 +451,9 @@ export async function probeHarness(url: string, timeoutMs = 1500): Promise<boole
  * start fails like the harness never reported one. */
 const URL_LINE = /dsh web:\s*(http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/\S*)?)/
 
+/** dsh's own words for a composition that is not the one it was handed. */
+const COMPOSITION_WARNING = /entries did not activate|is incompatible with dsh/
+
 /** The token authenticates the harness UI, so it never goes near a log. */
 export function redactUrl(url: string): string {
   try {
@@ -453,6 +462,37 @@ export function redactUrl(url: string): string {
   } catch {
     return '<unparseable url>'
   }
+}
+
+/**
+ * A dead boot's output is the only answer to "exited before reporting a URL",
+ * and opening the same file with 'w' erased it: every retry destroyed the
+ * evidence the failure message had just promised (measured 2026-12-20, when a
+ * failed restart left nothing behind but one line in the log panel). Rename
+ * the previous boot's log aside before a new spawn truncates it. Best effort:
+ * a survivor still holding the file keeps the old behavior - a fresh
+ * truncation.
+ */
+function rotateBootLog(file: string): void {
+  try {
+    renameSync(file, `${file}.prev`)
+  } catch {
+    /* no previous boot, or something still holds it open */
+  }
+}
+
+/**
+ * Marks the one boot failure a second attempt can honestly fix: the child
+ * died before ever announcing a URL. A boot that hangs instead (the URL
+ * timeout path) is not this, and retrying a 120 s hang would only double the
+ * wait for an honest verdict.
+ */
+interface EarlyBootExitError extends Error {
+  readonly earlyBootExit: true
+}
+
+function isEarlyBootExitError(err: unknown): err is EarlyBootExitError {
+  return err instanceof Error && (err as Partial<EarlyBootExitError>).earlyBootExit === true
 }
 
 export interface SupervisorOptions {
@@ -468,6 +508,13 @@ export interface SupervisorOptions {
    */
   dshVersion: string | (() => string)
   log: SupervisorLog
+  /**
+   * One line the harness said about its own composition that a user can act on: a
+   * plugin that refuses to load, or profile rows that no longer activate. Fired at
+   * most once per boot, because a boot that repeats the warning should repeat it in
+   * the log and not in the window.
+   */
+  onCompositionWarning?(line: string): void
   /** Fired when the process exits without `stop()` having been called. */
   onUnexpectedExit?(info: { code: number | null; signal: string | null }): void
   urlTimeoutMs?: number
@@ -559,9 +606,32 @@ export class Supervisor {
   /**
    * Boot the harness and resolve once it reports its URL. Rejects with the
    * captured stderr tail, which is the only diagnostic a user can act on.
+   *
+   * One automatic second attempt covers the boot that dies beside a dying
+   * predecessor (observed 2026-12-20: a personality-triggered drained restart
+   * spawned while the previous process family was still dying, its child
+   * exited code 1 inside a second, and a manual Start a minute later booted
+   * without complaint). The retry re-runs the pre-spawn sweep, so the second
+   * attempt starts against an empty home, and the dead boot's output survives
+   * under `.prev` names. A second early death rejects with that second boot's
+   * tail; a hang (the timeout path) never retries - doubling a 120 s wait
+   * would only delay the honest verdict.
    */
   async start(): Promise<string> {
     if (this.running && this.url) return this.url
+    try {
+      return await this.boot()
+    } catch (err) {
+      if (!isEarlyBootExitError(err) || this.stopping) throw err
+      const o = this.opts
+      o.log.warn(
+        `the harness died as it booted; sweeping the home and starting it once more (the dead boot's output moves to ${path.join(o.dshHome, 'harness.stdout.log.prev')} and harness.stderr.log.prev)`,
+      )
+      return await this.boot()
+    }
+  }
+
+  private async boot(): Promise<string> {
     const o = this.opts
     mkdirSync(o.dshHome, { recursive: true })
     // Reap before spawn, always: when this window decides to spawn, the pid
@@ -610,6 +680,8 @@ export class Supervisor {
     this.stopTailing = undefined
     const stdoutLog = path.join(o.dshHome, 'harness.stdout.log')
     const stderrLog = path.join(o.dshHome, 'harness.stderr.log')
+    rotateBootLog(stdoutLog)
+    rotateBootLog(stderrLog)
     const stdoutFd = openSync(stdoutLog, 'w')
     let stderrFd: number
     try {
@@ -688,6 +760,7 @@ export class Supervisor {
         clearTimeout(timer)
         reject(err)
       }
+      let compositionWarned = false
       const settle = (line: string, source: 'stdout' | 'stderr'): void => {
         this.tail = `${this.tail}${line}\n`.slice(-8000)
         // Mirror EVERY line at debug: launcher boot chatter, plugin activation
@@ -706,6 +779,16 @@ export class Supervisor {
           return
         }
         if (source === 'stderr' && /\b(error|Error:)\b/.test(line)) o.log.warn(line.trim())
+        // Two sentences dsh says when the composition it was handed is not the one
+        // it expected, both measured in a real boot: `dsh: warning: 2 entries did
+        // not activate` and `Plugin <x> is incompatible with dsh <version>`. Each
+        // one is a plugin or a profile row the user has that silently does nothing,
+        // which is exactly the case a version change produces and the log panel is
+        // the only place it used to appear.
+        if (source === 'stderr' && !compositionWarned && COMPOSITION_WARNING.test(line)) {
+          compositionWarned = true
+          o.onCompositionWarning?.(line.trim())
+        }
       }
       const streamStates = {
         stdout: { file: stdoutLog, offset: 0, buffer: '', decoder: new StringDecoder('utf8') },
@@ -773,7 +856,17 @@ export class Supervisor {
         if (this.stopTailing === stopTailing) this.stopTailing = undefined
         drainLogs(true)
         if (!this.url) {
-          fail(new Error(`harness exited before reporting a URL (code ${info.code}, signal ${info.signal})\n${this.tail.slice(-1500)}`))
+          // Named files, not just the tail: the tail is 1500 characters of a
+          // merged stream and the reason a boot dies routinely sits above the
+          // cut. The retry below preserves this boot's output under .prev.
+          fail(
+            Object.assign(
+              new Error(
+                `harness exited before reporting a URL (code ${info.code}, signal ${info.signal})\n${this.tail.slice(-1500)}\nfull output: ${stdoutLog} / ${stderrLog}`,
+              ),
+              { earlyBootExit: true as const },
+            ),
+          )
         }
       })
       timer = setTimeout(

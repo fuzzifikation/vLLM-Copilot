@@ -1,4 +1,4 @@
-// Step-3.5-Flash (StepFun) — Model configuration
+// Step-3.5-Flash (StepFun) - Model configuration
 // Source: https://huggingface.co/stepfun-ai/Step-3.5-Flash (released 2026-02)
 // Verified against the model card, chat_template.jinja and config.json.
 //
@@ -11,7 +11,7 @@
 // any served variant whose id contains it. The user model entry keeps
 // its exact server model id; the preset does not rename it.
 //
-// ⚠️ THINKING IS ALWAYS ON — the template has NO enable_thinking variable and
+// ⚠️ THINKING IS ALWAYS ON - the template has NO enable_thinking variable and
 // its generation prompt is hardcoded to "assistant\n\n".
 // There is therefore no thinking-off mode. (Same
 // shape as GLM-5.3 and Kimi K3.)
@@ -25,8 +25,6 @@
 // publishes one alias per card recipe: "high" for the default Agent mode, "low"
 // for the colder Chat-Fast sampling. Both are SAMPLING choices, not reasoning
 // rungs; the mapping only makes both recipes reachable from the Agents window.
-//
-// Serving: the card uses `--reasoning-parser step3p5`.
 //
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.
@@ -61,7 +59,7 @@
     },
     // No "none" mapping: this template thinks on every request and cannot be
     // told not to. "high" aliases the default Agent mode and "low" the card's
-    // colder Chat-Fast recipe — sampling choices, not reasoning rungs.
+    // colder Chat-Fast recipe - sampling choices, not reasoning rungs.
     "copilotHarnessMapping": {
       "high": "Agent",
       "low": "Chat-Fast"

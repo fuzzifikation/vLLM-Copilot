@@ -1,14 +1,16 @@
 // Inkling-2-Mini (Thinking Machines Lab): Model configuration
 // Source: https://huggingface.co/thinkingmachines/Inkling-2-Mini (uploaded 2026-11-20)
 // Verified 2026-12-10 against the model card, config.json,
-// generation_config.json, chat_template.jinja and the vLLM recipe. Apache 2.0.
+// generation_config.json, chat_template.jinja. Apache 2.0.
 // 24-layer decoder MoE where the middle 12 layers run three times with shared
 // weights (26.4B total / 3.4B active per token), model_type "inkling2_loop",
 // text + image input, 1M context. Weights ship NVFP4 + MXFP8.
 //
-// NOTE: Substring matching covers this repo only. An "Inkling" model from
-// another generation is not covered, and should not be: the effort ladder below
-// is this template's own map.
+// NOTE: The broad "Inkling-2" pattern covers Inkling-2-Mini and Inkling-2-Small.
+// Re-checked 2026-12-20: both repos publish a byte-identical chat_template.jinja
+// (6,868 bytes, sha256 53a9035f32559457...), so Small uses this same effort ladder.
+// An "Inkling" model from another generation is not covered and should not be: the map
+// below is this template's own.
 //
 // Thinking control: reasoning_effort as a chat-template kwarg. The template
 // maps names to numbers and writes "Thinking effort level: <n>" into a system
@@ -23,14 +25,11 @@
 // the card gives no further sampling advice, so top_p and friends stay at the
 // server's own defaults rather than being invented here.
 //
-// Output budget: the model advertises 1M context, but the vLLM recipe runs
-// 262,144 on H100 and DGX Spark because of the NVFP4/MXFP8 memory layout. A
-// 65,536 default still leaves ~196K input at that ceiling and ~983K on a full
-// 1M server.
+// Output budget: the model advertises 1M context, but the card documents
+// 262,144 as the practical ceiling on H100 and DGX Spark because of the
+// NVFP4/MXFP8 memory layout. A 65,536 default still leaves ~196K input at
+// that ceiling and ~983K on a full 1M window.
 //
-// Serving: vLLM recipe uses --reasoning-parser inkling; tool calling is opt-in
-// via --tool-call-parser inkling. Needs vLLM 0.35+ (nightly at verification).
-// The repo bundles a DSpark draft model for speculative decoding.
 //
 // To apply manually, merge "config" into an existing model entry.
 // Keep that entry's id, server and actual server model ID unchanged.
@@ -42,7 +41,7 @@
   "meta": {
     "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
     "verified": "2026-12-10",
-    "notes": "Inkling-2-Mini (inkling2_loop, looped MoE, multimodal, 1M context, Apache 2.0). chat_template_kwargs reasoning_effort maps none/minimal/low/medium/high/xhigh to 0.0-0.99; template default 0.9 = high. Only temperature 1.0 is official. Serves with --reasoning-parser inkling and opt-in --tool-call-parser inkling."
+    "notes": "Inkling-2-Mini (inkling2_loop, looped MoE, multimodal, 1M context, Apache 2.0). chat_template_kwargs reasoning_effort maps none/minimal/low/medium/high/xhigh to 0.0-0.99; template default 0.9 = high. Only temperature 1.0 is official."
   },
   "config": {
     "displayName": "Inkling-2-Mini",

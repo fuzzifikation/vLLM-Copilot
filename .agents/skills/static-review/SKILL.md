@@ -3,7 +3,7 @@ name: static-review
 description: "Deterministic multi-language code review for Node/TS/JS, Rust, and C++. Auto-detects the repo stack, bootstraps missing free open-source analyzers without touching project manifests, runs them read-only, and returns verified file:line findings."
 ---
 
-<!-- vendored from fuzzifikation/agents @ 08c5c38, synced 2026-12-14. Do not edit here: edit upstream and re-run bin/sync -->
+<!-- vendored from fuzzifikation/agents @ 6fed91e, synced 2026-12-20. Do not edit here: edit upstream and re-run bin/sync -->
 
 # Static review
 

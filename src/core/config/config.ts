@@ -2,7 +2,7 @@
  * Model/server configuration policy: config data types, resolution, defaults,
  * parameter layering, output-budget precedence and supplied-data validation.
  * Pure Node — the VS Code settings read, raw-shape warnings, picker selection
- * and workspace-root resolution live in the host adapter (src/state/config.ts).
+ * and workspace-root resolution live in the host adapter (src/vscode/state/config.ts).
  * The connection primitives (and the ServerType enum) live in serverCore.ts
  * (leaf module) so this module and serverRegistry.ts can share them without an
  * import cycle; consumers import serverCore/serverRegistry directly — this
@@ -570,9 +570,8 @@ export function mergeAuthHeaders(
   return changed ? merged : existing;
 }
 
-// sameHeaders lives in serverCore.ts (re-exported above): header-map equality
-// for no-op detection, shared with the registry and migration without an
-// import cycle.
+// Header-map equality lives in serverCore.ts as sameHeaders(). It is shared
+// with the registry and migration without an import cycle.
 
 /**
  * Validate config VALUES (supplied data) and return warnings for clearly

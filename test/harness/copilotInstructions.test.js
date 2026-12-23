@@ -85,6 +85,17 @@ describe('applyTo matching', () => {
     expect(matchesApplyTo('docs/notes.md', ['src/**/*.ts'])).toBe(false)
   })
 
+  it('anchors a leading slash at the repository root instead of matching nothing', () => {
+    // The target is already root-relative, so the anchor has to drop. With the
+    // slash kept, `path.posix` compared `/src/**` against `src/a.ts` and the file
+    // never activated (measured 2026-12-17).
+    expect(matchesApplyTo('src/a.ts', ['/src/**'])).toBe(true)
+    expect(matchesApplyTo('src/deep/nested/a.ts', ['/src/**'])).toBe(true)
+    expect(matchesApplyTo('packages/app/src/a.ts', ['/src/**'])).toBe(false)
+    expect(matchesApplyTo('README.md', ['/*.md'])).toBe(true)
+    expect(matchesApplyTo('docs/guide.md', ['/*.md'])).toBe(false)
+  })
+
   it('matches case-insensitively, the way core ignores path case', () => {
     expect(matchesApplyTo('SRC/App/Index.TS', ['src/**/*.ts'])).toBe(true)
     expect(matchesApplyTo('src/app/index.ts', ['SRC/**/*.ts'])).toBe(true)
@@ -265,7 +276,10 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
     }
     apply(ctx, config)
     const events = []
-    const agent = {
+    // `let`, and `rebind` below, so one test can run two plugin instances against
+    // one session - the shape the generated profile creates by mounting this child
+    // into every tool-bearing preset.
+    let agent = {
       session: {
         surface: {
           get nodes() {
@@ -274,6 +288,9 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
         },
         eventAt: (seq) => events[seq],
       },
+    }
+    const rebind = (other) => {
+      agent = other
     }
     // What dsh does with the messages an accepted pre-step decision returned.
     const persist = (msg) => events.push({ type: 'user/message', data: msg })
@@ -286,7 +303,7 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
         { name, arguments: { file_path: filePath }, agent, signal: { aborted: false } },
         { isError },
       )
-    return { ctx, agent, events, persist, preStep, toolResult }
+    return { ctx, agent, events, persist, preStep, toolResult, rebind }
   }
 
   function writeRepoRules(repo, home) {
@@ -378,6 +395,61 @@ describe('copilot-instructions Cordis plugin lifecycle', () => {
     // Once delivered, further matching touches stay quiet: emitted means injected.
     toolResult('edit', 'CHANGELOG.md')
     expect((await preStep([], 4)).messages).toHaveLength(0)
+  })
+
+  it('injects a touched rule once when two instances both see the tool result', async () => {
+    // One touched file, seen by every mounted copy: one block. Two patch rows naming
+    // this module import it twice and each registers its own `tools/result` listener
+    // (measured on 0.3.0-rc.4), so the queue of rules waiting for a step is
+    // per-session state and belongs at module scope. Stated honestly: this case is
+    // also caught by reading the transcript when a copy first builds its state, and
+    // the copy that runs second in the same step is caught by dsh threading the
+    // decision into it; the shared queue is what makes the answer independent of the
+    // order the copies happen to run in, instead of a happy accident of vendor
+    // chaining and persistence timing.
+    const repo = makeRepo()
+    const home = makeHome()
+    writeRepoRules(repo, home)
+    const first = harness(repo, { homeDir: home })
+    const second = harness(repo, { homeDir: home })
+    second.rebind(first.agent)
+    const ours = (m) => m.source?.kind === SOURCE_KIND
+
+    const a = await first.preStep([userMsg], 1)
+    first.persist(a.messages[1])
+
+    // One touched file, reported to both copies: one block.
+    first.toolResult('read', path.join(repo, 'notes.md'))
+    second.toolResult('read', path.join(repo, 'notes.md'))
+    const drained = await first.preStep([], 2)
+    const scoped = drained.messages.filter(ours)
+    expect(scoped).toHaveLength(1)
+    expect(scoped[0].content[0].text).toContain('Markdown rule')
+    expect(scoped[0].source.paths).toEqual(['.github/instructions/md.instructions.md'])
+    first.persist(scoped[0])
+    // The second copy has nothing left to say: the file is in the session now, and
+    // it learns that from the shared answer, not from its own history.
+    expect((await second.preStep([], 2)).messages).toHaveLength(0)
+  })
+
+  it('keeps one baseline when a second copy runs the same step without seeing the first', async () => {
+    // Defensive, and named as such: today dsh threads an accepted pre-step decision
+    // into the next listener, so a second copy sees the first one's block and stays
+    // quiet (measured - a two-row boot ships one baseline). The guarantee should not
+    // rest on a vendor's hook-chaining order, so the shared per-session answer holds
+    // it even when the two copies are handed the same step independently.
+    const repo = makeRepo()
+    const home = makeHome()
+    writeRepoRules(repo, home)
+    const first = harness(repo, { homeDir: home })
+    const second = harness(repo, { homeDir: home })
+    second.rebind(first.agent)
+    const ours = (m) => m.source?.kind === SOURCE_KIND
+
+    const a = await first.preStep([userMsg], 1)
+    expect(a.messages.filter(ours)).toHaveLength(1)
+    const b = await second.preStep([userMsg], 1)
+    expect(b.messages.filter(ours)).toHaveLength(0)
   })
 
   it('keeps queued scoped files pending across a rejected pre-step and delivers them when accepted', async () => {

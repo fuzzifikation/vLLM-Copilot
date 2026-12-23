@@ -26,6 +26,9 @@ const STOPPED_TOP_IDS = [
   'vllm-copilot.harness.open',
   'vllm-copilot.harness.openInBrowser',
   'vllm-copilot.harness.start',
+  // Last of the daily rows, never above the lifecycle: it is the page a new user
+  // reaches for when the harness works and they do not know what it can do.
+  'vllm-copilot.harness.firstSteps',
 ] as const;
 
 const RUNNING_TOP_IDS = [
@@ -34,6 +37,7 @@ const RUNNING_TOP_IDS = [
   'vllm-copilot.harness.openInBrowser',
   'vllm-copilot.harness.restart',
   'vllm-copilot.harness.stop',
+  'vllm-copilot.harness.firstSteps',
 ] as const;
 
 /** Top-level action pinned at the very bottom of the installed section for visibility. */
@@ -95,6 +99,7 @@ const GROUPS: readonly GroupSpec[] = [
 
 const MAINTENANCE_GROUP_ID = 'harness:group:maintenance';
 const UNINSTALL_ID = 'vllm-copilot.harness.uninstall';
+const INSTALL_OR_UPDATE_ID = 'vllm-copilot.harness.installOrUpdate';
 
 /** Short sidebar labels (the manifest keeps full "Harness" titles for the Command Palette). */
 const SIDEBAR_META: Record<string, { label?: string; description?: string; icon: string }> = {
@@ -107,6 +112,7 @@ const SIDEBAR_META: Record<string, { label?: string; description?: string; icon:
   'vllm-copilot.harness.setPersonality': { label: 'Set Personality\u2026', icon: 'person' },
   'vllm-copilot.harness.toggleRecording': { label: 'Toggle Prompt Recording', icon: 'record' },
   'vllm-copilot.harness.openRecording': { label: 'Open Recording', icon: 'output' },
+  'vllm-copilot.harness.firstSteps': { label: 'First Steps', icon: 'rocket' },
   'vllm-copilot.harness.addCopilotModels': { label: 'Add GitHub Copilot Models\u2026', icon: 'github' },
   'vllm-copilot.harness.showLogs': { label: 'Show Logs', icon: 'output' },
   'vllm-copilot.harness.report': { label: 'Show Status', icon: 'report' },
@@ -125,12 +131,14 @@ const PITCH = [
 ].join('\n\n');
 
 /**
- * What the install row is actually promising: a probe, then one download. The
- * version is the certified Node floor in `dsh/dsh.json`, and the activation spec
- * compares this sentence against that file, so a new pin cannot leave it behind.
+ * What the install row promises: a probe, then one download. The probe names the
+ * tools it needs and no version of them, so this sentence names no version
+ * either (owner ruling 2026-12-17: never over-guard). The activation spec
+ * compares this sentence against `dsh/dsh.json`, which is how a number that
+ * drifted out of the gate would get caught still promising something.
  */
 const INSTALL_TOOLTIP =
-  'Checks that a model is configured and that Node.js 24.9.0 or newer, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
+  'Checks that a model is configured and that Node.js, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
 
 interface ManifestCommand {
   id: string;
@@ -147,11 +155,15 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
    * @param isInstalled whether the harness runtime is on disk; the section is
    * the pitch until it is, the control panel after.
    * @param isRunning whether this window currently owns or borrows a live harness.
+   * @param describeUpdate the description for the Install or Update row: what dsh
+   * version is on disk against what this build certifies. Undefined when nothing is
+   * installed, where the row is an install and has nothing to compare.
    */
   constructor(
     private readonly extension: vscode.Extension<unknown>,
     private readonly isInstalled: () => boolean,
     private readonly isRunning: () => boolean = () => false,
+    private readonly describeUpdate: () => string | undefined = () => undefined,
   ) {
     // The feedback row sits among the harness rows, but an external link needs
     // env.openExternal and no shipped workbench command promises that for an
@@ -204,6 +216,12 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     const meta = SIDEBAR_META[entry.id];
     const row = new vscode.TreeItem(meta?.label ?? entry.title, vscode.TreeItemCollapsibleState.None);
     if (meta?.description) row.description = meta.description;
+    if (entry.id === INSTALL_OR_UPDATE_ID) {
+      // This row is the update affordance, so it carries the two versions the click
+      // moves between. Every other row keeps its static label.
+      const versions = this.describeUpdate();
+      if (versions) row.description = versions;
+    }
     row.iconPath = new vscode.ThemeIcon(meta?.icon ?? 'run');
     row.tooltip = new vscode.MarkdownString(
       entry.id === FEEDBACK_COMMAND
@@ -265,7 +283,19 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         row.command = { command, title: label };
         return row;
       });
-      return [pitch, install, ...promptRows];
+      // The same page the installed sidebar offers, reachable before anything is
+      // installed: it answers "what am I about to install" honestly, including
+      // that web search stays off by design until the user turns it on.
+      const firstStepsRow = (): vscode.TreeItem => {
+        const row = new vscode.TreeItem('First Steps…', vscode.TreeItemCollapsibleState.None);
+        row.iconPath = new vscode.ThemeIcon('rocket');
+        row.tooltip = new vscode.MarkdownString(
+          'What the harness is and where its privacy switches live, including how to turn web search on when you want it. Opens a Markdown page; installs nothing and starts nothing.',
+        );
+        row.command = { command: 'vllm-copilot.harness.firstSteps', title: 'Show Harness First Steps' };
+        return row;
+      };
+      return [pitch, install, firstStepsRow(), ...promptRows];
     }
 
     const byId = this.readManifestCommands();

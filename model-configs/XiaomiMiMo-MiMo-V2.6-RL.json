@@ -2,13 +2,12 @@
 // Sources: https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL
 //          https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL
 // Verified 2026-09-22 against both model cards, both chat templates and
-// the vLLM MiMo-V2.5 recipe (the V2.6 cards point at it).
+// the MiMo-V2.5 documentation the V2.6 cards point at.
 //
 // ONE FILE FOR BOTH IS DELIBERATE. Pro-RL (1.02T/42B) and Flash-RL (309B/15B)
 // differ only in backbone size. Everything this config expresses is identical:
 // same family (mimo_v2), same chat template (byte-identical enable_thinking
-// clause in both repos), 1,048,576-token native context on both, same serve
-// flags (--reasoning-parser mimo --tool-call-parser mimo), same recommended
+// clause in both repos), 1,048,576-token native context on both, same
 // sampling (temp=1.0, top_p=0.95 - also in generation_config.json). A second
 // file would be a copy-paste twin waiting to drift. Do not split unless a
 // future variant changes thinking semantics.
@@ -27,14 +26,13 @@
 // also land on this preset, deliberately. Primary sources agree with the RL
 // checkpoints: the MOPD chat_template.jinja is the RL template minus one
 // blank line (identical enable_thinking clause), the MOPD card names the same
-// serve flags (--reasoning-parser mimo --tool-call-parser mimo) and the same
 // sampling (temp=1.0, top_p=0.95, matching its generation_config.json), and
 // both are 1M-context MiMoV2ForCausalLM.
 //
 // THINKING IS BINARY. The template only knows enable_thinking: true/false.
 // With false it pre-fills an empty  block so the model skips reasoning;
-// with true (or omitted) the model emits its own reasoning, extracted by the
-// server's "mimo" reasoning parser. There is NO reasoning_effort and NO
+// with true (or omitted) the model emits its own reasoning, separated from
+// the answer on the way back. There is NO reasoning_effort and NO
 // low/high/max ladder in this family - any such mode would be fiction.
 //
 // Modalities: both are omnimodal (text/image/video/audio). The extension
@@ -54,7 +52,7 @@
   "meta": {
     "source": "https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL",
     "verified": "2026-11-06",
-    "notes": "One preset for the V2.6 RL and MOPD checkpoints (identical template, parsers, sampling, 1M context). Binary thinking via enable_thinking - no effort levels. temp=1.0, top_p=0.95. Matches all quantized variants."
+    "notes": "One preset for the V2.6 RL and MOPD checkpoints (identical template and sampling, 1M context). Binary thinking via enable_thinking - no effort levels. temp=1.0, top_p=0.95. Matches all quantized variants."
   },
   "config": {
     "displayName": "MiMo-V2.6",

@@ -31,7 +31,7 @@
  *   node scripts/check-copilot-rules.mjs <capture.json>  # any capture file
  *   node scripts/check-copilot-rules.mjs --persona prompt-replacements/prompt-replacements-sarcastic-robot.json
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copilotPromptWording, MARKER_HINT } from './copilot-prompt-wording.mjs';
@@ -59,9 +59,19 @@ const entries = (() => {
   const raw = JSON.parse(readFileSync(capturePath, 'utf8'));
   return Array.isArray(raw) ? raw : [raw];
 })();
+/** When the evidence was gathered, on every line this audit speaks. The capture is
+ *  a file in `.vllm`, so it outlives the prompt it describes and Microsoft rewrites
+ *  that prompt on its own schedule: a verdict with no date reads as "the prompt
+ *  today", and a reader who does not know the capture predates the wording change
+ *  chases drift that already stopped existing (cost an hour of a developer's
+ *  attention on 2026-12-17). The date is the fact; setting an age at which the
+ *  audit stops being worth anything is a guess this repo does not get to make. */
+const capturedAt = statSync(capturePath).mtimeMs;
+const capturedDaysAgo = Math.max(0, Math.round((Date.now() - capturedAt) / 86_400_000));
+const capturedOn = `${new Date(capturedAt).toISOString().slice(0, 10)}${capturedDaysAgo === 0 ? ' (today)' : ` (${capturedDaysAgo} days ago)`}`;
 const copilotEntries = entries.filter(e => copilotPromptWording(e.receivedContent));
 if (copilotEntries.length === 0) {
-  console.log(`No harness (Agents-window) prompt in ${path.relative(ROOT, capturePath)} — ${entries.length} other system message(s) seen.`);
+  console.log(`No harness (Agents-window) prompt in ${path.relative(ROOT, capturePath)}, captured ${capturedOn} — ${entries.length} other system message(s) seen.`);
   console.log(`Matched on: ${MARKER_HINT}`);
   console.log('Nothing to check: capture an Agents-window turn first. This is NOT a pass.');
   process.exit(0);
@@ -117,7 +127,7 @@ const report = (rules, { strictMode }) => {
   }
 };
 
-console.log(`[Copilot-harness rule audit] ${copilotEntries.length} harness message(s) from ${path.relative(ROOT, capturePath)} — wording: "${gen}"`);
+console.log(`[Copilot-harness rule audit] ${copilotEntries.length} harness message(s) from ${path.relative(ROOT, capturePath)}, captured ${capturedOn} — wording: "${gen}"`);
 console.log('Common Copilot-harness rules:');
 report(commonCopilot, { strictMode: strict });
 console.log(`Persona Copilot-harness rules${strict ? ` (${personaBase}, strict)` : ' (all personas, advisory)'}:`);

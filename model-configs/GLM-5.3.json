@@ -1,8 +1,8 @@
-// GLM-5.3 (Z.ai, full model) — Model configuration
-// Source: https://huggingface.co/zai-org/GLM-5.3 + vLLM recipe
-// (recipes.vllm.ai/zai-org/GLM-5.3). Verified 2026-08-30.
+// GLM-5.3 (Z.ai, full model) - Model configuration
+// Source: https://huggingface.co/zai-org/GLM-5.3
+// Verified 2026-08-30.
 //
-// NOT the same model as GLM-5.3-Flash — different base architecture:
+// NOT the same model as GLM-5.3-Flash - different base architecture:
 // the full model reuses the GLM-5.2 base (model_type "glm_moe_dsa",
 // 743B total / 39B active MoE); the card says every gain comes from
 // post-training. Flash is the separate "glm5_next" architecture and has
@@ -11,22 +11,22 @@
 // everything else ("GLM-5.3", "GLM-5.3-FP8", ...) lands here.
 //
 // TEXT-ONLY: unlike Flash (natively multimodal), the full GLM-5.3 has no
-// image/video input — do not add imageInput without card evidence.
-// 1,048,576-token native context — NO YaRN-style extension needed.
+// image/video input - do not add imageInput without card evidence.
+// 1,048,576-token native context - NO YaRN-style extension needed.
 // Default checkpoint is FP8 (server-side detail, irrelevant here).
 //
 // NOTE: These params work for ANY quantization variant. Preset matching is
 // substring-based, so this preset also matches "GLM-5.3-FP8". The
 // user model entry keeps its exact server model id.
 //
-// ⚠️ THINKING IS ALWAYS ON — the chat template opens a  block
+// ⚠️ THINKING IS ALWAYS ON - the chat template opens a  block
 // unconditionally. There is no thinking-off mode for this model (unlike
 // GLM-5.2, which has enable_thinking:false). Reasoning depth is controlled
 // ONLY through `reasoning_effort`.
 //
-// Reasoning effort (vLLM recipe + card — identical semantics to Flash):
+// Reasoning effort (card - identical semantics to Flash):
 //   - low | high | max. Template resolves to "max" unless reasoning_effort is
-//     explicitly "low" or "high" — any other value falls back to "max".
+//     explicitly "low" or "high" - any other value falls back to "max".
 //   - Card: keep the default "max" for benchmark/leaderboard reproduction.
 //   - `clear_thinking` (chat_template_kwargs): defaults to false; the card
 //     says to pass clear_thinking=true for chat scenarios (strips historical
@@ -37,7 +37,7 @@
 //
 // Token budgets (1,048,576 native context):
 //   - Card agent benchmarks generate up to 128,000–163,840 tokens, so the
-//     ladder tops at 131,072 — at full 1M server context that still leaves
+//     ladder tops at 131,072 - at full 1M server context that still leaves
 //     ~917K input. On smaller serve windows (e.g. 262K) pick 65536 or lower
 //     in the Output Length dropdown to keep input headroom.
 //   - input = context − max_tokens, so output budgets here never starve input.
