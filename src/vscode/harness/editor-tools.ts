@@ -34,6 +34,22 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n[... clipped, ${text.length - max} more characters]` : text
 }
 
+/**
+ * Resolves when the turn that asked for a tool is cancelled, the same shape
+ * `runInEditorTerminal` races on. A prompt already on screen cannot be recalled
+ * from code (VS Code offers no API for it), so a cancelled turn settles the tool
+ * and leaves the stale prompt to the user rather than holding the turn open for
+ * an answer that would reach a dead socket.
+ */
+const CANCELLED = Symbol('cancelled')
+
+function cancelled(signal: AbortSignal): Promise<typeof CANCELLED> {
+  return new Promise<typeof CANCELLED>((resolve) => {
+    if (signal.aborted) resolve(CANCELLED)
+    else signal.addEventListener('abort', () => resolve(CANCELLED), { once: true })
+  })
+}
+
 /** Resolves a model-supplied path against the first workspace folder. */
 function resolveEditorPath(p: string): string {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
@@ -464,11 +480,13 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
           required: ['message'],
           additionalProperties: false,
         },
-        run: async (args) => {
+        run: async (args, signal) => {
           const message = typeof args.message === 'string' ? args.message.trim() : ''
           if (!message) throw new Error('message is required')
+          if (signal.aborted) throw new Error('the turn ended before this notification was shown')
           const buttons = Array.isArray(args.buttons) ? args.buttons.filter((b): b is string => typeof b === 'string').slice(0, 3) : []
-          const picked = await vscode.window.showInformationMessage(message, ...buttons)
+          const picked = await Promise.race([vscode.window.showInformationMessage(message, ...buttons), cancelled(signal)])
+          if (picked === CANCELLED) throw new Error('the turn ended while this notification was still on screen; the user may still see it, and their click reaches no one')
           return { text: picked ? `the user clicked: ${picked}` : 'the notification expired or was dismissed without a choice.' }
         },
       },
@@ -486,13 +504,21 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
           required: ['question'],
           additionalProperties: false,
         },
-        run: async (args) => {
+        run: async (args, signal) => {
           const question = typeof args.question === 'string' ? args.question.trim() : ''
           if (!question) throw new Error('question is required')
+          if (signal.aborted) throw new Error('the turn ended before this question was shown')
           const options = Array.isArray(args.options) ? args.options.filter((o): o is string => typeof o === 'string').slice(0, 10) : []
-          const answer = options.length
-            ? await vscode.window.showQuickPick(options, { title: 'The harness asks', placeHolder: question, ignoreFocusOut: true })
-            : await vscode.window.showInputBox({ title: 'The harness asks', prompt: question, password: args.secret === true, ignoreFocusOut: true })
+          const prompt = options.length
+            ? vscode.window.showQuickPick(options, { title: 'The harness asks', placeHolder: question, ignoreFocusOut: true })
+            : vscode.window.showInputBox({ title: 'The harness asks', prompt: question, password: args.secret === true, ignoreFocusOut: true })
+          const answer = await Promise.race([prompt, cancelled(signal)])
+          if (answer === CANCELLED) {
+            // The box stays on screen until the user dismisses it: no API recalls
+            // it, and an input that outlived its turn must not answer into a
+            // socket the harness already closed.
+            throw new Error('the turn ended while this question was open in the editor; the user may still see it, and their answer reaches no one')
+          }
           if (answer === undefined) {
             return { text: 'the user dismissed the question without answering. State your assumption and proceed; do not fire the same question again.', isError: true }
           }

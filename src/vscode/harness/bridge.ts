@@ -4,8 +4,10 @@
  *
  * Order matters and is not arbitrary. Staging must precede `dsh plugin add`
  * (the profile installs the staged directory), the profile must precede
- * `--dump-config` (the dump is the composed tree of that profile), and the dump
- * must precede the overlay (every emitted row id is verified against it). The
+ * `--dump-default-config` (the dump is the profile's bundle layers without
+ * `cordis.patch.yml`, so our own previous fence never echoes stale preset rows
+ * back into the next prepare), and the dump must precede the overlay (every
+ * emitted row id is verified against it). The
  * snapshot is written last-but-one so a failed prepare never leaves the harness
  * pointing at half-updated config, and the stale-pid reap happens immediately
  * before spawn so exactly one instance can hold the port.
@@ -497,10 +499,15 @@ export class Bridge {
    */
   private async buildOverlay(runtime: DshRuntime): Promise<OverlayModule & { disabled: number }> {
     const overlay = await loadOverlay(this.deps.extensionRoot)
+    // Read the profile's bundle layers without `cordis.patch.yml` (and without
+    // our own previous generated fence). Using `--dump-config` echoed our stale
+    // preset snapshots back into the next prepare, freezing upstream preset
+    // updates across DSH upgrades. `decideDefaultModel` below still reads the
+    // real `cordis.patch.yml` and home patch directly.
     const dump = (await requireDsh({
       binPath: runtime.binPath,
       dshHome: this.deps.paths.root,
-      args: ['--profile', 'vllmc', '--dump-config'],
+      args: ['--profile', 'vllmc', '--dump-default-config'],
       timeoutMs: 300_000,
     })).stdout
     const snapshot = this.readSnapshotDefault()
@@ -545,15 +552,14 @@ export class Bridge {
       stateDefaultModel: owned.action !== 'leave',
       ...(owned.action === 'echo' ? { defaultModelRow: owned.lines } : {}),
       // Restated preset children must name packages THIS runtime holds. The
-      // mount feeds its own previous output back through the dump, so a child
-      // a runtime swap removed would echo forever - and since 0.3 validates
-      // every preset child at session creation, one dead name kills every New
-      // Session with `agent-preset/invalid: ... never started`. The measured
-      // 0.2-to-0.3 incident: `tool-office`, replaced upstream by `office-kit`.
+      // bridge reads `--dump-default-config`, so our own previous fence no
+      // longer echoes back, and this filter still catches any bundle-side
+      // child whose package is absent from the installed runtime (since 0.3
+      // validates every preset child at session creation; incident:
+      // `tool-office` replaced upstream by `office-kit`).
       isInstalled: (name) => installed.has(name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]),
-      // The dump carries whatever thinking level the user last picked for
-      // whatever model the harness aimed at then. The row is about to name THIS
-      // model, so only this model's own modes may travel into it.
+      // When the bridge owns `agent-default-model`, keep any thinking level
+      // carried by the bundle default only if this snapshot model offers it.
       ...(snapshot.efforts.length ? { efforts: snapshot.efforts } : {}),
       mountEditorTools,
     })

@@ -592,8 +592,13 @@ export async function activateHarness(
   // higher number sits further left, so this pill and the chip form one readable
   // pair, harness first. On the left end this item read as editor furniture
   // beside the remote indicator, and a tok/s number at each end of the bar read
-  // as the same number twice.
-  const status = vscode.window.createStatusBarItem('vllm-copilot.harness', vscode.StatusBarAlignment.Right, 91)
+  // as the same number twice. The id is the pill's own, never the sidebar
+  // section's: VS Code stamps it onto the item's DOM element and keys a user's
+  // Hide from Configure Status Bar choice to that exact string, so sharing
+  // `vllm-copilot.harness` with `createTreeView` gave one id to two elements.
+  // This rename costs anyone who hid the pill under the old string their hidden
+  // state, which they can set again; the id is stable from here.
+  const status = vscode.window.createStatusBarItem('vllm-copilot.harnessPill', vscode.StatusBarAlignment.Right, 91)
   // The label the status-bar customize list and a screen reader show; the text
   // itself is a glyph plus a number, which names nothing.
   status.name = 'DeepSeek Harness'
@@ -889,17 +894,21 @@ export async function activateHarness(
   let lastTreeRunning = false
 
   /**
-   * The harness address for anything this window shows the user, origin only.
-   * The URL's query IS the UI token, so this is the redaction every pill state
-   * goes through; the old pill printed its own `?<token redacted>` scar
-   * instead, next to a URL nobody could click anyway.
+   * The harness address for anything this window shows the user: host and port,
+   * nothing else. The URL's query IS the UI token, so this is the redaction every
+   * pill state goes through; the old pill printed its own `?<token redacted>` scar
+   * instead, next to a URL nobody could click anyway. `URL.host` is the whole
+   * sentence, which is why an announced path cannot leak through here the way a
+   * strip of suffixes could.
    */
   function harnessAddress(): string | undefined {
     const url = bridge.supervisor.url
     if (!url) return undefined
-    // Host and port only: the query goes because it IS the token, and the scheme
-    // goes because every character here is width the panel has to pay for.
-    return url.replace(/\?.*$/, '').replace(/^https?:\/\//, '').replace(/\/$/, '')
+    try {
+      return new URL(url).host
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -1394,12 +1403,23 @@ export async function activateHarness(
    */
   let pendingRestart: NodeJS.Timeout | undefined
   function scheduleRestart(reason: string): void {
+    // A retry re-arms in the SAME stored slot as the debounce, never in a
+    // discarded handle: Stop and the activation disposer clear `pendingRestart`,
+    // so a window that lost the right to restart can actually be cancelled.
+    const retry = (): void => {
+      if (pendingRestart) clearTimeout(pendingRestart)
+      pendingRestart = setTimeout(() => {
+        pendingRestart = undefined
+        scheduleRestart(reason)
+      }, RESTART_DEBOUNCE_MS)
+      pendingRestart.unref?.()
+    }
     if (!bridge.supervisor.running) {
       // A boot in flight reads its settings at prepare time; a change landing
       // mid-start would otherwise be swallowed until the NEXT edit, leaving a
       // harness built from stale config proudly running. Re-check after the
       // debounce until the boot settles; a failed start ends the loop.
-      if (starting) setTimeout(() => scheduleRestart(reason), RESTART_DEBOUNCE_MS).unref?.()
+      if (starting) retry()
       return
     }
     if (pendingRestart) clearTimeout(pendingRestart)
@@ -1419,7 +1439,7 @@ export async function activateHarness(
         // asked again once it settles, so the edit is not dropped.
         if (!bridge.supervisor.running) return
         if (starting) {
-          setTimeout(() => scheduleRestart(reason), RESTART_DEBOUNCE_MS).unref?.()
+          retry()
           return
         }
         logger.info(`restarting the harness: ${reason}`)
@@ -1439,7 +1459,7 @@ export async function activateHarness(
           // was draining owns the lifecycle now.
           if (!bridge.supervisor.running) return
           if (starting) {
-            setTimeout(() => scheduleRestart(reason), RESTART_DEBOUNCE_MS).unref?.()
+            retry()
             return
           }
           // A restart reissues port and token, so the open tab just became a

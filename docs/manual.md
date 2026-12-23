@@ -90,6 +90,7 @@ The [Configuration Reference commands](configuration-reference.md#commands) list
 - Stalled streams or long model loads: review initialResponseTimeoutMs and streamInactivityTimeout in the [model fields](configuration-reference.md#model-entry-fields).
 - Empty, reasoning-only, or truncated output: check [Auto-Continue](auto-continue.md), the model's output budget, and the server log. Visible output that ends without a finish reason now produces an explicit incomplete-response warning and is not replayed automatically.
 - Free OpenRouter routes that feel slow are commonly rate-limited. Use Test & Refresh to distinguish an accepted key from an authentication failure.
+- A plugin install inside the harness refuses with `ERR_PNPM_UNEXPECTED_STORE`: pnpm will not modify a package tree another major of it built, and the harness profile is such a tree. Reload the window and start the harness once, then install again; that start compares the pnpm on PATH with the one that built the profile's tree and recreates the tree on the store the current pnpm uses. The comparison is asked once per window, so a pnpm upgraded in a terminal reaches an open window through the reload, not through a harness restart.
 
 ## Maintainer documents
 

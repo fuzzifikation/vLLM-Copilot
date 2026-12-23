@@ -289,17 +289,22 @@ export type HarnessProcess = { pid: number; name: string }
  * the holders must never be allowed to conclude they are gone.
  */
 export async function findHarnessProcesses(dshHome: string): Promise<HarnessProcess[]> {
-  // The path travels through a shell command line, so only plainly safe
-  // characters may pass; anything exotic skips the query rather than risk
-  // injecting into somebody else's process list.
-  if (!/^[\w .:\\/-]{4,}$/.test(dshHome)) return []
+  // The home no longer travels inside a command line (see the Windows query
+  // below), so a username carrying an apostrophe or any non-ASCII character gets a
+  // real scan again. The old character class made this query AND the detached
+  // sweep answer "nothing names that folder" for those users, which is a lie with
+  // teeth: the zombie sweep silently did nothing on every restart.
+  // The floor stays because an empty pattern is not "no match": a zero-length
+  // substring is contained in every command line, and a scan that answered "every
+  // node process on this machine" would hand an uninstall a kill list.
+  if (dshHome.length < 4 || /[\u0000\r\n]/.test(dshHome)) return []
   // One door for every query here: best effort means a missing tool or a hung
   // helper answers "no lines", never an exception and never a wait.
-  const lines = async (file: string, args: string[]): Promise<string[]> => {
+  const lines = async (file: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string[]> => {
     const text = await new Promise<string>((resolve) => {
       let child: ReturnType<typeof spawn>
       try {
-        child = spawn(file, args, { windowsHide: true })
+        child = spawn(file, args, { windowsHide: true, ...(env ? { env } : {}) })
       } catch {
         resolve('')
         return
@@ -330,8 +335,8 @@ export async function findHarnessProcesses(dshHome: string): Promise<HarnessProc
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name LIKE 'dsh-%.exe'" | Where-Object { $_.CommandLine -like '*${dshHome}*' } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`,
-    ])) {
+      '$h = $env:VLLMC_DSH_HOME; Get-CimInstance Win32_Process -Filter "Name=\'node.exe\' OR Name LIKE \'dsh-%.exe\'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($h, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }',
+    ], { ...process.env, VLLMC_DSH_HOME: dshHome })) {
       const [pid, name] = row.split('|')
       found.push({ pid: Number.parseInt(pid ?? '', 10), name: (name ?? '').trim() })
     }

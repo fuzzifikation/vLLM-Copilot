@@ -1,14 +1,15 @@
 /**
  * Single source of truth for the bridge's dsh overlay. Consumed by
- * `scripts/generate-overlay.mjs` (CLI, plain node, no build) and by the
- * extension at runtime (dynamic import off `context.extensionPath`). Both must
- * agree on which rows are privacy rows and how the default-model row is
+ * `scripts/harness/generate-overlay.mjs` (CLI, plain node, no build) and by
+ * the extension at runtime (dynamic import off `context.extensionPath`). Both
+ * must agree on which rows are privacy rows and how the default-model row is
  * rewritten, so there is exactly one copy of that list, here.
  *
- * Input is `dsh --dump-config` output. Every emitted row id is checked against
- * the composed tree: dsh's semver is decorative, so a vanished or renamed row
- * must fail loudly rather than compose a profile that quietly keeps phoning
- * home or points at the wrong provider.
+ * Input is `dsh --dump-default-config` output from `bridge.ts` (or a fresh
+ * profile's `--dump-config` in the CLI rails). Every emitted row id is checked
+ * against the composed tree: dsh's semver is decorative, so a vanished or
+ * renamed row must fail loudly rather than compose a profile that quietly keeps
+ * phoning home or points at the wrong provider.
  *
  * Patch semantics (certified against 0.2.0-rc.2): an override entry replaces
  * the WHOLE `config` of the targeted row. Restating `agent-default-model`
@@ -174,8 +175,9 @@ function restateDefaultModelEffort(carried, efforts) {
  * could not be saved" for as long as this extension exists). The row config
  * is a legitimate patch target, so the bridge states the acknowledgement the
  * owner ruled to give: the notice stops rendering instead of nagging behind a
- * button that cannot work. Bump `version` together with the dsh pin whenever
- * upstream bumps their notice constant, or the notice reappears.
+ * button that cannot work. Re-verified `'2026-09-28.1'` in `0.3.0-rc.4`
+ * (`dsh-client-ui-settings-models/lib/client.js`). Bump or drop this row
+ * whenever a pin bump updates or fixes that notice constant.
  */
 export const WELCOME_NOTICE_ROW = 'ui-settings-general'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
@@ -200,17 +202,25 @@ export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
  * address that rotates with the window belongs in the phonebook, not in a
  * profile a running harness reloads.
  *
- * Every tool-bearing preset is listed, not just `standard`: the Web GUI
- * defaults its sessions to the `ptc` preset (live incident 2026-11-07: a GUI
- * session on `preset-ptc` saw zero editor tools while the overlay logged a
- * successful mount on its one preset). `preset-cordis` authors presets and
- * must be able to test the editor surface it composes. `preset-minimal` is
- * deliberately read-only-by-design and stays unmounted. `preset-chat` arrives
- * with 0.3.0 and is the ordinary conversation mode, so its users get the same
- * editor surface as everyone else; upstream's own declaration of it limits the
- * model's tools to search and fetch, which is their choice about what the model
- * may call and does not remove what our children mount. Absent rows skip
- * gracefully, so a composition without the web-app presets is unaffected.
+ * Upstream ships five presets and this list holds four; `preset-minimal` is the
+ * one left out. The shipped `agent-preset-registry` row defaults sessions to
+ * `standard`, so the other ids are modes a user picks, each with its own reason
+ * to carry the mount: `preset-ptc` earns its entry from a live incident on
+ * 2026-11-07, where a GUI session on that preset saw zero editor tools while the
+ * overlay logged a successful mount on its one preset; `preset-cordis` authors
+ * presets and must be able to test the editor surface it composes; `preset-chat`
+ * arrives with 0.3.0 and is the ordinary conversation mode, so its users get the
+ * same editor surface as everyone else, and upstream's declaration of it limits
+ * the model's tools to search and fetch, which is their choice about what the
+ * model may call and does not remove what our children mount.
+ *
+ * Leaving `preset-minimal` out is a placement choice, not a safety property:
+ * that preset is not read-only. Its filesystem tool has read, write and edit
+ * off, but it mounts a persistent shell, bash off Windows and pwsh on it, so
+ * commands run there and our mount would offer an editor surface, not execution
+ * the mode already lacks. Whether that mode should carry the surface is an open
+ * call, and adding the id is one line. Absent rows skip gracefully, so a
+ * composition without the web-app presets is unaffected.
  */
 export const TOOL_PRESET_ROWS = ['preset-standard', 'preset-ptc', 'preset-cordis', 'preset-chat']
 
@@ -268,13 +278,11 @@ export function stripManagedChildLines(cfgLines) {
 /**
  * Drop preset child entries whose `name:` names a package nothing installs.
  *
- * This is the echo-loop cure, and the loop is the reason it must exist: the
- * mount restates each preset's whole child list from `--dump-config`, the dump
- * composes the profile's own patch, and the patch carries the previous
- * generation's restatement. A child therefore survives every regeneration by
- * quoting itself, long after the runtime swap removed its package. That is not
- * cosmetic: dsh 0.3 validates every preset child at session creation, so one
- * dead name (`tool-office`, removed in 0.3 in favour of `office-kit`) makes
+ * This guards against a preset child whose package is absent from the current
+ * runtime (either from a caller passing a `--dump-config` capture that echoed a
+ * previous mount, or from a bundle layer naming an uninstalled package). That
+ * is not cosmetic: dsh 0.3 validates every preset child at session creation, so
+ * one dead name (`tool-office`, removed in 0.3 in favour of `office-kit`) makes
  * every New Session die with `agent-preset/invalid: ... never started` while
  * the harness itself boots happily. The measured incident, 2026-12-19.
  *
@@ -482,7 +490,8 @@ export function rowConfigLines(dumpText, rowId) {
  * privacy row is present (composition drifted), or when the default-model row
  * is missing (we could not aim the agent, which is the whole point).
  *
- * @param dumpText `--dump-config` output
+ * @param dumpText `--dump-default-config` output from the bridge (or a fresh
+ *   profile's `--dump-config` output from the CLI rails)
  * @param opts.provider route provider id (default the bridge's `vllmc`)
  * @param opts.model snapshot model id to aim the agent at
  * @param opts.efforts the thinking levels `opts.model` offers (its mode names);
@@ -494,9 +503,8 @@ export function rowConfigLines(dumpText, rowId) {
  *   (rails, headless prepares). The child finds its window in the editor
  *   phonebook at runtime, so no address and no token is ever written here.
  * @param opts.isInstalled full package name -> installed truth (see
- *   `dropUnresolvableChildLines`); omit only where the profile is always fresh
- *   against the current runtime (the rails' scratch homes), because without it
- *   a preset child removed by a runtime swap echoes through every regenerate.
+ *   `dropUnresolvableChildLines`); omit only where the caller knows every
+ *   declared preset child resolves against the current runtime.
  * @param opts.stateDefaultModel whether this compose owns the `agent-default-model`
  *   row: true (the default, and what the rails get) aims the harness at `model`;
  *   false leaves the row to the profile's own rows, which is what the user set in
@@ -518,10 +526,10 @@ export function rowConfigLines(dumpText, rowId) {
  */
 export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mountEditorTools, isInstalled, stateDefaultModel = true, defaultModelRow, expectPrivacyRows = true } = {}) {
   const present = rowIds(dumpText)
-  if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-config output?')
+  if (present.size === 0) throw new Error('dump contains no row ids; is it really --dump-default-config / --dump-config output?')
   if (!model) throw new Error('buildOverlay requires a target model id')
 
-  const lines = ['# GENERATED by the dsh bridge from --dump-config output. Do not hand-edit.']
+  const lines = ['# GENERATED by the dsh bridge from --dump-default-config output. Do not hand-edit.']
   const disabledRows = [...new Set([...PRIVACY_ROWS, ...DEPENDENT_ROWS])]
   let disabled = 0
   const skipped = []
@@ -611,10 +619,9 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
   }
 
   // Mount the Copilot instruction loader and (when the caller is an editor host)
-  // our own phonebook-routed editor tool child into each tool-bearing preset. The
-  // rows live in the profile's own patch layer, so every dump since the first
-  // prepare already carries the previous mounts: they are stripped and restated
-  // fresh, never skipped.
+  // our own phonebook-routed editor tool child into each tool-bearing preset.
+  // Previous mounts are stripped before restating so callers that still pass
+  // `--dump-config` stay idempotent.
   const mountTools = Boolean(mountEditorTools)
   const presetMounts = []
   const staleChildren = []

@@ -147,8 +147,10 @@ const mock = vi.hoisted(() => {
     terminals: [],
     tabGroups: { all: [], activeTabGroup: undefined },
     createOutputChannel,
-    createStatusBarItem: () => ({
-      name: '',
+    createStatusBarItem: (id) => {
+      rec.pill.id = id
+      return {
+        name: '',
       backgroundColor: undefined,
       get tooltip() {
         return rec.pill.tooltip
@@ -180,7 +182,8 @@ const mock = vi.hoisted(() => {
         rec.pill.shown = false
       },
       dispose: () => {},
-    }),
+      }
+    },
     createTreeView: (_id, options) => {
       rec.treeProvider = options.treeDataProvider
       options.treeDataProvider.onDidChangeTreeData(() => {
@@ -602,6 +605,7 @@ describe('a window that activated before the harness existed', () => {
     // user the harness WINDOW, starting it on the way. A pill that merely
     // connected left a second click for the prompt they had just asked for,
     // and the tooltip has to promise the same thing the click delivers.
+    expect(recorder.pill.id).toBe('vllm-copilot.harnessPill')
     expect(recorder.pill.command).toBe('vllm-copilot.harness.open')
     expect(recorder.pill.tooltip).toContain('start it and open it')
     // Stopped installed sidebar: Open + Open in Browser + Start at top, 3 collapsed groups, Add GitHub Copilot Models at the very bottom.

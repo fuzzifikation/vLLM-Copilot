@@ -1,7 +1,7 @@
 /**
  * Running the dsh CLI the same way the supervisor runs the harness: `node`
  * plus the package's own launcher, no shell. `dsh plugin add` and
- * `--dump-config` are the two calls the bridge needs before a boot, and both
+ * `--dump-default-config` are the two calls the bridge needs before a boot, and both
  * must fail loudly with the CLI's own words, because a silently missing bundle
  * row means the harness answers with a different provider than configured.
  *
@@ -12,10 +12,11 @@
  * like "Initializing 'tsconfig.json'" stall. An extension host that blocks
  * stops every other extension AND the UI protocol messages routed through it.
  */
-import { spawn } from 'node:child_process'
+import { exec, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { resolveHarnessNode } from './supervisor.js'
 import { deletableWithin } from './disk.js'
 import { installerLines } from './install-log.js'
@@ -44,6 +45,9 @@ export interface DshRunOptions {
 }
 
 const MAX_OUTPUT_CHARS = 64 * 1024 * 1024
+
+/** Shell, not spawn: pnpm and npm are `.cmd` shims on Windows (TG16). */
+const execAsync = promisify(exec)
 
 export async function runDsh(opts: DshRunOptions): Promise<DshResult> {
   const timeoutMs = opts.timeoutMs ?? 180_000
@@ -159,7 +163,7 @@ export async function ensureProfile(opts: {
   await run({
     binPath: opts.binPath,
     dshHome: opts.dshHome,
-    args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-config'],
+    args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-default-config'],
     timeoutMs: 300_000,
     ...(opts.onLine ? { onLine: opts.onLine } : {}),
   })
@@ -259,6 +263,9 @@ function bundlesNamedIn(file: string): string[] {
  * deleted before the reinstall (the only thing that makes pnpm re-materialise
  * it), and the result is re-verified or the boot stops.
  *
+ * A tree left behind by another pnpm major is also this step's business, and it
+ * is checked even when the adapter is current: see `healPnpmMajorDrift`.
+ *
  * Profiles from before the package dropped its @fuzzifikation scope can also
  * register BOTH names. Updating the unscoped copy leaves the scoped 0.0.4
  * bundle on an old dsh-llm peer requirement, and dsh then skips it at startup.
@@ -274,13 +281,14 @@ export async function ensureAdapterInstalled(opts: {
   stampFile: string
   onLine?: InstallerChatter
   run?: (o: DshRunOptions) => DshResult | Promise<DshResult>
+  /** Injectable for the tests: what the machine's pnpm says about itself. */
+  probePnpmVersion?: () => Promise<string | undefined>
 }): Promise<void> {
   const stagedVersion = readStagedAdapterVersion(opts.adapterDir)
   const stamp = readStamp(opts.stampFile)
   const copies = profileCopies(opts.profileModules, opts.adapterDir, opts.coreDir)
   const legacyDir = path.join(opts.profileModules, '@fuzzifikation', ADAPTER_PACKAGE)
   const legacyRegistered = hasLegacyAdapter(opts.profileModules)
-  if (!legacyRegistered && !existsSync(legacyDir) && stamp === stagedVersion && copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir))) return
   // runDsh, not requireDsh: the drift check below needs the FULL output, and
   // requireDsh throws with the last 1200 characters only, which is exactly the
   // truncation that can cut the error code off the first line of a long pnpm
@@ -333,6 +341,16 @@ export async function ensureAdapterInstalled(opts: {
     if (outcome.result) return outcome.result
     throw new Error(`${what}: ${outcome.detail || 'no output'}`)
   }
+  // Nothing of ours is stale AND the profile tree was built by the pnpm now on
+  // PATH: the fast way out. A drift repair says otherwise, because `--force`
+  // recreated the copies and they must be re-added and re-verified below.
+  if (
+    !legacyRegistered &&
+    !existsSync(legacyDir) &&
+    stamp === stagedVersion &&
+    copies.every((c) => manifestsMatch(c.vendorDir, c.copyDir)) &&
+    !(await healPnpmMajorDrift(opts, runPlugin))
+  ) return
   if (legacyRegistered) {
     await runPlugin(['plugin', '--profile', opts.profile, 'remove', LEGACY_ADAPTER_PACKAGE], 120_000, `could not remove the retired ${LEGACY_ADAPTER_PACKAGE} bundle from profile ${opts.profile}`)
   }
@@ -374,6 +392,127 @@ function isPnpmLayoutDrift(message: string): boolean {
       message,
     ) || /Unexpected store location/i.test(message)
   )
+}
+
+/**
+ * Recreate the profile's package tree when a different pnpm major built it, and
+ * report whether that happened, because the caller's "everything is current"
+ * shortcut is then a lie.
+ *
+ * The drift is a property of the tree, not of the call that notices it: pnpm
+ * refuses EVERY mutation of a `node_modules` directory linked from another
+ * major's store, including the ones dsh's own plugin manager makes from inside
+ * the harness web UI. Observed 2026-12-23: a profile built by pnpm 10 booted
+ * perfectly, stayed current for the bridge (so no `plugin add` ever ran and no
+ * recovery ever fired), and the user's attempt to install a plugin from the
+ * market died on `ERR_PNPM_UNEXPECTED_STORE` naming store v10 against v11, with
+ * advice about running pnpm by hand. That is why this check is on the
+ * fully-current path rather than only beside the add.
+ *
+ * The cure is the one pnpm itself prints. The verdict compares MAJORS, and both
+ * sides come from the same binary: pnpm writes the version that built the tree
+ * into `node_modules/.modules.yaml`, and the pnpm on PATH answers once per window
+ * (see `pnpmOnPath`). Relinking rewrites that record, so the answer cannot
+ * oscillate and no stamp is needed to stop a repair repeating itself. The
+ * error-driven recovery in `runPlugin` stays for drift that appears between a
+ * prepare and an add, or for the drift kinds a version compare cannot see.
+ */
+async function healPnpmMajorDrift(
+  opts: {
+    profile: string
+    profileModules: string
+    onLine?: InstallerChatter
+    probePnpmVersion?: () => Promise<string | undefined>
+  },
+  runPlugin: (args: string[], timeoutMs: number, what: string) => Promise<DshResult>,
+): Promise<boolean> {
+  const builtBy = recordedPnpmVersion(opts.profileModules)
+  if (!builtBy) return false
+  const active = await (opts.probePnpmVersion ?? activePnpmVersion)()
+  const built = majorOf(builtBy)
+  const current = active ? majorOf(active) : undefined
+  if (!built || !current || built === current) return false
+  opts.onLine?.(
+    `the profile's package tree was built by pnpm ${builtBy}, but the pnpm on PATH is ${active}; recreating the tree with pnpm install --force, because every plugin install inside the harness otherwise keeps refusing to run`,
+  )
+  await runPlugin(
+    ['plugin', '--profile', opts.profile, 'install', '--force'],
+    600_000,
+    `the profile's package tree is linked from a pnpm ${built} store that the current pnpm ${current} refuses to reuse, and recreating it failed`,
+  )
+  return true
+}
+
+/**
+ * The pnpm that built the profile's tree, as pnpm recorded it in that tree.
+ * Undefined when the tree says nothing, which claims no drift and leaves the
+ * call that needs pnpm to fail loudly on its own.
+ */
+function recordedPnpmVersion(profileModules: string): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(path.join(profileModules, '.modules.yaml'), 'utf8')
+  } catch {
+    return undefined
+  }
+  return modulesField(text, 'packageManager')
+}
+
+/**
+ * One scalar field of pnpm's own record of the modules directory. pnpm 10 wrote
+ * that file as plain YAML and pnpm 12 as pretty-printed JSON, and a drifted tree
+ * is exactly the case where the OLD format is the one sitting on disk, so the
+ * reader takes either.
+ */
+function modulesField(text: string, key: string): string | undefined {
+  const raw = new RegExp(`^\\s*"?${key}"?\\s*:\\s*(.*)$`, 'im').exec(text)?.[1]?.trim().replace(/,+$/, '')
+  if (!raw) return undefined
+  if (!raw.startsWith('"')) return raw
+  try {
+    const value = JSON.parse(raw)
+    return typeof value === 'string' && value ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The answered probe, `''` for never asked. One per extension-host process,
+ * because PATH does not move under a running window: a pnpm installed or
+ * upgraded mid-session reaches a harness only through a new editor launch, the
+ * same recovery every other part of this home already assumes. A second probe
+ * in the same window would buy a subprocess and no new fact, and a start is
+ * where a user who hit a broken plugin install goes looking anyway.
+ *
+ * Only an ANSWER is cached, so a start after a failed probe or a failed relink
+ * still finds the same drift and tries again in this window: what the tree was
+ * built by is re-read every time (`recordedPnpmVersion`), and that is a file
+ * read, not a subprocess.
+ */
+let pnpmOnPath = ''
+
+/**
+ * What the pnpm dsh will find says about itself. A probe that cannot answer
+ * claims nothing and stays uncached, so one bad shell does not run the rest of
+ * the session blind; a missing pnpm is the prerequisite check's news to tell,
+ * not a reason to tear down a tree.
+ */
+async function activePnpmVersion(): Promise<string | undefined> {
+  if (pnpmOnPath) return pnpmOnPath
+  try {
+    // The shell is on purpose, same law as the prerequisite probe: pnpm is a
+    // `.cmd` shim on Windows and the runtime refuses to spawn one directly.
+    const { stdout } = await execAsync('pnpm --version', { timeout: 20_000 })
+    pnpmOnPath = stdout.trim()
+  } catch {
+    // Uncached on purpose: the next start asks again.
+  }
+  return pnpmOnPath || undefined
+}
+
+/** The leading number of `10.28.2` or `pnpm@12.30.1`: pnpm's store version follows the major. */
+function majorOf(version: string): string | undefined {
+  return /(\d+)/.exec(version.replace(/^pnpm@/i, ''))?.[1]
 }
 
 /** The retired scoped name predates the unscoped package and used a stale dsh peer range. */

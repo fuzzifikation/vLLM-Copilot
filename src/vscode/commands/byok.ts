@@ -94,7 +94,7 @@ export async function ensureAgentHostModelsEnabled(): Promise<void> {
 
   const chatConfig = vscode.workspace.getConfiguration('chat');
   const byokInspected = chatConfig.inspect(AGENT_HOST_BYOK_MODELS_SECTION_KEY);
-  // Absent defaultValue = this VS Code build doesn't know the setting (pre-1.135).
+  // Absent defaultValue = this VS Code build doesn't register the setting.
   if (
     byokInspected?.defaultValue !== undefined &&
     byokInspected.globalValue === undefined &&

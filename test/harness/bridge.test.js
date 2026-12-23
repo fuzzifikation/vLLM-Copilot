@@ -21,6 +21,7 @@ import { writeSnapshot } from '../../src/vscode/harness/snapshot-writer.js'
 import { ingestOutbox, drainActiveRequests, emptyOutcome, isProcessAlive } from '../../src/vscode/harness/ingest.js'
 import {
   classifyPidRecord,
+  findHarnessProcesses,
   findNodeOnPath,
   listLiveEditorWindows,
   probeHarness,
@@ -1595,6 +1596,109 @@ describe('ensureAdapterInstalled', () => {
     const s = scaffold({ copyHasExtra: true })
     writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
     await expect(ensureAdapterInstalled(opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })))).resolves.toBeUndefined()
+  })
+
+  it('relinks a profile tree built by another pnpm major even when the adapter is current', async () => {
+    // Observed 2026-12-23 (user install): pnpm 12 arrived under a profile built
+    // by pnpm 10, and because our adapter was current the whole step no-oped -
+    // while dsh's own plugin manager, issuing pnpm mutations from the harness
+    // web UI, refused every install with ERR_PNPM_UNEXPECTED_STORE. The market
+    // install is not ours to retry, so the tree is healed here, up front.
+    const s = scaffold({ copyHasExtra: true })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    // pnpm 10's plain-YAML record, the format a drifted tree is by definition
+    // still carrying.
+    writeFileSync(join(s.modules, '.modules.yaml'), 'layoutVersion: 5\npackageManager: pnpm@10.28.2\nstoreDir: C:\\\\pnpm-store\\\\v10\n')
+    const calls = []
+    const probes = []
+    await ensureAdapterInstalled({
+      ...opts(s, (o) => {
+        calls.push(o.args)
+        if (o.args.includes('add')) {
+          mkdirSync(s.copy, { recursive: true })
+          for (const file of ['package.json', 'index.js', 'extra.js']) {
+            writeFileSync(join(s.copy, file), readFileSync(join(s.vendor, file)))
+          }
+          mkdirSync(s.copyCore, { recursive: true })
+          writeFileSync(join(s.copyCore, 'package.json'), readFileSync(join(s.vendorCore, 'package.json')))
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      }),
+      probePnpmVersion: async () => {
+        probes.push(1)
+        return '12.30.1'
+      },
+    })
+    expect(calls[0]).toEqual(['plugin', '--profile', 'vllmc', 'install', '--force'])
+    expect(calls[1][3]).toBe('add')
+    expect(calls.length).toBe(2)
+    expect(probes.length).toBe(1)
+    expect(existsSync(join(s.copy, 'extra.js'))).toBe(true)
+    expect(readFileSync(join(dir, 'adapter-installed.txt'), 'utf8').trim()).toBe('0.0.1')
+  })
+
+  it('leaves a tree alone when the same pnpm major built it, in either record format', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    // pnpm 12 writes the same file as pretty-printed JSON with escaped
+    // backslashes, so a reader that only speaks YAML reads a healthy tree as
+    // unreadable and a reader that only speaks JSON lies about an old one.
+    writeFileSync(join(s.modules, '.modules.yaml'), '{\n  "layoutVersion": 5,\n  "packageManager": "pnpm@12.30.1",\n  "storeDir": "C:\\\\pnpm-store\\\\v11"\n}\n')
+    // The probe being consulted at all is the assertion here: a reader that
+    // cannot parse the JSON record reads the tree as silent, stays quiet, and
+    // lets the market fail instead.
+    let probed = 0
+    await expect(ensureAdapterInstalled({
+      ...opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })),
+      probePnpmVersion: async () => {
+        probed++
+        return '12.30.1'
+      },
+    })).resolves.toBeUndefined()
+    expect(probed).toBe(1)
+  })
+
+  it('claims no drift when pnpm cannot answer, and never spawns for a tree that says nothing', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    writeFileSync(join(s.modules, '.modules.yaml'), 'packageManager: pnpm@10.28.2\n')
+    let probed = 0
+    await expect(ensureAdapterInstalled({
+      ...opts(s, () => ({ code: 1, stdout: '', stderr: 'must not run' })),
+      probePnpmVersion: async () => {
+        probed++
+        return undefined
+      },
+    })).resolves.toBeUndefined()
+    expect(probed).toBe(1)
+    // No record at all: the probe is not even worth a subprocess.
+    const t = scaffold({ copyHasExtra: true })
+    rmSync(join(t.modules, '.modules.yaml'), { force: true })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    let probedAgain = 0
+    await ensureAdapterInstalled({
+      ...opts(t, () => ({ code: 1, stdout: '', stderr: 'must not run' })),
+      probePnpmVersion: async () => {
+        probedAgain++
+        return '12.30.1'
+      },
+    })
+    expect(probedAgain).toBe(0)
+  })
+
+  it('stops the boot when the store relink fails, instead of letting dsh eat another refusal', async () => {
+    const s = scaffold({ copyHasExtra: true })
+    writeFileSync(join(dir, 'adapter-installed.txt'), '0.0.1\n')
+    writeFileSync(join(s.modules, '.modules.yaml'), 'packageManager: pnpm@10.28.2\n')
+    const calls = []
+    await expect(ensureAdapterInstalled({
+      ...opts(s, (o) => {
+        calls.push(o.args)
+        return { code: 1, stdout: '', stderr: 'ERR_PNPM_FETCH_404  Request to pnpm.io failed' }
+      }),
+      probePnpmVersion: async () => '12.30.1',
+    })).rejects.toThrow(/recreating it failed/)
+    expect(calls.map((a) => a[3])).toEqual(['install'])
   })
 
   it('reinstalls when a staged file changes but keeps the same name and byte length', async () => {
@@ -3248,5 +3352,24 @@ describe('the downgrade guard: an old window cannot restage a newer core', () =>
     expect(isOlderVersion('nightly-2026-12-13', '1.40.7')).toBe(false)
     expect(isOlderVersion('1.40.7', '')).toBe(false)
     expect(isOlderVersion('', '')).toBe(false)
+  })
+})
+
+describe('findHarnessProcesses literal matching', () => {
+  it('matches apostrophes, brackets, and non-ASCII literally without PowerShell wildcarding or injection', async () => {
+    const marker = `dsh-O'Brien[yz]é-${process.pid}`
+    const decoy = `dsh-O'Brienyé-${process.pid}`
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', marker], { stdio: 'ignore' })
+    const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', decoy], { stdio: 'ignore' })
+    try {
+      await new Promise((r) => setTimeout(r, 150))
+      const found = await findHarnessProcesses(marker)
+      const pids = found.map((p) => p.pid)
+      expect(pids).toContain(child.pid)
+      expect(pids).not.toContain(sibling.pid)
+    } finally {
+      child.kill()
+      sibling.kill()
+    }
   })
 })
