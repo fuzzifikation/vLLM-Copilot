@@ -134,7 +134,15 @@ export async function requireDsh(opts: DshRunOptions): Promise<DshResult> {
  * can leave a half-written directory, and trusting its mere existence wedges
  * every later prepare on a profile nothing can load.
  */
-export async function ensureProfile(opts: { binPath: string; dshHome: string; profile: string; manifestFile: string; onLine?: InstallerChatter }): Promise<void> {
+export async function ensureProfile(opts: {
+  binPath: string
+  dshHome: string
+  profile: string
+  manifestFile: string
+  onLine?: InstallerChatter
+  /** Injectable for the tests, the same way `ensureAdapterInstalled` takes one. */
+  run?: (o: DshRunOptions) => DshResult | Promise<DshResult>
+}): Promise<void> {
   if (profileManifestUsable(opts.manifestFile)) return
   if (existsSync(opts.manifestFile)) {
     // Present but broken: rebuild from scratch rather than build on rubble -
@@ -144,9 +152,17 @@ export async function ensureProfile(opts: { binPath: string; dshHome: string; pr
     if (!deletableWithin(profileDir, opts.dshHome)) {
       throw new Error(`refusing to rebuild ${profileDir}: it does not resolve inside the harness home`)
     }
+    salvageProfile(opts.profile, profileDir, opts.dshHome, opts.onLine)
     rmSync(profileDir, { recursive: true, force: true })
   }
-  await requireDsh({ ...opts, args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-config'], timeoutMs: 300_000 })
+  const run = opts.run ?? requireDsh
+  await run({
+    binPath: opts.binPath,
+    dshHome: opts.dshHome,
+    args: ['--profile', opts.profile, '--from-default-profile', 'web', '--dump-config'],
+    timeoutMs: 300_000,
+    ...(opts.onLine ? { onLine: opts.onLine } : {}),
+  })
 }
 
 function profileManifestUsable(manifestFile: string): boolean {
@@ -156,6 +172,76 @@ function profileManifestUsable(manifestFile: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * What the rebuild is about to destroy that the user cannot regenerate: the
+ * profile manifest carries the bundle list and the pins of every plugin they
+ * installed by hand, and the patch file carries those plugins' configuration,
+ * including any API key they pasted into one. Both are small text files, so copy
+ * them out of the way and say out loud what is being lost. `node_modules` is not
+ * saved: it is hundreds of megabytes pnpm can fetch again, and the whole reason
+ * for the rebuild is to stop trusting it.
+ *
+ * This exists because a torn manifest used to cost the user somebody else's
+ * product in silence. Since the harness's own First Steps page tells people to
+ * install a plugin market, that silence stopped being acceptable.
+ */
+function salvageProfile(profile: string, profileDir: string, dshHome: string, onLine?: InstallerChatter): void {
+  const candidates = ['package.json', 'cordis.patch.yml']
+  const target = path.join(dshHome, 'recovered', `${profile}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  const kept: string[] = []
+  const failed: string[] = []
+  for (const name of candidates) {
+    const from = path.join(profileDir, name)
+    if (!existsSync(from)) continue
+    try {
+      const text = readFileSync(from, 'utf8')
+      mkdirSync(target, { recursive: true })
+      writeFileSync(path.join(target, name), text)
+      kept.push(name)
+    } catch {
+      // Recovery is a courtesy inside a recovery. A refused read or a full disk
+      // must never talk the rebuild out of happening.
+      failed.push(name)
+    }
+  }
+  const named = kept.includes('package.json') ? bundlesNamedIn(path.join(target, 'package.json')) : []
+  const parts = ['the profile manifest is unreadable, so the profile is rebuilt from scratch']
+  if (kept.length) parts.push(`kept a copy of ${kept.join(' and ')} in ${target}`)
+  if (failed.length) parts.push(`could not copy ${failed.join(' and ')}`)
+  parts.push(named.length ? `the torn file still names ${named.join(', ')}, reinstall those to get them back` : 'nothing in it named an installed plugin')
+  onLine?.(`${parts.join('; ')}.`)
+}
+
+const MANIFEST_FIELDS = new Set([
+  'name', 'private', 'version', 'description', 'license', 'dependencies', 'devDependencies',
+  'optionalDependencies', 'peerDependencies', 'scripts', 'dsh', 'profile', 'bundles', 'patch',
+  'client', 'inject', 'platform', 'manifestVersion', 'exports', 'files', 'type',
+])
+
+/**
+ * Package names a torn manifest still makes legible. Deliberately crude, because
+ * a torn file is exactly what this reads: any quoted key whose value starts a
+ * string or a range, minus the manifest's own field names, plus the strings of a
+ * readable `bundles` array.
+ */
+function bundlesNamedIn(file: string): string[] {
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  const names = new Set<string>()
+  const NAME = '([A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)?|@[A-Za-z0-9._-]+/[A-Za-z0-9._~-]+)'
+  for (const match of text.matchAll(new RegExp(`"${NAME}"\\s*:\\s*(?:"|[\\^~0-9])`, 'g'))) {
+    if (!MANIFEST_FIELDS.has(match[1])) names.add(match[1])
+  }
+  for (const block of text.matchAll(/"bundles"\s*:\s*\[([\s\S]*?)\]/g)) {
+    for (const item of block[1].matchAll(/"([^"\s]+)"/g)) names.add(item[1])
+  }
+  return [...names].slice(0, 12)
 }
 
 /**
