@@ -90,15 +90,18 @@ export const PROVIDER_TITLE = 'vLLM-Copilot (registers no search backend)'
  * for itself, not a clamp on an upstream decision (standing ruling 2026-12-22), and
  * the renderer's unconditional line is filed upstream as entry 8.
  *
- * The text says "plugins page" and never "market", verified on 2026-12-23 against a
- * fresh composition. The page is always there (`ui-plugin-manager` is a row of
- * `@deepseek-ai/dsh-web-app`, and no `PRIVACY_ROWS` or `DEPENDENT_ROWS` entry
- * disables it), but a browsable catalog is not: upstream's Discover tab lives in
- * `@deepseek-ai/dsh-experimental-plugin-market-bundle`, disabled by default and
- * empty until someone configures indexes, and the market on this developer's
- * machine is `dshmarket`, a third-party plugin installed by hand from a bare npm
- * spec. So "install it from the market" would send a new user to a window that does
- * not exist, while the plugins page and install-by-package-name are both real.
+ * The text routes to the First Steps page and names no market and no provider, which
+ * is both a fact about the product and a rule about this surface: a tool result is
+ * product surface, and product surfaces name no vendor. The facts behind the routing
+ * were verified on 2026-12-23 against a fresh composition. DSH's plugins page is
+ * always there (`ui-plugin-manager` is a row of `@deepseek-ai/dsh-web-app`, and no
+ * `PRIVACY_ROWS` or `DEPENDENT_ROWS` entry disables it), but a browsable catalog is
+ * not: upstream's Discover tab lives in
+ * `@deepseek-ai/dsh-experimental-plugin-market-bundle`, disabled by default and empty
+ * until someone configures indexes, and the market on this developer's machine is
+ * `dshmarket`, a third-party plugin installed by hand from a bare npm spec. So
+ * "install it from the market" would send a new user to a window that does not exist
+ * yet, while the page can carry the two real routes with what each one costs.
  */
 export const GUIDANCE =
   'Web search is not configured, and vLLM-Copilot does not configure it on your behalf. ' +

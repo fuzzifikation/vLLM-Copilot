@@ -4,7 +4,7 @@ The harness runs the models you configured in this extension, in its own tab, on
 
 ## Start it and stop it
 
-The V sidebar holds every control: **Open Harness**, **Start**, **Stop**, and **Restart**, which drains in-flight requests instead of cutting them. The whale pill reaches a harness view from anywhere in the window. **Install or Update…** shows the installed and certified versions before it downloads anything, and **Repair** rebuilds the runtime while keeping your sessions and profile choices.
+The V sidebar holds every control: **Open Harness**, **Start**, **Stop**, and **Restart**, which drains in-flight requests instead of cutting them. The `DSH` item on the status bar reaches a harness view from anywhere in the window. **Install or Update…** shows the installed and certified versions before it downloads anything, and **Repair** rebuilds the runtime while keeping your sessions and profile choices.
 
 ## What leaves your machine
 

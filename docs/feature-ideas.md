@@ -231,7 +231,7 @@ Pairing a strong frontier lead model (Claude/Gemini/GPT) with a fast, free local
 
 **Why it matters:** makes mixed frontier-lead + local-worker workflows automatic instead of requiring repeated manual prompt instructions, and protects users from accidental metered subagent billing.
 
-**Effort:** Low for DeepSeek Harness (our `subagent-models.js` seam already owns session policy seeding); blocked on upstream `#333802` for true Copilot Agent Host enforcement. Read the "Subagent model selection" note in the 0.3.0 entry at the end of this file first: the 0.3 line retires the session event this idea plans to seed, and its live setting may deliver the same result with less of our code.
+**Effort:** Low for DeepSeek Harness, because the bundle's base-layer row for `subagent-model-selection-settings` is the whole seeding mechanism and no plugin of ours sits beside it (`dsh/plugin/subagent-models.js` is deleted). Blocked on upstream `#333802` for true Copilot Agent Host enforcement. Read [harness.md](harness.md) ruling 12 first: its 2026-12-19 note retires the session event this idea plans to seed and leaves dsh's own Subagent card as the live switch, and that card is also the bar a new `vllm-copilot.harness.*` key has to clear.
 
 ---
 
@@ -372,7 +372,7 @@ Inline completion sends code context automatically and repeatedly, so it needs a
 
 # Architecture (maintainer-side)
 
-Structural changes that make maintaining and expanding easier. None is user-facing, so all are trigger-driven: each says WHEN it pays rent, and building one before its trigger is abstraction for abstraction's sake. Considered and rejected in the same 2026-09-03 review, do not re-propose without new evidence: DI container (kills the compile-catches-everything property the registry bought), event bus (linear pipelines do not need mediation), webview TS/framework rewrite (two webviews, one maintainer; the contract is now pinned by `test/webviewContract.test.ts` instead), plugin API for backends (the descriptor below IS that interface, retrofitted cheaply if strangers ever contribute).
+Structural changes that make maintaining and expanding easier. None is user-facing, so all are trigger-driven: each says WHEN it pays rent, and building one before its trigger is abstraction for abstraction's sake. Considered and rejected in the same 2026-09-03 review, do not re-propose without new evidence: DI container (kills the compile-catches-everything property the registry bought), event bus (linear pipelines do not need mediation), webview TS/framework rewrite (three webview panels today, `modelSelectorView.ts`, `deepDiveView.ts` and the harness's own, and one maintainer; the contract is now pinned by `test/webviewContract.test.ts` instead), plugin API for backends (the descriptor below IS that interface, retrofitted cheaply if strangers ever contribute).
 
 ## 🏗️ Backend descriptor: one table per serving backend
 
@@ -416,7 +416,7 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 
 ## ♻️ Retry ownership and stream recovery
 
-**Category:** Reliability and cost control **Status:** Plan documented 2026-12-22, unbuilt. Plan: [retry-and-recovery.md](retry-and-recovery.md).
+**Category:** Reliability and cost control **Status:** Plan documented 2026-12-22, rewritten against the verified seams 2026-12-23, unbuilt. Plan: [retry-and-recovery.md](retry-and-recovery.md).
 
 **Problem:** vLLM-Copilot and DSH can retry the same failed model request. Core recovery is fast and knows vLLM continuation, empty-response nudges, and committed output. DSH retry is durable, visible, configurable, and already owns agent-step recovery. The adapter currently advertises no policy, classifies failures by regex, and hides which layer pays for extra attempts.
 

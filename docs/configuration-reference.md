@@ -514,7 +514,7 @@ The harness is optional and dormant until you install it from the **DeepSeek Har
 | `keyboardBridge` | `true` | Forward the shortcuts the harness page does not consume (`F1`, `Ctrl+Shift+P`, `Ctrl+P`, `Ctrl+B`, `Ctrl+Shift+E`/`F`, `Ctrl+,`, `Ctrl+W`) to VS Code while focus is inside a harness view. The harness keeps every shortcut it handles itself |
 | `personality` | `""` | **Harness voice, session-wide**: one of the four bundled voices - **Supportive Mentor**, **Critical Senior Dev**, **Sarcastic Robot**, **Spartan**. Applied natively inside dsh (its `system-prompt/assemble` waterfall, hooked by our persona plugin), so the voice lands on EVERY provider in the harness (`vllmc`, GitHub Copilot, BYOK alike) and shows in dsh's Trajectory diff. A voice touches only dsh's persona slots: **Supportive Mentor** and **Spartan** keep dsh's identity sentence and append one style sentence under it, **Critical Senior Dev** and **Sarcastic Robot** drop the identity sentence and replace the persona prefix with a short voice block. Stored as the portable NAME (never an install path, survives updates); it wins over `personalityFile` when both are set, and Default / attaching a custom file clear it. Pick with **DeepSeek Harness: Set Harness Personality…**; applies at the next drained restart |
 | `personalityFile` | `""` | **Harness persona, session-wide**: path to your own persona template (`{ meta, prefix?, suffix?, replaceIdentity? }`), applied natively inside dsh exactly like the bundled voices: every provider gets it (`vllmc`, GitHub Copilot, BYOK), it shows in dsh's Trajectory diff, and it interpolates `{{model}}`/`{{provider}}`. Empty = **Default**, the upstream DeepSeek Harness prompt untouched. Fully independent of the per-model `personality`/`systemMessageReplacementsFile` above - neither interface borrows the other's persona. Set it with **DeepSeek Harness: Set Harness Personality…** (relative paths resolve against the workspace root); a bundled voice in `personality` wins when both are set; user files live in `<globalStorage>/harness-personalities/`. The old wire-side find/replace rules file (`{ meta, rules }`) stays supported as a dormant `vllmc`-only escape hatch: it rewrites only the request bodies crossing our transport, never the prompt the other providers see, and edits inside it apply on the next request. Changing the persona or the FILE applies at the next drained restart |
-| `captureSystemMessages` | `false` | **Harness prompt recording**: write each system message's received text, delivered text and matched rules to the workspace file `.vllm\dsh-system-messages.json` - the harness' own file, kept separate from `systemMessageCapture` above (Copilot's `.vllm/system-messages.json`). Needs a folder open: with no workspace there is no destination and nothing is recorded (no fallback location), and uninstalling the harness runtime does NOT delete workspace recordings. The marker must read exactly `on`; the running harness re-checks consent and the destination every request, so this never restarts anything and OFF cancels queued, not-yet-committed writes on the spot. Harnesses sharing one workspace file serialize on a lock file beside it; a capture that cannot take the lock is skipped with a warning, never forced |
+| `captureSystemMessages` | `false` | **Harness prompt recording**: write each system message's received text, delivered text and matched rules to the workspace file `.vllm/dsh-system-messages.json` - the harness' own file, kept separate from `systemMessageCapture` above (Copilot's `.vllm/system-messages.json`). Needs a folder open: with no workspace there is no destination and nothing is recorded (no fallback location), and uninstalling the harness runtime does NOT delete workspace recordings. The marker must read exactly `on`; the running harness re-checks consent and the destination every request, so this never restarts anything and OFF cancels queued, not-yet-committed writes on the spot. Harnesses sharing one workspace file serialize on a lock file beside it; a capture that cannot take the lock is skipped with a warning, never forced |
 | `autoStart` | `"off"` | Whether to start an **already-installed** harness automatically when a VS Code window opens: `off` (default, manual start), `start` (bring up in the background after 3 s), or `open` (start and open its view). Never downloads or installs a missing runtime, and stays silent if no usable model is configured |
 | `openFilesInEditor` | `"code"` | Whether clicking a file link in harness chat or the workspace tree opens it directly in this editor window (VS Code, Insiders, VSCodium, etc., preserving `#L24` line jumps) as a pinned tab beside the harness panel: `code` (default - code/text files open in the editor while images, PDFs, and Office docs stay in DSH preview), `all` (open every file in the editor), or `off` (keep DSH preview on click; explicit context-menu and toolbar open buttons remain available). Applies on the next click - never restarts the harness |
 
@@ -524,9 +524,9 @@ The harness is optional and dormant until you install it from the **DeepSeek Har
 
 One removal followed a different rule: `ingestIntervalSeconds` duplicated nothing, it only decided how often a background pass folded finished requests into the usage ledger. A number whose only power is re-arming a timer is not a decision a person makes, so the pass runs every ten seconds **while the harness is running** and the key is gone; a leftover entry in `settings.json` does nothing. A stopped harness schedules nothing at all - the Stop pass, activation and window focus fold whatever it left behind.
 
-**Web search has no VS Code setting, and none is planned.** vLLM-Copilot registers no search backend and sends no search query anywhere. `web_search` in the harness runs on an arbiter of ours: while you have installed no search provider, a call answers with instructions telling the model to open the DeepSeek Harness plugins page and add a web search provider plugin from its market. The plugin you install then owns search, with its own account or key, its own vendor and privacy tradeoff, no restart and no vLLM-Copilot setting. To keep the tool away from the model until then, launch the editor with `VLLMC_WEB_SEARCH=hide` in its environment: the harness reads that variable once when it spawns, so a change needs a new editor launch or a newly spawned harness; the default (`guide`) offers the tool and answers with the instructions above. `web_fetch` is separate and stays live: it fetches model-supplied URLs through local HTTP. The decision, the measurements behind it and the mechanism are [harness.md](harness.md) surface law 11.
+**Web search has no VS Code setting, and none is planned.** vLLM-Copilot registers no search backend and sends no search query anywhere; what `web_search` answers with instead, and how a provider plugin you install takes the tool over with no restart, is stated in the [README harness section](../README.md#deepseek-harness), and the decision with its measurements is [harness.md](harness.md) surface law 11. The one control is an editor-environment mode, not a setting. Start the editor with `VLLMC_WEB_SEARCH=hide` in its environment and the harness withholds `web_search` from model steps; the default `guide` offers the tool and answers each call with instructions that send the user to this extension's **First Steps** page. The value is read once when the harness process spawns, out of the editor's own launch environment, so a harness restart reuses whatever the editor was started with and changing the mode needs a new editor launch. `web_fetch` is a separate tool and stays live: it fetches model-supplied URLs through local HTTP.
 
-Harness commands and the migration from the old bridge extension: [Manual → DeepSeek Harness](manual.md#deepseek-harness). The design law behind these keys is [harness.md](harness.md).
+Harness commands, in the order the sidebar section lists them: [DeepSeek Harness commands](#deepseek-harness-commands). The design law behind these keys is [harness.md](harness.md).
 
 ---
 
@@ -593,38 +593,44 @@ This extension surfaces this automatically: when an error looks like a certifica
 |---------|-------------|
 | **Add or Reconfigure Server/Model** | Guided flow: enter a server URL + optional API key/headers, discover its models, then apply a bundled preset (if one fits) or auto-configure from HuggingFace, and save |
 | **Test & Refresh Models** | Verify every configured server, list served models, and confirm an OpenRouter entry's key through the authenticated key endpoint before reporting success. If any connection or credential check fails, shows the cause and offers a deep diagnostic for network failures. TLS failures get a conditional certificate-trust suggestion. Also checks VS Code's network gating settings (`http.proxySupport`, `http.fetchAdditionalSupport`, `http.systemCertificates`) and warns if any are non-default |
+| **Set Model Personality** | Pick a model, then a personality preset or **Default** to clear it; applies on the next request |
 | **Diagnose Connection** | Deep network diagnostic: compares PowerShell (SChannel) vs Node `fetch` (OpenSSL), checks DNS/TCP, dumps VS Code settings + env vars, builds SChannel cert chain (Windows). Report goes to a dedicated Output channel for copy-pasting |
-| **Open Log File** | Open today's debug log |
-| **Configure Utility Model** | Switch the utility model used for MCP servers and Copilot agent mode (`mainAgent`, `copilot`, or `none`) |
-| **Clear Log Files** | Delete all debug log files (except the currently active one) |
 
-The following appear under the **vLLM-Copilot: Utilities** category - maintenance tools, not daily workflow:
+The maintenance tools carry the **vLLM-Copilot: Utilities** category, `Diagnose Connection` included:
 
 | Command | Description |
 |---------|-------------|
-| **Diagnose Connection** | Deep network diagnostic: compares PowerShell (SChannel) vs Node `fetch` (OpenSSL), checks DNS/TCP, dumps VS Code settings + env vars, builds SChannel cert chain (Windows). Report goes to a dedicated Output channel for copy-pasting |
+| **Open Log File** | Open today's debug log |
+| **Configure Utility Model** | Switch the utility model used for MCP servers and Copilot agent mode (`mainAgent`, `copilot`, or `none`) |
+| **Clear Log Files** | Delete all debug log files (except the currently active one) |
 | **Clean Copilot Sessions** | Multi-select dialog: pick which workspaces to permanently wipe Copilot session history from, plus optional checkboxes for Copilot memory |
+| **Manage Gateway Server (umixer)** | Reconfigure a `umixer` gateway entry, which owns no Dashboard row of its own; the palette hides it until one exists |
+
+**Reset Usage** also sits in that category and is described where it acts, in [Token Usage & Cost](#token-usage--cost). Commands that act on the node you clicked stay off the palette and live on the Dashboard tree or in Model Settings: **Update Auth**, **Rename**, **Move Server**, **Move ↑**, **Move ↓**, **Delete**, **Remove Model**, **Model Selector**, **Set Cost…**, **Set Poll Interval**, and the gateway row's web page. **Add Server (no model)** and **Auto-Configure Model** are palette commands for the same flows without a click, and **vLLM Deep-Dive** opens from the palette or from a right-clicked **vLLM** server node.
 
 ### DeepSeek Harness commands
 
-Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` command prefix. What each one does, in the order the sidebar section lists them: [Manual → DeepSeek Harness](manual.md#deepseek-harness).
+Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` command prefix. The table follows the installed sidebar section: the daily rows on top (running state), then the **Prompts**, **Diagnostics**, and **Maintenance** groups, then the row pinned at the bottom. Before an install the same section offers **Install DeepSeek Harness…**, **First Steps…**, and the three prompt controls.
 
-| Command | Command id |
-|---|---|
-| **Open Harness** | `vllm-copilot.harness.open` |
-| **Open Another Harness View** | `vllm-copilot.harness.openNewView` |
-| **Open Harness in Browser** | `vllm-copilot.harness.openInBrowser` |
-| **Start Harness** | `vllm-copilot.harness.start` |
-| **Stop Harness** | `vllm-copilot.harness.stop` |
-| **Restart Harness (drains in-flight requests)** | `vllm-copilot.harness.restart` |
-| **Install or Update Harness…** | `vllm-copilot.harness.installOrUpdate` |
-| **Add GitHub Copilot Models…** | `vllm-copilot.harness.addCopilotModels` |
-| **Set Harness Personality…** | `vllm-copilot.harness.setPersonality` |
-| **Toggle Harness Prompt Recording** | `vllm-copilot.harness.toggleRecording` |
-| **Open Harness Recording** | `vllm-copilot.harness.openRecording` |
-| **Clean Sessions…** | `vllm-copilot.harness.cleanSessions` |
-| **Show Harness Logs** | `vllm-copilot.harness.showLogs` |
-| **Show Harness Status** | `vllm-copilot.harness.report` |
-| **Close Stale Harness Browser Tabs** | `vllm-copilot.harness.sweepStaleTabs` |
-| **Open Harness Settings** | `vllm-copilot.harness.openSettings` |
-| **Uninstall Harness** | `vllm-copilot.harness.uninstall` |
+| Command | Command id | Placement |
+|---|---|---|
+| **Open Harness** | `vllm-copilot.harness.open` | Top row, running and stopped |
+| **Open Another Harness View** | `vllm-copilot.harness.openNewView` | Top row while running; sidebar only |
+| **Open Harness in Browser** | `vllm-copilot.harness.openInBrowser` | Top row, running and stopped |
+| **Restart Harness (drains in-flight requests)** | `vllm-copilot.harness.restart` | Top row while running |
+| **Stop Harness** | `vllm-copilot.harness.stop` | Top row while running |
+| **Start Harness** | `vllm-copilot.harness.start` | Top row while stopped, in place of Restart and Stop; sidebar only |
+| **Show Harness First Steps** | `vllm-copilot.harness.firstSteps` | Last top row, running and stopped; the `web_search` answer sends the model's user here |
+| **Set Harness Personality…** | `vllm-copilot.harness.setPersonality` | **Prompts** group |
+| **Toggle Harness Prompt Recording** | `vllm-copilot.harness.toggleRecording` | **Prompts** group |
+| **Open Harness Recording** | `vllm-copilot.harness.openRecording` | **Prompts** group |
+| **Show Harness Logs** | `vllm-copilot.harness.showLogs` | **Diagnostics** group |
+| **Show Harness Status** | `vllm-copilot.harness.report` | **Diagnostics** group |
+| **Close Stale Harness Browser Tabs** | `vllm-copilot.harness.sweepStaleTabs` | **Diagnostics** group; sidebar only |
+| **Install or Update Harness…** | `vllm-copilot.harness.installOrUpdate` | **Maintenance** group; the only harness command the palette shows before an install |
+| **Open Harness Settings** | `vllm-copilot.harness.openSettings` | **Maintenance** group; sidebar only |
+| **Clean Sessions…** | `vllm-copilot.harness.cleanSessions` | **Maintenance** group |
+| **Uninstall Harness** | `vllm-copilot.harness.uninstall` | **Maintenance** group, last |
+| **Add GitHub Copilot Models…** | `vllm-copilot.harness.addCopilotModels` | Pinned bottom row |
+
+The **Diagnostics** group also carries a **Report an Issue** row, which opens this extension's issue tracker; it is a sidebar link, not a contributed command. Harness setup and the prerequisites each install command checks: [README → DeepSeek Harness](../README.md#deepseek-harness).

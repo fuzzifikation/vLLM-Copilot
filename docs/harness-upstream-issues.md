@@ -14,7 +14,7 @@ Current workaround: the generated overlay states `welcomeNoticeVersion` itself, 
 
 ## 2. Harness UI cannot be embedded in editor webviews (cookie policy)
 
-The web server's browser session cookie is `HttpOnly; SameSite=Strict` (dsh-client-connection, `sessionCookie()`), and the `/api` transport authenticates with that cookie only. Chromium never stores or sends Strict cookies in a cross-site frame, so embedding the harness in any editor webview (VS Code extension panels, every other IDE's equivalent) shows only the 401 text. Top-level browser tabs and desktop webview shells are unaffected, which is why nobody notices upstream.
+The web server's browser session cookie is `HttpOnly; SameSite=Strict` (`dsh-host-authentication-token`, `sessionCookie()` in `browser-auth.ts`, read again on the certified `0.3.0-rc.4`), and the `/api` transport authenticates with that cookie only. Chromium never stores or sends Strict cookies in a cross-site frame, so embedding the harness in any editor webview (VS Code extension panels, every other IDE's equivalent) shows only the 401 text. Top-level browser tabs and desktop webview shells are unaffected, which is why nobody notices upstream.
 
 Request: support `Partitioned` (CHIPS) cookies, which are exactly designed for authenticated loopback frames on trustworthy origins like `http://127.0.0.1`, or accept the session token through a header fallback for embedded clients. Either one makes "open the harness inside the editor without its own browser chrome" possible for every editor integration, not just ours.
 
@@ -22,7 +22,7 @@ Current workaround: a cookie-jar reverse proxy (`src/vscode/harness/embed-proxy.
 
 ## 3. No session URLs: the GUI cannot open “this session” from a link
 
-The web GUI is a one-URL app. Across every shipped client bundle the only `history.pushState`/`replaceState` user is PDF.js inside the document-preview sidebar; the active session lives purely in memory (`dsh-client-ui-session`), and a reload always lands on the default view. Editor shells built around tabs (VS Code webviews, every IDE's equivalent, or just a browser's tab bar) cannot show one session per tab, restore a webview onto the session the user was reading, or hand someone a link to a conversation. (The `__DSH_TRANSPORT__` embedding seam proves the shell is designed to be hosted; this is the routing half of the same door.)
+The web GUI is a one-URL app. Re-read on the certified `0.3.0-rc.4` on 2026-12-23, the only shipped client code calling `history.pushState` or `replaceState` is PDF.js inside the document-preview sidebar, the remote-connection landing page scrubbing a one-time token out of the address bar, and a vendored DevTools bundle inside the inspector experiment; none of it routes the app. The active session lives purely in memory (`dsh-client-ui-session`), and a reload always lands on the default view. Editor shells built around tabs (VS Code webviews, every IDE's equivalent, or just a browser's tab bar) cannot show one session per tab, restore a webview onto the session the user was reading, or hand someone a link to a conversation. (The `__DSH_TRANSPORT__` embedding seam proves the shell is designed to be hosted; this is the routing half of the same door.)
 
 Request: reflect the active session in the URL (query parameter is enough, since `<base href="./">` already makes the app proxy-tolerant) and honor it at boot; deep-linking into a sub-view later would be a bonus.
 
@@ -38,7 +38,7 @@ The second half of the same gap: nothing keyless ships upstream. The web bundles
 
 Expected: a selection failure answers "not ready", so the tool is withheld from the offered list instead of offered and guaranteed to fail, and the diagnostic names the row the operator should enable. Requested: a keyless reference provider, or a documented worked example, so "no account, no keys" gets search without having to write one.
 
-Not re-verified on a newer version: 0.2.2-rc.5 removed the `web.searchProvider` pin from `@deepseek-ai/dsh-base` (only `fetchProvider: http` remains), so a single registered provider now auto-selects and our own pin-missing case is gone. We have not re-run the offered-and-doomed symptom with zero providers registered on rc.5; the readiness branch reads the same.
+Source-level re-check on the certified pin, 2026-12-23: 0.2.2-rc.5 removed the `web.searchProvider` pin from `@deepseek-ai/dsh-base`, and the certified `0.3.0-rc.4` keeps it removed (its `web` row carries only `fetchProvider: http`), so a single registered provider now auto-selects and our own pin-missing case is gone. `selectedProviderReady` still answers true when selection throws (`dsh-web/src/index.ts:300`). The offered-and-doomed symptom with zero providers registered has not been re-run live since rc.1.
 
 vLLM-Copilot posture (fixes our composition, not the readiness answer): since 2026-12-23 we ship an arbiter, not an engine. `dsh/plugin/search.js` registers provider `vllmc-none`, sends no query anywhere, and answers `web_search` with a sentence sending the user to this extension's First Steps page (our `docs/harness.md` ruling 11 records the decision and why the keyless chain we used to ship is deleted). That registration is what makes the symptom above survivable instead of silent: with no provider at all, readiness still answers ready and the model receives a bare failure code; with ours registered, the same moment returns guidance the user can act on, and `available()` yields the slot to any real provider the user installs, with no restart. A deployment with our plugin disabled still gets the offered-and-doomed tool.
 
@@ -46,7 +46,7 @@ vLLM-Copilot posture (fixes our composition, not the readiness answer): since 20
 
 Version observed: `@deepseek-ai/dsh-tool-web` as shipped in `@deepseek-ai/dsh` 0.3.0-rc.4, seen live on 2026-12-23 through the `web_search` tool.
 
-What happened: a provider that returns `content` with an empty `sources[]` still gets the renderer's standing tail, `Cite the relevant URLs above as markdown links in your answer` (`dsh-tool-web/src/search.ts:107`). The same renderer branches on an empty result two lines earlier at `:101`, so it already knows no source exists, and it pushes the cite instruction after that branch regardless. A model obeying it has nothing above to cite and an instruction to produce a link anyway.
+What happened: a provider that returns `content` with an empty `sources[]` still gets the renderer's standing tail, `Cite the relevant URLs above as markdown links in your answer` (`dsh-tool-web/src/search.ts:107`). The renderer already tests for sources at `:91` and handles their absence at `:102`, so it knows; it pushes the cite instruction at `:107` regardless. A model obeying it has nothing above to cite and an instruction to produce a link anyway.
 
 Expected: the instruction only when `sources.length > 0`.
 

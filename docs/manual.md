@@ -53,7 +53,7 @@ DeepSeek Harness is the optional second interface over the same registry. It is 
 
 ### First Steps page
 
-**First Steps** is the harness onboarding page shipped with the extension: what it runs on, what leaves the machine, and how to turn web search on. It opens once after a first successful install. The sidebar row **First Steps** and the palette command `DeepSeek Harness: Show Harness First Steps` reopen it at any time. Web search stays off by design until the user installs a provider plugin, and that page names the routes.
+**First Steps** is the harness onboarding page shipped with the extension: what it runs on, what leaves the machine, and how to turn web search on. It opens once after a first successful install. The sidebar row **First Steps** and the palette command `DeepSeek Harness: Show Harness First Steps` reopen it; before an install the row reads **First Steps…** and the palette hides the command. Web search sends no query of ours until the user installs a provider plugin, and that page names the routes.
 
 ### Session personality & prompt recording
 
@@ -82,7 +82,7 @@ The Local harness uses the historical unscoped rules. Microsoft deprecated Local
 
 ## Commands
 
-The [Configuration Reference commands](configuration-reference.md#commands) list command names and effects. The sidebar exposes server and model management; the palette adds Update Auth, Rename, Move, Delete, log tools, usage reset, cost configuration, diagnostics, cleanup, and the DeepSeek Harness command category. Harness command ids and installation controls are in the [harness command list](configuration-reference.md#deepseek-harness-commands).
+The [Configuration Reference commands](configuration-reference.md#commands) list command names and effects. Commands that act on the node you clicked (Update Auth, Rename, Move, Delete, Remove Model, Model Selector, Set Cost…, Set Poll Interval) stay off the palette and live on the Dashboard tree or in Model Settings. The palette carries Add or Reconfigure Server/Model, Add Server (no model), Auto-Configure Model, Test & Refresh Models, Set Model Personality, vLLM Deep-Dive, the Utilities tools (diagnostics, log files, utility model, session cleanup, usage reset, and gateway management once a `umixer` entry exists), and the DeepSeek Harness category.
 
 ## Troubleshooting
 

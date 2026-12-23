@@ -9,22 +9,26 @@
  * sampling params and headers while dsh's model `compat` stays unset (ruling 6),
  * and that completed requests reach the usage outbox.
  *
- * It also certifies three of the four seams that fail SOFT. Every plugin seam is
+ * It also certifies two of the three seams that fail SOFT. Every plugin seam is
  * duck-typed (`typeof ctx.x === 'function'`), so an upstream move costs a warning
  * in a log nobody reads and a product quietly missing a feature; a green boot
  * meant nothing about them. Now the rail puts a marker through each one it can
- * reach and reads it back off the wire or off the session log:
+ * reach and reads it back off the wire:
  *
  *   - the harness VOICE, written into the snapshot's `persona` and expected in the
  *     assembled system prompt (the `system-prompt/assemble` waterfall);
  *   - an always-on INSTRUCTION file, written into the scratch project root and
  *     expected on the wire (our four Copilot instruction locations, the
  *     frontmatter parse, and the injection);
- *   - the SUBAGENT model policy, expected as a session event carrying OUR two
- *     rail models, which is also the only proof here that
- *     `ctx.llm.listProviders()` / `listModels()` still answer.
+ *   - the WEB_SEARCH answer: the staged guidance on the wire, and zero requests on
+ *     the loopback tripwire. Not a soft seam but the arbiter's own promise, and the
+ *     tripwire is what turns "sends nothing" into a measurement rather than a claim.
  *
- * The fourth soft seam, the EDITOR TOOLS, is not reachable from a headless boot:
+ * The subagent model policy is certified elsewhere because this rail's version of it
+ * is gone: ruling 12 dropped the policy session event on 2026-12-19, and the provider
+ * listing that bullet used to prove is `npm run harness:bridge-check`'s.
+ *
+ * The remaining soft seam, the EDITOR TOOLS, is not reachable from a headless boot:
  * there is no editor on the other end of the MCP hop. It is certified by
  * `npm run harness:bridge-check` and by hand, and this rail does not pretend.
  *

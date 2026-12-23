@@ -98,12 +98,12 @@ code review. No structure is sacrificed for test ceremony.
 
 ### Tooling: the census is a command
 
-Four npm scripts, all read-only, all safe to run anytime:
+Four npm scripts, all runnable anytime, and only `dep:graph` writes anything, into `temp/`:
 
 - `npm run dep:check` - dependency-cruiser gates at FILE level, split in two
   cruises because one graph cannot tell two truths at once:
   `.dependency-cruiser.cjs` cruises post-compilation edges (runtime truth:
-  `no-circular` must not count `import type` edges - the config.ts <-> serverRegistry.ts cycle is a phantom that vanishes in `out/`), plus `types-ts-stays-pure`, `state-layer-no-ui-or-commands` (P5-2 exception encoded there, dies with the finding; P5-8 proposes closing the `backends/` hole), `provider-no-ui`. `.dependency-cruiser.consumers.cjs` cruises pre-compilation edges:
+  `no-circular` must not count `import type` edges - the config.ts <-> serverRegistry.ts cycle is a phantom that vanishes in `out/`), plus `types-ts-stays-pure`, `state-layer-no-ui-or-commands` (P5-2 exception encoded there, dies with the finding; P5-8 proposes closing the `backends/` hole), `copilot-no-ui`. `.dependency-cruiser.consumers.cjs` cruises pre-compilation edges:
   a type-only importer IS a consumer when the question is "does anything read me" (`no-orphans`). Both currently clean.
 - `npm run dep:graph` - writes `temp/dependency-graph.md`, a Mermaid
   rendering of the runtime module graph (same edges the gate checks).

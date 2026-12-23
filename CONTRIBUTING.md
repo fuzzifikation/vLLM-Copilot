@@ -11,14 +11,11 @@ npm test           # Run test suite
 code .             # Launch VS Code, F5 to debug
 ```
 
-Use the Node line in `.nvmrc` (`nvm use` / `fnm use` read it). It is the version this
-repository's rails were last certified on, and a statement, not a gate: nothing in the
-extension reads it. The editor host runs VS Code's own Node, and the harness runs
-whichever `node` is on your PATH.
+Use the Node line in `.nvmrc` (`nvm use` / `fnm use` read it). It is the version this repository's rails were last certified on, and a statement, not a gate: nothing in the extension reads it. The editor host runs VS Code's own Node, and the harness runs whichever `node` is on your PATH.
 
 ## Project Structure
 
-See the architecture section in [`AGENTS.md`](AGENTS.md) - it's there for a reason.
+See [`.github/instructions/architecture.instructions.md`](.github/instructions/architecture.instructions.md): layout, the import direction, and where a test belongs. `AGENTS.md` holds the owner rulings and routes a session to that file.
 
 ## Key Rules
 
@@ -35,16 +32,14 @@ This repository is licensed under the [Business Source License 1.1](LICENSE) - s
 
 All production (shipped) dependencies must carry permissive open-source licenses (MIT, ISC, BSD-2/3-Clause, Apache-2.0). Compliance is enforced in the build:
 
-- `npm run license:check`: fails the build if any *runtime* dependency has a
-  license outside the approved allowlist (copyleft like GPL/AGPL/LGPL and unknown licenses are rejected). Runs automatically as part of `npm run build`.
-- `npm run license:notices`: regenerates `THIRD-PARTY-NOTICES.txt` (required by
-  the VS Code Marketplace for redistributed OSS). Run it whenever dependencies change and commit the result.
+- `npm run license:check`: fails the build if any *runtime* dependency has a license outside the approved allowlist (copyleft like GPL/AGPL/LGPL and unknown licenses are rejected). Runs automatically as part of `npm run build`.
+- `npm run license:notices`: regenerates `THIRD-PARTY-NOTICES.txt` (required by the VS Code Marketplace for redistributed OSS). Run it whenever dependencies change and commit the result.
 - `THIRD-PARTY-NOTICES.txt` is included in the packaged VSIX.
 
 ## Pull Requests
 
 - One feature or fix per PR. No drive-by refactors.
-- The build must pass: `npm run build` (compile, tests, packaging, license rails). It is the only build that matters.
+- The build must pass: `npm run build` (license rails, compile, the tests and their typecheck, the dependency and rent gates, core proof, packaging). It is the only build that matters.
 - Describe **what changed** and **why** - not what you were thinking about while doing it.
 
 ## Reporting Issues
