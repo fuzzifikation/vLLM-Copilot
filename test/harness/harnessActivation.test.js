@@ -27,7 +27,7 @@ import path from 'node:path'
 
 const mock = vi.hoisted(() => {
   const rec = {
-    pill: { shown: false, text: '', tooltip: '', command: '' },
+    pill: { shown: false, text: '', tooltip: '', tooltipEntry: undefined, command: '' },
     refreshes: 0,
     treeProvider: undefined,
     listeners: {},
@@ -155,7 +155,10 @@ const mock = vi.hoisted(() => {
       },
       set tooltip(value) {
         // Both pills render a MarkdownString hover, so record the text an actual
-        // hover shows rather than the object holding it.
+        // hover shows rather than the object holding it. The object goes beside it
+        // for the one claim only the object carries: whether the hover asked the
+        // workbench to render its `$(codicon)` marks.
+        rec.pill.tooltipEntry = value
         rec.pill.tooltip = typeof value === 'string' ? value : String(value?.value ?? value)
       },
       get command() {
@@ -652,6 +655,45 @@ describe('a window that activated before the harness existed', () => {
     focus()
     focus()
     expect(vi.getTimerCount()).toBe(1)
+    edges.running = false
+  })
+
+  it('writes the pill hover with codicons the workbench is asked to render', async () => {
+    await activateHarness(context)
+    setInstalled(true)
+    edges.running = true
+    focus()
+    // The hover text is authored with `$(tag)` and friends, and those are only
+    // glyphs when the MarkdownString asks for them: without the flag the user
+    // reads the marker verbatim, which is the scar class this pill was rewritten
+    // to remove. Assert both halves, because a hover with no markers would pass a
+    // flag-only check and prove nothing.
+    expect(String(recorder.pill.tooltipEntry.value)).toContain('$(tag)')
+    expect(recorder.pill.tooltipEntry.supportThemeIcons).toBe(true)
+    // The blank lines are structure, not decoration: a hover that loses them
+    // renders the whole card as one paragraph.
+    expect(String(recorder.pill.tooltipEntry.value)).toContain('running**\n\nNo harness turn')
+    edges.running = false
+  })
+
+  it('takes the sweep down with the harness when the user stops it', async () => {
+    await activateHarness(context)
+    setInstalled(true)
+    edges.running = true
+    focus()
+    expect(vi.getTimerCount()).toBe(1)
+    // Only syncInstalledState clears that timer, and a Stop handler that skips it
+    // leaves an idle window polling a harness the user just brought down, which is
+    // the wake-up the timer was narrowed to avoid. This fake reports whatever the
+    // test last set, so state the transition here rather than change a fake one
+    // case below depends on staying live after a stop.
+    edges.stopped.mockImplementationOnce(async () => {
+      edges.running = false
+      return { drained: true, remaining: 0 }
+    })
+    await runCommand('vllm-copilot.harness.stop')
+    await settle()
+    expect(vi.getTimerCount()).toBe(0)
     edges.running = false
   })
 

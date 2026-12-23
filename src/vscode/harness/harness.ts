@@ -7,7 +7,7 @@
  */
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import * as path from 'node:path'
 import { Bridge } from './bridge.js'
 import { bridgePaths, ensureBridgeDirs } from './paths.js'
@@ -575,8 +575,11 @@ export async function activateHarness(
   // nobody's to auto-delete.
   if (!isInstalled()) {
     try {
-      if (readdirSync(paths.root).length === 0 && deletableWithin(paths.root, path.dirname(paths.root))) {
-        rmSync(paths.root, { recursive: true, force: true })
+      if (deletableWithin(paths.root, path.dirname(paths.root))) {
+        // `rmdirSync` IS the promise: it succeeds only on a directory that is
+        // empty at the moment of the delete, so nothing that appeared after a
+        // separate emptiness check can be swept away by a recursive hammer.
+        rmdirSync(paths.root)
         logger.info(`removed the empty harness folder a held delete left behind: ${paths.root}`)
       }
     } catch {
@@ -932,6 +935,20 @@ export async function activateHarness(
     { command: RESET_PEAKS, icon: 'clear-all', label: 'Reset session max', tooltip: 'Forget the session maxima and start counting from this turn' },
   ]
 
+  /**
+   * The pill's hand-written hovers. `harnessFacts()` opens its lines with a
+   * codicon, and the workbench rewrites `$(name)` only when the MarkdownString
+   * asks for it: without the flag the user reads `$(tag) dsh 0.3.0` verbatim,
+   * which is the same class of scar the pill was rewritten to stop printing.
+   */
+  function pillTooltip(lines: (string | undefined)[]): vscode.MarkdownString {
+    // Join, do not filter: the empty entries ARE the paragraph breaks, and a
+    // MarkdownString hover runs single newlines together into one paragraph.
+    const md = new vscode.MarkdownString(lines.join('\n'))
+    md.supportThemeIcons = true
+    return md
+  }
+
   function render(): void {
     const active = bridge.activeRequests()
     // A panel (or app window) outliving a harness restart is the norm:
@@ -987,7 +1004,7 @@ export async function activateHarness(
             links: HOVER_LINKS,
             footnotes: ['Maxima: this window, in memory', 'Totals: the Dashboard'],
           })
-        : new vscode.MarkdownString([
+        : pillTooltip([
             '**DeepSeek Harness: running**',
             '',
             'No harness turn has reached this window yet. Finished turns arrive with the usage sweep, which runs while the harness is up.',
@@ -995,7 +1012,7 @@ export async function activateHarness(
             ...harnessFacts(),
             '',
             'Click to open the harness.',
-          ].join('\n'))
+          ])
       status.backgroundColor = undefined
       return
     }
@@ -1004,7 +1021,7 @@ export async function activateHarness(
       // before anything can listen; two-plus minutes of "stopped" reads as
       // death. Say what is happening instead of gaslighting the user.
       status.text = '$(sync~spin) DSH: starting'
-      status.tooltip = new vscode.MarkdownString([
+      status.tooltip = pillTooltip([
         '**DeepSeek Harness: starting**',
         '',
         'The first run after an install downloads and installs the harness once.',
@@ -1012,7 +1029,7 @@ export async function activateHarness(
         'Progress: "DeepSeek Harness" output channel.',
         '',
         'Click to open the harness as soon as it is up.',
-      ].join('\n'))
+      ])
       status.backgroundColor = undefined
       return
     }
@@ -1021,14 +1038,14 @@ export async function activateHarness(
     // download belongs in the hover of the click that triggers it.
     const onDisk = describeUpdateRow()
     const address = harnessAddress()
-    status.tooltip = new vscode.MarkdownString([
+    status.tooltip = pillTooltip([
       '**DeepSeek Harness: stopped**',
       '',
       'The DeepSeek Harness is not running. Click to start it and open it here.',
       '',
       onDisk && `_$(tag) ${onDisk}_`,
       address && `_$(device-desktop) ${address}_`,
-    ].filter(Boolean).join('\n'))
+    ])
   }
 
   /**
@@ -1354,6 +1371,10 @@ export async function activateHarness(
         // can install on the way.
         starting = undefined
         syncInstalledState()
+        // The drain ran so the running turn would land, and the sync above just
+        // disarmed the sweep over a harness that stayed down. Fold here, or that
+        // record waits for the user to change windows.
+        void ingestPass()
       }
     })()
     return starting
@@ -1686,7 +1707,8 @@ export async function activateHarness(
   const uninstallHarness = createUninstallHarness({
     paths, bridge, logger,
     isStarting: () => starting !== undefined,
-    render, syncInstalledState, pendingUsageRecords, sweepStaleTabs,
+    syncInstalledState, pendingUsageRecords, sweepStaleTabs,
+    ingest: ingestPass,
     showOutput: () => output?.show(),
   })
 
@@ -1779,9 +1801,13 @@ export async function activateHarness(
         void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by this stop.`)
       }
       // The turn that was still running when the user said Stop just finished or
-      // died: fold it now. Nothing polls a stopped harness any more, so this pass
-      // is what keeps the last turn from waiting for the next activation.
-      void ingestPass()
+      // died: fold it now. Stop is a state change, and only syncInstalledState
+      // disarms the sweep, so without this call the poll keeps waking an idle
+      // window every ten seconds over a harness the user just brought down.
+      // Disarm first, then fold: a pass already mid-await can still swallow this
+      // one, and that record waits for focus as it did before.
+      syncInstalledState()
+      await ingestPass()
       render()
       // The tab's server is gone by the user's own hand: close the tab too.
       sweepNow()

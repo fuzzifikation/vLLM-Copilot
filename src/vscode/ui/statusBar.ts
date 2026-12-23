@@ -136,7 +136,7 @@ function renderStatusBar(item: vscode.StatusBarItem, foreignRequests: number): v
     if (foreignRequests > 0) {
       item.text = '$(vllm-copilot-model)';
       item.tooltip = new vscode.MarkdownString(
-        `No Copilot reply served in this window. ${foreignRequests} ${foreignRequests === 1 ? 'request was' : 'requests were'} recorded by other windows or the harness — the Copilot harness routes the machine's chats through one window.`,
+        `No Copilot reply served in this window. ${foreignRequests} ${foreignRequests === 1 ? 'request was' : 'requests were'} recorded by other windows or the harness. The Copilot harness routes the machine's chats through one window.`,
       );
       item.show();
       return;

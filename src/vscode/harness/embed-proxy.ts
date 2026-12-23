@@ -631,7 +631,10 @@ export class EmbedProxy {
     const upstream = nodeRequest({ agent: false, host: target.hostname, port: target.port === '' ? 80 : Number(target.port), method: req.method, path: req.url, headers }, (up) => {
       this.ingestCookies(up.headers['set-cookie'])
       const status = up.statusCode ?? 502
-      const isHtmlResponse = String(up.headers['content-type'] ?? '').toLowerCase().includes('text/html')
+      const contentType = String(up.headers['content-type'] ?? '').toLowerCase()
+      // XHTML renders a frame-blocked page exactly like HTML does, so it needs the
+      // same treatment; `text/html` alone left it a blank pane.
+      const isHtmlResponse = contentType.includes('text/html') || contentType.includes('application/xhtml')
       const isHtmlPage = status === 200 && isHtmlResponse && (req.url ?? '/').split('?')[0] === '/'
       const out: Record<string, string | string[]> = {}
       for (const [k, v] of Object.entries(up.headers)) {
@@ -647,8 +650,18 @@ export class EmbedProxy {
           continue
         }
         if (lower === 'content-security-policy' && isHtmlResponse) {
-          const policy = withoutFrameAncestors(String(v))
-          if (policy.length > 0) out[lower] = policy
+          // A comma separates policies, and Node hands a duplicated header back as
+          // ONE comma-joined string. Judging that string as a single directive is
+          // how a policy opening with `frame-ancestors` would take every later
+          // policy down with it, so each policy is filtered on its own and the
+          // survivors stay separate: several policies AND together, and collapsing
+          // them into one would let the first `default-src` silence the second.
+          const policies = (Array.isArray(v) ? v : [String(v)])
+            .flatMap((one) => one.split(','))
+            .map((one) => withoutFrameAncestors(one))
+            .filter((one) => one.length > 0)
+          if (policies.length === 1) out[lower] = policies[0]
+          else if (policies.length > 1) out[lower] = policies
           continue
         }
         out[lower] = v as string | string[]

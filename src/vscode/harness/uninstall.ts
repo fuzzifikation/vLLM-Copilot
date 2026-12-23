@@ -19,8 +19,10 @@ export interface UninstallHarnessDeps {
   bridge: Bridge
   logger: BridgeLog
   isStarting(): boolean
-  render(): void
   syncInstalledState(): void
+  /** Fold the outbox into the dashboard ledger, so a usage count taken after a
+   *  stop names what still waits and not what the last poll happened to see. */
+  ingest(): Promise<void>
   pendingUsageRecords(): number
   sweepStaleTabs(): Promise<number>
   showOutput(): void
@@ -75,7 +77,11 @@ export function createUninstallHarness(deps: UninstallHarnessDeps): () => Promis
       if (!result.drained) {
         void vscode.window.showWarningMessage(`${result.remaining} in-flight harness request(s) were cut by the uninstall stop.`)
       }
-      deps.render()
+      // Disarm the sweep, then fold. The confirm dialog below counts the records
+      // that still wait, and a drained turn the pass has not paid yet reads to the
+      // user as finished work about to be deleted.
+      deps.syncInstalledState()
+      await deps.ingest()
       // Close surviving tabs before their URL record is deleted.
       await deps.sweepStaleTabs()
     }

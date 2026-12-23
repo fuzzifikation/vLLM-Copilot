@@ -68,6 +68,20 @@ function fakeHarness() {
       res.end('<!doctype html><html><body>Session rejected.</body></html>')
       return
     }
+    if (req.url === '/expired-split') {
+      // A duplicated header reaches Node as one comma-joined string. The second
+      // policy is verbatim the CSP the certified 0.3.0-rc.4 build sends on its
+      // unauthenticated 401, captured off the live harness on 2026-12-23.
+      res.writeHead(401, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': [
+          "frame-ancestors 'none'",
+          "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'none'",
+        ],
+      })
+      res.end('<!doctype html><html><body>Session rejected twice.</body></html>')
+      return
+    }
     if (req.url === '/api/frame-policy') {
       res.writeHead(200, {
         'content-type': 'application/json',
@@ -162,6 +176,17 @@ it('lets a rejected HTML page render by removing only frame-ancestors from its C
     r = await fetch(`${addr}/expired-bare`)
     expect(r.status).toBe(401)
     expect(r.headers.get('content-security-policy')).toBeNull()
+
+    // Two policies arriving as one comma-joined string are judged separately, so
+    // the policy that opens with frame-ancestors cannot take the other one down:
+    // every directive of the certified build's real 401 policy must survive.
+    r = await fetch(`${addr}/expired-split`)
+    expect(r.status).toBe(401)
+    const csp = r.headers.get('content-security-policy')
+    expect(csp).not.toContain('frame-ancestors')
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("script-src 'self' 'unsafe-inline'")
+    expect(csp).toContain("base-uri 'self'")
 
     // The rewrite is scoped to HTML. Non-HTML responses keep upstream CSP.
     r = await fetch(`${addr}/api/frame-policy`)

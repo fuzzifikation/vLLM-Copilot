@@ -53,6 +53,25 @@ describe('browser client log redaction', () => {
     expect(out).toContain('[path]')
   })
 
+  it('redacts a long key by what sits inside it, not by a digit that happens to follow', () => {
+    const key = `${'k'.repeat(31)}1`
+    const out = redactClientText(`retry exhausted on ${key} and nothing else`)
+    expect(out).toContain('[redacted]')
+    expect(out).not.toContain(key)
+    // A long run with no digit stays: the catch-all is deliberately conservative,
+    // and the named shapes above are what catch a key that looks like a word.
+    expect(redactClientText('notadigitanywhereinthislongtokenvalue')).toContain('notadigitanywhereinthislongtokenvalue')
+  })
+
+  it('removes a scheme-less address and the session behind it', () => {
+    const out = redactClientText('socket closed at ws (127.0.0.1:59580/sessions/sess_9f2c4a1b)')
+    expect(out).toContain('[address]')
+    expect(out).not.toContain('127.0.0.1')
+    expect(out).not.toContain('59580')
+    expect(out).not.toContain('sess_9f2c4a1b')
+    expect(redactClientText('open localhost:9999/sessions/sess_7')).toContain('[address]')
+  })
+
   it('rejects unknown kinds, non-objects, and empty reports', () => {
     expect(formatClientLogReport(null)).toBeUndefined()
     expect(formatClientLogReport(['x'])).toBeUndefined()

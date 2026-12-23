@@ -2273,7 +2273,9 @@ describe('profile patch layer merge', () => {
     ].join('\n')
     const merged = mergePatchLayer(scaffold, rows)
     const trapped = merged.replace(PATCH_LAYER_END, `${dshRows}${PATCH_LAYER_END}`)
-    // This is where DSH's YAML sequence append lands: before trailing comments.
+    // The shape this fixture asserts against, not a measured fact: DSH's sequence
+    // append lands before a trailing comment. One Save in the webview Plugins page
+    // against a prepared profile is what would make it a measurement.
     expect(trapped.indexOf('ui-cua')).toBeGreaterThan(trapped.indexOf(PATCH_LAYER_START))
     expect(trapped.indexOf('ui-cua')).toBeLessThan(trapped.indexOf(PATCH_LAYER_END))
     const again = mergePatchLayer(trapped, rows)

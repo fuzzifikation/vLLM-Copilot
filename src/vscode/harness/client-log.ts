@@ -28,6 +28,11 @@ export function redactClientText(value: string): string {
     const tail = /(?::\d+:\d+)?[)\]},.;:]*$/.exec(whole)?.[0] ?? ''
     return `[url]${tail}`
   })
+  // Scheme-less IPv4 and localhost addresses, plus the path behind them. The URL
+  // rule above is keyed on a scheme, so `127.0.0.1:59580/sessions/sess_…` reached
+  // the log untouched, and the path there names a session.
+  text = text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#][^\s"'<>)\]]*)?/g, '[address]')
+  text = text.replace(/\blocalhost(?::\d+)?(?:[/?#][^\s"'<>)\]]*)?/gi, '[address]')
   // Credentials in URL user-info (including URLs whose scheme was not listed).
   text = text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]+@/g, '$1[redacted]@')
   text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [redacted]')
@@ -40,7 +45,11 @@ export function redactClientText(value: string): string {
   // matched by the catch-all.
   text = text.replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|tvly-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[redacted]')
   text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, '[redacted]')
-  text = text.replace(/\b(?=[A-Za-z0-9_+=-]{32,}\b)(?=.*[0-9])[A-Za-z0-9_+=-]+\b/g, '[redacted]')
+  // The digit test belongs INSIDE the token. Written as a lookahead over the rest
+  // of the line, it redacted a 32-character key only when some unrelated digit
+  // happened to appear later in the same field, so the identical secret either
+  // vanished or reached the log depending on the prose after it.
+  text = text.replace(/\b(?=[A-Za-z0-9_+=-]{32,}\b)(?=[A-Za-z0-9_+=-]*[0-9])[A-Za-z0-9_+=-]+\b/g, '[redacted]')
   text = text.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email]')
   // Filesystem paths can identify projects or users even without a URL scheme.
   text = text.replace(/\b[A-Za-z]:\\(?:[^\s\\"'<>]+\\)*[^\s\\"'<>]*/g, '[path]')

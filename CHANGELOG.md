@@ -9,6 +9,7 @@ A link clicked in the embedded harness had no road to the editor's browser, and 
 - A web or mail link clicked in the harness panel, in a tool card, or on a deliverable opens the system browser or the OS mail handler. The panel lives in a Chromium sandbox that grants no popup permission, so every such click had been silently doing nothing.
 - A link whose scheme this window declines (`vscode://`, `dsh-app://`, `file://`) is refused with a notice naming the scheme, instead of navigating the harness view into a blank page.
 - A harness profile whose package tree was linked to an older pnpm store is reinstalled with `pnpm install --force` before the adapter installs, so a pnpm major upgrade no longer stops the harness from starting with `ERR_PNPM_UNEXPECTED_STORE`.
+- Uninstalling a running harness no longer deletes the usage record of a turn that finished while it stopped; that turn reaches the Dashboard first.
 
 ### Changed
 
