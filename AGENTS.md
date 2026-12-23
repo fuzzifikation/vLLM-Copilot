@@ -59,7 +59,7 @@ This repository is vLLM-Copilot: vLLM (and OpenRouter) models inside GitHub Copi
 | Build config, compiler flags, test commands, the TS pin | `.github/instructions/build-and-test.instructions.md` |
 | `src/vscode/**` and the webviews | `.github/instructions/vscode-conventions.instructions.md` |
 | `CHANGELOG.md`, `docs/code-review.md` | `.github/instructions/changelog-and-ledger.instructions.md` |
-| Provider path, Agent Host BYOK, the Agents-window gate, 1.146 to 1.150 behaviour | `.github/instructions/vsc-api-facts.instructions.md` |
+| Provider path, Agent Host BYOK, the Agents-window gate, 1.146 to 1.150 behaviour | `.github/instructions/vsc-api-facts.instructions.md`; the user-facing detail and the dated release archaeology live in `docs/agents-window.md` |
 | A structural or over-engineering review | `docs/complexity-audit.md`: method, doctrine, rent law, waived lists, settled rulings. Read it before running a review, it is the single repo-side source. Findings themselves live in `docs/code-review.md` |
 | Product behaviour and settings for humans | `docs/manual.md`, `docs/configuration-reference.md` |
 
