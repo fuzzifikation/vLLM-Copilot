@@ -96,6 +96,20 @@ const MAX_CLIENT_LOG_REPORTS = 40
 const CLIENT_LOG_WINDOW_MS = 60_000
 
 /**
+ * The proxy exists to host DSH inside the harness panel. A response that tells
+ * the browser not to allow framing produces an unexplained blank pane, so an
+ * HTML response loses only its frame-ancestors directive; every other CSP
+ * restriction on the page stays intact.
+ */
+function withoutFrameAncestors(policy: string): string {
+  return policy
+    .split(';')
+    .filter((part) => !/^\s*frame-ancestors(?:\s|$)/i.test(part))
+    .join(';')
+    .trim()
+}
+
+/**
  * Runs inside the embedded harness document. It only observes: original error
  * and rejection behavior is preserved, no thrown value or console argument is
  * JSON-dumped, and all transmission is best-effort. The proxy independently
@@ -617,7 +631,8 @@ export class EmbedProxy {
     const upstream = nodeRequest({ agent: false, host: target.hostname, port: target.port === '' ? 80 : Number(target.port), method: req.method, path: req.url, headers }, (up) => {
       this.ingestCookies(up.headers['set-cookie'])
       const status = up.statusCode ?? 502
-      const isHtmlPage = status === 200 && String(up.headers['content-type'] ?? '').includes('text/html') && (req.url ?? '/').split('?')[0] === '/'
+      const isHtmlResponse = String(up.headers['content-type'] ?? '').toLowerCase().includes('text/html')
+      const isHtmlPage = status === 200 && isHtmlResponse && (req.url ?? '/').split('?')[0] === '/'
       const out: Record<string, string | string[]> = {}
       for (const [k, v] of Object.entries(up.headers)) {
         if (v === undefined) continue
@@ -629,6 +644,11 @@ export class EmbedProxy {
         if (lower === 'location') {
           const rewritten = this.rewriteLocation(Array.isArray(v) ? v[0] : String(v))
           if (rewritten !== undefined) out['location'] = rewritten
+          continue
+        }
+        if (lower === 'content-security-policy' && isHtmlResponse) {
+          const policy = withoutFrameAncestors(String(v))
+          if (policy.length > 0) out[lower] = policy
           continue
         }
         out[lower] = v as string | string[]

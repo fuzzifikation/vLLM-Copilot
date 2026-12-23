@@ -38,6 +38,8 @@ const mock = vi.hoisted(() => {
     errors: [],
     /** The next warning's answer, standing in for the user's click. */
     warningReply: undefined,
+    /** The next error's answer, standing in for the user's click. */
+    errorReply: undefined,
     quickPicks: 0,
     progress: 0,
     executed: [],
@@ -201,7 +203,7 @@ const mock = vi.hoisted(() => {
     },
     showErrorMessage: async (message, ...items) => {
       rec.errors.push({ message, items })
-      return undefined
+      return typeof rec.errorReply === 'function' ? rec.errorReply(message, items) : rec.errorReply
     },
     showQuickPick: async () => {
       rec.quickPicks++
@@ -489,6 +491,7 @@ function clearNotices() {
   recorder.progress = 0
   recorder.executed = []
   recorder.warningReply = undefined
+  recorder.errorReply = undefined
   recorder.configWrites = []
   edges.preflight.mockClear()
   edges.runtime.mockClear()
@@ -1512,9 +1515,82 @@ describe('a delete that stopped short', () => {
     const report = recorder.warnings.find((w) => w.items?.includes('Remove Empty Folder'))
     expect(report).toBeDefined()
     expect(report.message).toContain('every file')
+    expect(report.message).toContain('delete the empty folder manually')
+    expect(report.message).toContain('does not request elevation')
+    expect(report.items).toContain('Open Folder')
     // Nothing of the user's survived the walk, and the click takes the shell.
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
     expect(recorder.infos.some((m) => m.includes('empty harness folder is gone'))).toBe(true)
+  })
+
+  it('handles the user choosing Open Folder for an emptied shell', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    edges.removeTree = async (root) => {
+      for (const name of readdirSync(root)) rmSync(path.join(root, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) return 'Open Folder'
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    // Opening the locked folder itself would make it a holder again. Reveal
+    // its parent so the user can delete the leftover safely.
+    expect(recorder.openedExternal).toContain(storage)
+    expect(recorder.openedExternal).not.toContain(path.join(storage, 'dsh-home'))
+  })
+
+  it('never recursively deletes files another window creates before Remove Empty Folder is clicked', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    const root = path.join(storage, 'dsh-home')
+    const newcomer = path.join(root, 'keep-me.txt')
+    edges.removeTree = async (folder) => {
+      for (const name of readdirSync(folder)) rmSync(path.join(folder, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) {
+        // Between the report and the click, another window installs here.
+        writeFileSync(newcomer, 'new harness data', 'utf8')
+        return 'Remove Empty Folder'
+      }
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(existsSync(newcomer)).toBe(true)
+    expect(readFileSync(newcomer, 'utf8')).toBe('new harness data')
+    expect(recorder.warnings.some((w) => w.message.includes('no longer empty'))).toBe(true)
+  })
+
+  it('reports an emptied folder that disappeared before Remove Empty Folder is clicked', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    const root = path.join(storage, 'dsh-home')
+    edges.removeTree = async (folder) => {
+      for (const name of readdirSync(folder)) rmSync(path.join(folder, name), { recursive: true, force: true })
+      throw EPERM()
+    }
+    recorder.warningReply = (message) => {
+      if (message.startsWith('Uninstall the DeepSeek Harness?')) return 'Uninstall'
+      if (message.includes('empty folder')) {
+        rmSync(root, { recursive: true, force: true })
+        return 'Remove Empty Folder'
+      }
+      return undefined
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.errors).toEqual([])
+    expect(recorder.infos.some((m) => m.includes('already gone'))).toBe(true)
   })
 
   it('still reports a real failure with the survivors named when files remain', async () => {
@@ -1530,9 +1606,30 @@ describe('a delete that stopped short', () => {
     expect(recorder.infos.some((m) => m.includes('uninstalled ('))).toBe(false)
     const failure = recorder.errors.find((e) => e.items?.includes('Try Again'))
     expect(failure).toBeDefined()
-    expect(failure.message).toContain('NOT fully uninstalled')
+    expect(failure.message).toContain('only partly uninstalled')
+    expect(failure.message).toContain('We removed what we could')
+    expect(failure.message).toContain('The delete reported:')
+    expect(failure.message).toContain('EPERM')
+    expect(failure.message).toContain('delete the folder manually')
+    expect(failure.message).toContain('does not request elevation')
     expect(failure.message).toContain('.credentials.yaml')
+    expect(failure.items).toContain('Open Folder')
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(true)
+  })
+
+  it('opens the containing folder for manual cleanup instead of the locked directory', async () => {
+    await activateHarness(context)
+    clearNotices()
+    startFlow()
+    recorder.warningReply = (message) => (message.startsWith('Uninstall the DeepSeek Harness?') ? 'Uninstall' : undefined)
+    recorder.errorReply = 'Open Folder'
+    edges.removeTree = async () => {
+      throw EPERM()
+    }
+
+    expect(await uninstall()).toBeUndefined()
+    expect(recorder.openedExternal).toContain(storage)
+    expect(recorder.openedExternal).not.toContain(path.join(storage, 'dsh-home'))
   })
 
   it('finishes on retry even after a prior pass already deleted vllmc (no ENOENT on start.lock)', async () => {

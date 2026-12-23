@@ -140,4 +140,4 @@ The first three stages are complete when all of the following are true:
 - Our vLLM continuation flags, empty-prefill heuristic, and committed-output guard.
 - The Copilot consumer's existing BYOK-compatible JSON repair. Its safety for mutating tools is a separate question; this plan merely refuses to spread it into the harness without evidence.
 - Copilot prompt injection, sampling, model modes, provider headers, and usage semantics.
-- Unrelated upstream-ownership findings from the audit, including the generated patch fence overwriting DSH settings and preset copying. Those need their own changes; folding them into retry work would make neither reviewable.
+- Unrelated upstream-ownership findings from the audit. The generated patch fence now preserves DSH-written rows, and preset mirroring is accepted architecture debt under [harness.md](harness.md) surface law 26; neither belongs in retry work.

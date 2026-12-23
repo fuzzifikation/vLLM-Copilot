@@ -52,6 +52,30 @@ function fakeHarness() {
       res.end('{"ok":true}')
       return
     }
+    if (req.url === '/expired') {
+      res.writeHead(401, {
+        'content-type': 'TEXT/HTML; charset=utf-8',
+        'content-security-policy': "default-src 'self'; Frame-Ancestors 'none'; script-src 'self'",
+      })
+      res.end('<!doctype html><html><body>Your harness session expired.</body></html>')
+      return
+    }
+    if (req.url === '/expired-bare') {
+      res.writeHead(401, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "frame-ancestors 'none'",
+      })
+      res.end('<!doctype html><html><body>Session rejected.</body></html>')
+      return
+    }
+    if (req.url === '/api/frame-policy') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-security-policy': "frame-ancestors 'none'",
+      })
+      res.end('{"ok":true}')
+      return
+    }
     res.writeHead(404)
     res.end()
   })
@@ -115,6 +139,34 @@ it('the embed proxy gate refuses foreign browser traffic and keeps every panel r
     expect(harness.seen.some((s) => s.url.startsWith('/__dsh'))).toBe(false)
     // The refused forwards never touched the harness with the jar in hand.
     expect(harness.seen.filter((s) => s.url === '/api/turn').every((s) => s.cookie === 'dsh_session=s3cret')).toBe(true)
+  } finally {
+    proxy.close()
+    harness.server.close()
+  }
+})
+
+it('lets a rejected HTML page render by removing only frame-ancestors from its CSP', async () => {
+  const harness = await fakeHarness()
+  const proxy = new EmbedProxy({ port: 0, log })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  try {
+    // The 401 document keeps every other security directive but stops
+    // forbidding the harness panel from framing the page that explains the 401.
+    let r = await fetch(`${addr}/expired`, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' } })
+    expect(r.status).toBe(401)
+    expect(await r.text()).toContain('Your harness session expired.')
+    expect(r.headers.get('content-security-policy')).toBe("default-src 'self'; script-src 'self'")
+
+    // If frame-ancestors was the whole policy, omit the now-empty header.
+    r = await fetch(`${addr}/expired-bare`)
+    expect(r.status).toBe(401)
+    expect(r.headers.get('content-security-policy')).toBeNull()
+
+    // The rewrite is scoped to HTML. Non-HTML responses keep upstream CSP.
+    r = await fetch(`${addr}/api/frame-policy`)
+    expect(r.status).toBe(200)
+    expect(r.headers.get('content-security-policy')).toBe("frame-ancestors 'none'")
   } finally {
     proxy.close()
     harness.server.close()

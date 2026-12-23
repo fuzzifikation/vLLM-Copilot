@@ -5,7 +5,7 @@
  * transaction.
  */
 import * as vscode from 'vscode'
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import path from 'node:path'
 import type { Bridge, BridgeLog } from './bridge.js'
 import type { BridgePaths } from './paths.js'
@@ -178,20 +178,48 @@ export function createUninstallHarness(deps: UninstallHarnessDeps): () => Promis
         logger.info(`uninstall emptied ${paths.root} (${formatBytes(freed)} freed); only the empty folder itself refused to go: ${failure.message}`)
         const choice = await vscode.window.showWarningMessage(
           `DeepSeek Harness uninstalled: every file under ${paths.root} is gone (${formatBytes(freed)} freed). ` +
-            'Only the empty folder itself is left, and a program standing INSIDE it - a terminal or an Explorer window - is holding it; that holder never appears in the process scan and no delete succeeds while it stands. ' +
-            'Close what is opened there and take the folder now, or leave it: the next editor start deletes it. Nothing of yours remains.',
+            'The empty folder itself is still held by a program using it as its current folder, usually a terminal or File Explorer window. ' +
+            'Close that window, then delete the empty folder manually or choose "Remove Empty Folder" to try again. ' +
+            'The uninstaller itself does not request elevation. When checked, no harness files remained inside; the next editor start also tries to remove the folder if it is still empty.',
           'Remove Empty Folder',
+          'Open Folder',
           'Show Log',
         )
         if (choice === 'Remove Empty Folder') {
-          if (deletableWithin(paths.root, path.dirname(paths.root))) {
-            try {
-              rmSync(paths.root, { recursive: true, force: true })
-              void vscode.window.showInformationMessage('The empty harness folder is gone.')
-            } catch (err) {
-              void vscode.window.showWarningMessage(`The empty folder is still held (${(err as Error).message}). The next editor start removes it.`)
+          if (!deletableWithin(paths.root, path.dirname(paths.root))) {
+            if (existsSync(paths.root)) {
+              void vscode.window.showWarningMessage(
+                `The folder ${paths.root} is no longer the empty directory this dialog reported, so it was left untouched. Look at it before deleting it by hand.`,
+              )
+            } else {
+              void vscode.window.showInformationMessage('The empty harness folder is already gone.')
+            }
+            return
+          }
+          try {
+            // Never recurse here: the dialog may have waited while another
+            // window installed into the same tree. rmdir only removes a
+            // directory that is still empty and otherwise leaves it alone.
+            rmdirSync(paths.root)
+            void vscode.window.showInformationMessage('The empty harness folder is gone.')
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code
+            if (code === 'ENOENT') {
+              void vscode.window.showInformationMessage('The empty harness folder is already gone.')
+            } else if (code === 'ENOTEMPTY' || code === 'EEXIST') {
+              void vscode.window.showWarningMessage(
+                `The folder ${paths.root} is no longer empty, so it was left untouched. Run Uninstall Harness again to remove the new contents.`,
+              )
+            } else {
+              void vscode.window.showWarningMessage(
+                `The empty folder is still held (${(err as Error).message}). Close the program using it, then delete the folder manually in File Explorer or a terminal. The uninstaller itself does not request elevation.`,
+              )
             }
           }
+        } else if (choice === 'Open Folder') {
+          // Open the parent so revealing the leftover does not itself hold the
+          // directory the message asks the user to delete.
+          await vscode.env.openExternal(vscode.Uri.file(path.dirname(paths.root)))
         } else if (choice === 'Show Log') showOutput()
         return
       }
@@ -206,14 +234,17 @@ export function createUninstallHarness(deps: UninstallHarnessDeps): () => Promis
           (remaining.length ? `; still naming that folder: ${remaining.map(label).join(', ')}` : '; nothing in the process table names that folder'),
       )
       const choice = await vscode.window.showErrorMessage(
-        `DeepSeek Harness was NOT fully uninstalled; the folder is still at ${paths.root}.${inside} ` +
+        `DeepSeek Harness was only partly uninstalled. We removed what we could, but the folder is still at ${paths.root}.${inside} ` +
           (remaining.length
             ? `Still naming it in their command lines: ${remaining.map(label).join(', ')}.`
-            : 'Nothing in the process table names that folder, which is not the same as nothing holding it: a program standing INSIDE the folder, a terminal or an Explorer window, blocks the delete and is invisible from here. Close anything opened in it and try again.'),
+            : 'Nothing in the process table names that folder, which is not the same as nothing holding it: a program standing INSIDE the folder, usually a terminal or File Explorer window, blocks the delete and is invisible here.') +
+          ` The delete reported: ${failure.message}. Close any program using that folder, then delete the folder manually in File Explorer or a terminal, or choose "Try Again" to retry. The uninstaller itself does not request elevation.`,
         'Try Again',
+        'Open Folder',
         'Show Log',
       )
       if (choice === 'Try Again') void vscode.commands.executeCommand('vllm-copilot.harness.uninstall')
+      else if (choice === 'Open Folder') await vscode.env.openExternal(vscode.Uri.file(path.dirname(paths.root)))
       else if (choice === 'Show Log') showOutput()
       return
     }
