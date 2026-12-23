@@ -98,20 +98,27 @@ export async function startMockBackend(): Promise<MockBackend> {
   return backend;
 }
 
-/** One OpenAI-compatible SSE chunk. */
+/** One OpenAI-compatible SSE exchange, split the way vLLM splits it. */
 export function chunk(delta: unknown, finish: string | null = null, usage?: unknown): string {
-  const c: Record<string, unknown> = {
+  const base = {
     id: 'cmpl-e2e',
     object: 'chat.completion.chunk',
     created: 1,
     model: MODEL_ID,
-    choices: [{ index: 0, delta, finish_reason: finish }],
   };
-  if (usage) {
-    c.choices = [];
-    c.usage = usage;
-  }
-  return `data: ${JSON.stringify(c)}\n\n`;
+  const terminal = `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  // vLLM sends the terminal signal and the usage block as two chunks:
+  // `choices: [{ index, delta, finish_reason }]`, then a trailing `choices: []`
+  // chunk carrying `usage` (BerriAI/litellm#25389 quotes both vLLM lines). This
+  // helper used to cram both into one chunk and empty `choices` to make room for
+  // the usage, which silently dropped the finish_reason. Every mocked completion
+  // then looked to the provider like a stream cut mid-flight, and since the
+  // truthful-completion guard landed (1.40.12) the provider said so in the answer
+  // text and three assertions read that as a product bug. The mock was lying,
+  // not the product.
+  if (!usage) return terminal;
+  const usageChunk = `data: ${JSON.stringify({ ...base, choices: [], usage })}\n\n`;
+  return (finish ? terminal : '') + usageChunk;
 }
 
 /** Close the SSE stream with the usage chunk (choices empty, as vLLM sends) and [DONE]. */
