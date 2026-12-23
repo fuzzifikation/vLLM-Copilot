@@ -40,7 +40,17 @@ Expected: a selection failure answers "not ready", so the tool is withheld from 
 
 Not re-verified on a newer version: 0.2.2-rc.5 removed the `web.searchProvider` pin from `@deepseek-ai/dsh-base` (only `fetchProvider: http` remains), so a single registered provider now auto-selects and our own pin-missing case is gone. We have not re-run the offered-and-doomed symptom with zero providers registered on rc.5; the readiness branch reads the same.
 
-vLLM-Copilot posture (fixes our composition, not the readiness answer): we ship a provider row of our own, `dsh/plugin/search.js` registering `search-engines.js`  -  keyless DuckDuckGo with a keyless Bing behind it, self-hosted SearXNG and keyed Brave/Tavily ahead of that floor when configured, environment-only settings, no dependency, and no query ever sent to DeepSeek. A deployment with our plugin disabled still gets the offered-and-doomed tool.
+vLLM-Copilot posture (fixes our composition, not the readiness answer): since 2026-12-23 we ship an arbiter, not an engine. `dsh/plugin/search.js` registers provider `vllmc-none`, sends no query anywhere, and answers `web_search` with a sentence sending the user to this extension's First Steps page (our `docs/harness.md` ruling 11 records the decision and why the keyless chain we used to ship is deleted). That registration is what makes the symptom above survivable instead of silent: with no provider at all, readiness still answers ready and the model receives a bare failure code; with ours registered, the same moment returns guidance the user can act on, and `available()` yields the slot to any real provider the user installs, with no restart. A deployment with our plugin disabled still gets the offered-and-doomed tool.
+
+## 8. The search tool's standing cite line survives a result with no sources
+
+Version observed: `@deepseek-ai/dsh-tool-web` as shipped in `@deepseek-ai/dsh` 0.3.0-rc.4, seen live on 2026-12-23 through the `web_search` tool.
+
+What happened: a provider that returns `content` with an empty `sources[]` still gets the renderer's standing tail, `Cite the relevant URLs above as markdown links in your answer` (`dsh-tool-web/src/search.ts:107`). The same renderer branches on an empty result two lines earlier at `:101`, so it already knows no source exists, and it pushes the cite instruction after that branch regardless. A model obeying it has nothing above to cite and an instruction to produce a link anyway.
+
+Expected: the instruction only when `sources.length > 0`.
+
+vLLM-Copilot posture: our arbiter's answer text says the result carries no sources and that nothing may be cited, which is our own sentence about our own answer rather than a clamp on the renderer (standing ruling 2026-12-22). The unconditional line stays filed here.
 
 ---
 

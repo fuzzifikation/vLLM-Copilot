@@ -522,10 +522,11 @@ function focus() {
   fire('onDidChangeWindowState', { focused: true })
 }
 
-/** The copy the pitch state shows, straight out of `harnessView.ts`: pitch, install, and the three session prompt controls, which are discoverable before install because they create nothing on their own. */
+/** The copy the pitch state shows, straight out of `harnessView.ts`: pitch, install, the First Steps page (it answers "what am I about to install" and creates nothing), and the three session prompt controls, which are discoverable before install because they create nothing on their own. */
 const PITCH_ROWS = [
   'Run an agent on your own models',
   'Install DeepSeek Harness\u2026',
+  'First Steps\u2026',
   'Set Harness Personality\u2026',
   'Toggle Harness Prompt Recording',
   'Open Harness Recording',
@@ -604,9 +605,9 @@ describe('a window that activated before the harness existed', () => {
     expect(recorder.pill.command).toBe('vllm-copilot.harness.open')
     expect(recorder.pill.tooltip).toContain('start it and open it')
     // Stopped installed sidebar: Open + Open in Browser + Start at top, 3 collapsed groups, Add GitHub Copilot Models at the very bottom.
-    expect(rows()).toEqual(['Open Harness', 'Open in Browser', 'Start', 'Prompts', 'Diagnostics', 'Maintenance', 'Add GitHub Copilot Models\u2026'])
+    expect(rows()).toEqual(['Open Harness', 'Open in Browser', 'Start', 'First Steps', 'Prompts', 'Diagnostics', 'Maintenance', 'Add GitHub Copilot Models\u2026'])
     const topItems = recorder.treeProvider.getChildren()
-    const groupItems = topItems.slice(3, 6)
+    const groupItems = topItems.slice(4, 7)
     const groupChildren = groupItems.flatMap((g) => recorder.treeProvider.getChildren(g))
     const maintenanceGroup = groupItems.at(-1)
     const maintenanceChildren = recorder.treeProvider.getChildren(maintenanceGroup)
@@ -621,6 +622,7 @@ describe('a window that activated before the harness existed', () => {
       'Open in Browser',
       'Restart',
       'Stop',
+      'First Steps',
       'Prompts',
       'Diagnostics',
       'Maintenance',
@@ -630,8 +632,8 @@ describe('a window that activated before the harness existed', () => {
     expect(restartItem.iconPath.id).toBe('debug-restart')
     expect(restartItem.description).toBe('drains in-flight')
     const allIds = new Set([
-      ...topItems.slice(0, 3).map((i) => i.command.command),
-      ...runningTop.slice(0, 5).map((i) => i.command.command),
+      ...topItems.slice(0, 4).map((i) => i.command.command),
+      ...runningTop.slice(0, 6).map((i) => i.command.command),
       topItems.at(-1).command.command,
       ...groupChildren.map((i) => i.command.command),
     ])

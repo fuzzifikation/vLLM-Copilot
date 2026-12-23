@@ -1,6 +1,6 @@
 # Feature Ideas: vLLM Capabilities → Better VS Code Experience
 
-**Generated:** 2026-06-06. **Updated:** 2026-12-22. This is the active, evidence-gated idea list. Shipped and abandoned entries are deleted; git history and the changelog hold them. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
+**Generated:** 2026-06-06. **Updated:** 2026-12-23. This is the active, evidence-gated idea list. Shipped and abandoned entries are deleted; git history and the changelog hold them. **Source:** [vLLM SamplingParams API Reference](https://docs.vllm.ai/en/latest/api/vllm/sampling_params.html)
 
 **Context:** vLLM supports many per-request sampling parameters. These represent opportunities to build features that VS Code's built-in Copilot doesn't have, making vLLM-Copilot the superior local model integration.
 
@@ -440,20 +440,6 @@ Structural changes that make maintaining and expanding easier. None is user-faci
 **Build trigger:** the gateway exposes either shape. Until then nothing client-side can attribute the traffic honestly, and a merged guess on a card is worse than an absent row.
 
 **Priority:** P3. **Effort:** Low client-side once the endpoint exists (a fetch plus a `recordExternalRequest` fold); the real work is upstream.
-
-## 🔑 Harness web search: an off, and a place to type a key
-
-**Category:** Harness egress **Status:** Direction approved 2026-12-22, unbuilt; technical design still open. Law: [harness.md](harness.md) rulings 24 and 25. Inventory and corrected design constraints: [harness-egress.md](harness-egress.md).
-
-**Problem:** `web_search` runs on a keyless cascade that works while a third party allows it (measured: DuckDuckGo challenged this machine's IP for over five minutes) and falls back on a feed Microsoft licenses for private, non-commercial RSS use. The cascade can try several engines for one call. Configuration is environment-only: Brave, Tavily, or SearXNG requires an inherited variable and an editor restart or a newly spawned harness, and there is no off switch. A DeepSeek platform key already configures ordinary models through the registry; it does not configure this search provider, and the native DeepSeek search rows are disabled.
-
-**Approved direction:** `vllm-copilot.harness.webSearch: 'auto' | 'brave' | 'tavily' | 'off'` plus a search API key, injected into the harness child environment at the `bridge.ts` callback that already passes `VLLMC_EDITOR_*`. A keyed engine names itself in `VLLMC_SEARCH_ENGINE`, which drops the keyless floor; the existing plugin already supports that precedence. `off` needs new plugin code to register no provider. Under rc4 an absent provider would still leave `web_search` advertised and failing in every preset carrying `tool-web`, so hiding the dead tool is part of the work. One generic key reused across Brave and Tavily is unsafe; credential separation is unresolved.
-
-The DeepSeek native search rows are a separate problem. They are not key-only: they inject the currently disabled `deepseek-auth`, support account authentication in some modes, and the Search/Fetch API row registers both capabilities and sends a prompt prefix by default. Mounting them beside our always-available provider also creates a second selector. They are not part of the first slice unless that design is settled.
-
-**Build trigger:** approved for implementation, not started. The first slice is our own search choice and off; native DeepSeek search is not required for it.
-
-**Priority:** P2. **Effort:** Not estimated until the scope is settled. The own-provider selector is small, but the original half-day estimate priced only the env callback. It omitted the off-state tool visibility, plaintext and child-shell disclosure, restart semantics, engine-specific credentials, and their rails.
 
 ## 🔌 Add Server for a vendor whose `/v1/models` says nothing about context
 

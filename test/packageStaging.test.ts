@@ -47,6 +47,10 @@ describe('dual-license invariants', () => {
     expect(result.status, result.stderr).toBe(0);
     const lines = result.stdout.split(/\r?\n/);
     expect(lines).toContain('resources/update.md');
+    // Both shipped Markdown pages. The onboarding page is the one the harness's
+    // web_search answer routes a user to, so a `.vscodeignore` edit that drops it
+    // leaves instructions pointing at a file that is not in the product.
+    expect(lines).toContain('resources/first-steps.md');
     // The harness is a feature of this extension now, and it runs from files
     // outside out/: the plugin dsh loads, the shared helpers the extension
     // imports at runtime, the certified version pin and the status-bar font.

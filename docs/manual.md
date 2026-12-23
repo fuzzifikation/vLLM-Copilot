@@ -51,6 +51,10 @@ Deep-Dive is read-only and vLLM-only. It takes one fresh reading when opened or 
 
 DeepSeek Harness is the optional second interface over the same registry. It is dormant until installed. The [README harness guide](../README.md#deepseek-harness) covers prerequisites and setup, the [surface specification](harness-ui.md) states the UX contract, the [Configuration Reference](configuration-reference.md#deepseek-harness-settings) owns every harness setting, and [the design law](harness.md) owns architecture and rulings.
 
+### First Steps page
+
+**First Steps** is the harness onboarding page shipped with the extension: what it runs on, what leaves the machine, and how to turn web search on. It opens once after a first successful install. The sidebar row **First Steps** and the palette command `DeepSeek Harness: Show Harness First Steps` reopen it at any time. Web search stays off by design until the user installs a provider plugin, and that page names the routes.
+
 ### Session personality & prompt recording
 
 Copilot personalities and harness personalities are independent. The harness uses one session-wide native persona template or one of four bundled voices, so its voice reaches every provider inside dsh. Prompt recording writes the harness's own system messages to the workspace recording file and is controlled separately from Copilot capture. Settings and behavior are listed in the [harness settings reference](configuration-reference.md#deepseek-harness-settings).

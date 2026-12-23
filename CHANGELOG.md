@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.40.13
+
+Harness web search read results pages that are not ours to read. That is gone, the harness now sends no search query to anyone, and search becomes something you turn on by choosing a provider.
+
+### Added
+
+- **First Steps**, the harness onboarding page, opens once after a first harness install. The **First Steps** sidebar row and **DeepSeek Harness: Show Harness First Steps** reopen it, and the `web_search` answer now points the model at that page.
+- **`VLLMC_WEB_SEARCH=hide`** keeps `web_search` away from the model entirely instead of answering it with instructions. It is read once when the harness starts, so changing it takes a restart. `guide` stays the default.
+
+### Changed
+
+- **`web_search` now explains itself and sends nothing.** The harness carries a placeholder provider that makes no request of any kind: a search answers the model that no search backend is configured and sends the user to the new **First Steps** page, which names the two ways to install a provider and the key one may ask for. Install a provider and it answers your searches from then on, with no restart and no vLLM-Copilot setting involved.
+- **`VLLMC_SEARCH_ENGINE`, `VLLMC_SEARCH_SEARXNG_URL`, `VLLMC_SEARCH_BRAVE_API_KEY`, `VLLMC_SEARCH_TAVILY_API_KEY` and `VLLMC_SEARCH_TIMEOUT_MS` do nothing.** Nothing reads them anymore.
+
+### Removed
+
+- **Keyless `web_search` engines.** With no DeepSeek key the harness used to answer `web_search` by scraping DuckDuckGo's results page, with Bing's RSS feed behind it. Both are pages written for a human browser, and Bing's own feed states its results may be used only "for rendering Bing results within an RSS aggregator for your personal, non-commercial use", which a production extension does not satisfy. Neither answered well enough to be worth arguing about.
+
 ## v1.40.12
 
 A link clicked in the embedded harness had no road to the editor's browser, and a link in an unsupported scheme could destroy the panel. A pnpm major upgrade could also stop the harness from starting, with its profile still linked to the old store. Both link roads now run through this window, and the profile is repaired before the next start.

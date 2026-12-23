@@ -26,6 +26,9 @@ const STOPPED_TOP_IDS = [
   'vllm-copilot.harness.open',
   'vllm-copilot.harness.openInBrowser',
   'vllm-copilot.harness.start',
+  // Last of the daily rows, never above the lifecycle: it is the page a new user
+  // reaches for when the harness works and they do not know what it can do.
+  'vllm-copilot.harness.firstSteps',
 ] as const;
 
 const RUNNING_TOP_IDS = [
@@ -34,6 +37,7 @@ const RUNNING_TOP_IDS = [
   'vllm-copilot.harness.openInBrowser',
   'vllm-copilot.harness.restart',
   'vllm-copilot.harness.stop',
+  'vllm-copilot.harness.firstSteps',
 ] as const;
 
 /** Top-level action pinned at the very bottom of the installed section for visibility. */
@@ -108,6 +112,7 @@ const SIDEBAR_META: Record<string, { label?: string; description?: string; icon:
   'vllm-copilot.harness.setPersonality': { label: 'Set Personality\u2026', icon: 'person' },
   'vllm-copilot.harness.toggleRecording': { label: 'Toggle Prompt Recording', icon: 'record' },
   'vllm-copilot.harness.openRecording': { label: 'Open Recording', icon: 'output' },
+  'vllm-copilot.harness.firstSteps': { label: 'First Steps', icon: 'rocket' },
   'vllm-copilot.harness.addCopilotModels': { label: 'Add GitHub Copilot Models\u2026', icon: 'github' },
   'vllm-copilot.harness.showLogs': { label: 'Show Logs', icon: 'output' },
   'vllm-copilot.harness.report': { label: 'Show Status', icon: 'report' },
@@ -278,7 +283,19 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         row.command = { command, title: label };
         return row;
       });
-      return [pitch, install, ...promptRows];
+      // The same page the installed sidebar offers, reachable before anything is
+      // installed: it answers "what am I about to install" honestly, including
+      // that web search stays off by design until the user turns it on.
+      const firstStepsRow = (): vscode.TreeItem => {
+        const row = new vscode.TreeItem('First Steps…', vscode.TreeItemCollapsibleState.None);
+        row.iconPath = new vscode.ThemeIcon('rocket');
+        row.tooltip = new vscode.MarkdownString(
+          'What the harness is and where its privacy switches live, including how to turn web search on when you want it. Opens a Markdown page; installs nothing and starts nothing.',
+        );
+        row.command = { command: 'vllm-copilot.harness.firstSteps', title: 'Show Harness First Steps' };
+        return row;
+      };
+      return [pitch, install, firstStepsRow(), ...promptRows];
     }
 
     const byId = this.readManifestCommands();

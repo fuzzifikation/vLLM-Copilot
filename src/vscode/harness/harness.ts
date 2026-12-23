@@ -1521,6 +1521,39 @@ export async function activateHarness(
    * under the same start lock Start holds, because concurrent npm installs
    * into one runtime tree is the exact corruption start-lock.ts exists for.
    */
+  const FIRST_STEPS_FLAG = 'vllmCopilot.firstSteps.shown'
+
+  /**
+   * The shipped onboarding page, opened exactly the way the release-note page is:
+   * a Markdown preview of a file inside the VSIX. `resources/first-steps.md` holds
+   * what only this extension can say about the harness, that your own servers are
+   * the only egress, that web search stays off until you choose it, and the two
+   * real routes to a provider plugin. The `web_search` answer points here rather
+   * than trying to explain installation from inside a tool result.
+   */
+  async function showFirstSteps(): Promise<void> {
+    const uri = vscode.Uri.joinPath(context.extensionUri, 'resources', 'first-steps.md')
+    await vscode.commands.executeCommand('markdown.showPreview', uri, undefined, { locked: true })
+  }
+
+  /**
+   * Once, on the install the user just asked for. A repair and an update stay
+   * quiet, and the flag commits only after the preview opened, so a window that
+   * could not show it tries again on the next install. Onboarding is never a
+   * reason to report a finished install as failed: every failure here is one
+   * log line and the sidebar row that still works.
+   */
+  async function maybeShowFirstSteps(): Promise<void> {
+    if (context.globalState.get<boolean>(FIRST_STEPS_FLAG) === true) return
+    try {
+      await showFirstSteps()
+    } catch (err) {
+      logger.warn(`first steps could not be opened: ${(err as Error).message}`)
+      return
+    }
+    await context.globalState.update(FIRST_STEPS_FLAG, true)
+  }
+
   async function installOrUpdateHarness(): Promise<void> {
     // The same setup step ahead of the version picker: choosing a dsh version is
     // a download decision, and there is nothing to download for yet.
@@ -1652,6 +1685,9 @@ export async function activateHarness(
       // The download the user just asked for has landed: the pill, the ingest
       // timer and the sidebar rows all switch over on the stamp it wrote.
       syncInstalledState()
+      // `installed` is the state before this prepare: a first harness gets the
+      // page, a repair or an update does not push a tab in front of the user.
+      if (!installed) void maybeShowFirstSteps()
       void vscode.window
         .showInformationMessage(
           `DeepSeek Harness ${prepared.dshVersion} is installed and ready, not running. Start it from the pill whenever you like.`,
@@ -1891,6 +1927,15 @@ export async function activateHarness(
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.installOrUpdate', async () => {
       await installOrUpdateHarness()
+    }),
+    // Reachable before any install as well: the page is the honest answer to
+    // "what am I about to install", and the search-off ruling belongs in it.
+    vscode.commands.registerCommand('vllm-copilot.harness.firstSteps', async () => {
+      try {
+        await showFirstSteps()
+      } catch (err) {
+        void vscode.window.showWarningMessage(`Could not open the First Steps page: ${(err as Error).message}`)
+      }
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.uninstall', async () => {
       await uninstallHarness()

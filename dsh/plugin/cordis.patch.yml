@@ -13,6 +13,12 @@
 # absent (or a provider that never registers) can never take chat routing with it.
 # `web` is a profile-root row in dsh-base (all 99 base rows share one level), which
 # is what makes a root-level inject of it legal.
+# This row mounts an arbiter, not a search engine: search.js registers no backend,
+# sends no query anywhere, and answers web_search with instructions to install a
+# provider plugin, or withdraws the tool when VLLMC_WEB_SEARCH=hide. It stays mounted
+# on purpose. With no provider at all, dsh answers readiness as ready and hands the
+# model a tool that can only fail (upstream entry 7), so our registration is the
+# difference between a dead end and a sentence the user can act on.
 - insert:
     - id: vllmc-adapter
       name: 'dsh-adapter-vllmc'

@@ -1,10 +1,10 @@
-<!-- updatePage: 1.40.12 -->
+<!-- updatePage: 1.40.13 -->
 
-# What's new in vLLM-Copilot 1.40.12
+# What's new in vLLM-Copilot 1.40.13
 
-This notice comes from the **vLLM-Copilot** extension, version **1.40.12**, installed in this editor.
+This notice comes from the **vLLM-Copilot** extension, version **1.40.13**, installed in this editor.
 
-**Links inside the harness work now.** In the harness editor tab, a web or mail link you click opens your system browser or your mail program. That tab runs in a sandbox that grants no permission to raise a popup, so those clicks used to do nothing at all. A link in a scheme the editor will not open, `vscode://` for example, is now refused with a notice naming it, because one such link could navigate the tab away and leave a blank page behind. Running the harness in an Edge or Chrome app window, or in a browser? Links there already worked the browser's own way and still do, and nothing is refused in them.
+**Harness web search no longer reads anyone's pages.** Until this release, `web_search` in the DeepSeek Harness worked with no account and no key because the extension went and read DuckDuckGo's results page itself, with Bing's RSS feed behind it. Those are pages written for a human browser, and Bing's feed states that its results may be used only for rendering Bing results within an RSS aggregator for personal, non-commercial use, which a production extension is not. The scraping is gone, and the extension sends no search query to anyone: a search now tells the model that no search backend is configured and points to the DeepSeek Harness plugins page, where you choose a provider and, where one asks, your own key. Install a provider there and it answers your searches from that moment on, with no restart and no change to vLLM-Copilot settings. If you would rather the model never saw the tool at all, start the harness with `VLLMC_WEB_SEARCH=hide`.
 
 ## About the DeepSeek Harness
 

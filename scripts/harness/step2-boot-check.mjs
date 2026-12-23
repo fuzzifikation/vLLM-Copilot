@@ -35,8 +35,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { startDemoBackend, startFakeSearchEngine, toolCallChunks } from '../../test/harness/demo-backend.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { startDemoBackend, startSearchTripwire, toolCallChunks } from '../../test/harness/demo-backend.mjs'
 import { COPILOT_INSTRUCTIONS_CHILD_ID, EDITOR_TOOLS_CHILD_ID, copilotInstructionsChildLines } from '../../dsh/shared/overlay.mjs'
 import { describeDshVersion } from './dsh-version.mjs'
 
@@ -69,6 +69,12 @@ if (!existsSync(path.join(pluginStage, 'package.json'))) {
   console.error('FAIL: staged plugin missing; run `npm run harness:stage` first')
   process.exit(1)
 }
+
+// The guidance the boot must hand back is read from the STAGED plugin, because
+// that is the module the boot loads: a rail that imported the source tree instead
+// would certify the bytes it wrote against while the stage shipped something else,
+// which is the same hazard the adapter-byte check below exists for.
+const { GUIDANCE } = await import(pathToFileURL(path.join(pluginStage, 'search.js')).href)
 
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, {
@@ -134,13 +140,11 @@ const backend = await startDemoBackend({
     { id: 'wire-cheap', max_model_len: 8192 },
   ],
 })
-// The search engine this rail controls. The composed provider is pointed at it by
-// environment, so a search turn is certified without the internet - and without a
-// green gate betting on whether a public engine feels like answering today
-// (DuckDuckGo serves this machine an image challenge and calls it HTTP 202).
-const engine = await startFakeSearchEngine()
+// The search tripwire. Its address is handed to NOBODY: the arbiter has no engine
+// to be pointed at, so an empty request record is the contract and any entry in it
+// is a search that left the machine.
+const tripwire = await startSearchTripwire()
 const SEARCH_QUERY = 'vllm kv cache offload rail probe'
-const CITED_URL = 'http://127.0.0.1:9/rail-citation'
 // Markers for the two prompt seams. Synthetic on purpose: no real prompt text
 // belongs in a fixture or a log (harness law).
 const PERSONA_MARKER = 'VLLMC-STEP2-PERSONA: the restrained harness voice the rail writes.'
@@ -151,7 +155,7 @@ const INSTRUCTION_MARKER = 'VLLMC-STEP2-INSTRUCTION: the rail owns this instruct
 // or aux title call) consumed which spec.
 backend.script(
   { chunks: toolCallChunks('web_search', { queries: [SEARCH_QUERY] }) },
-  { reply: `VLLMC-STEP2-MARKER: ${CITED_URL}` },
+  { reply: 'VLLMC-STEP2-MARKER: the guidance arrived and the rail answered with it' },
   { reply: 'VLLMC-STEP2-MARKER: short title' },
 )
 
@@ -331,10 +335,15 @@ try {
   // MUST be async: the wiretap server shares this event loop, and spawnSync
   // would freeze it while the child is trying to call it.
   const { spawn } = await import('node:child_process')
+  // No `VLLMC_WEB_SEARCH` here on purpose: unset IS the shipped default (`guide`),
+  // and that is the mode worth certifying end to end, since it is the one every
+  // user boots into. `hide` only flips `ready()`, which the unit suite pins; proof
+  // of it in this rail would need a second full boot, and one boot is what this
+  // gate costs. That is the known gap, named rather than papered over.
   const boot = await new Promise((resolve) => {
     const child = spawn(process.execPath, [dshBin, '--profile', PROFILE, '--patch', overlay, 'ping'], {
       cwd: work,
-      env: { ...process.env, DSH_HOME: dshHome, VLLMC_SEARCH_SEARXNG_URL: engine.url },
+      env: { ...process.env, DSH_HOME: dshHome },
     })
     let stdout = ''
     let stderr = ''
@@ -387,22 +396,40 @@ try {
   const records = existsSync(outboxDir) ? readdirSync(outboxDir).filter((f) => f.endsWith('.json')) : []
   if (records.length === 0) fail('usage outbox received no completed-request record', boot)
 
-  // web_search, end to end through the composition: the row mounted, the provider
-  // registered, the tool reached the model, our provider dialed the engine the rail
-  // controls, and what came back went back out on the model's wire as a citation.
+  // web_search, end to end through the composition: the row mounted, the arbiter
+  // registered, the tool reached the model, and the call came back with the
+  // guidance instead of a search. That last step is also the only proof here that
+  // dsh still SELECTS our entry: the overlay disables the native DeepSeek search
+  // rows, so with nothing else registered the unique-usable rule picks us and the
+  // user reads a sentence rather than a bare `WEB_PROVIDER_UNAVAILABLE`. A release
+  // that ships one of those rows live would flip our `available()` to false, and
+  // this check would go red instead of the guidance quietly vanishing.
   const offered = (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name).filter(Boolean)
   if (!offered.includes('web_search')) fail(`web_search was not offered to the model (offered: ${offered.join(', ') || 'nothing'})`, boot)
-  if (engine.requests.length === 0) {
-    fail('the harness never dialed the search engine: the vllmc provider did not register, or the tool call never ran', boot)
-  }
-  if (engine.requests[0].q !== SEARCH_QUERY) fail(`the search engine saw the wrong query: ${engine.requests[0].q}`, boot)
-  const toolResults = chat.flatMap((request) => request.body.messages ?? []).filter((message) => message.role === 'tool')
-  if (!toolResults.some((message) => String(message.content).includes(CITED_URL))) {
+  // Before the guidance check, because a search that left the machine also breaks
+  // the guidance check, and only one of those two sentences names the real cause.
+  if (tripwire.requests.length > 0) {
+    const first = tripwire.requests.map((r) => `${r.method} ${r.url}`).join(', ')
     fail(
-      `the search result never reached the model (${toolResults.length} tool result(s) on the wire, none citing ${CITED_URL})`,
-      { stdout: JSON.stringify(toolResults.map((message) => String(message.content).slice(0, 160))) },
+      `A SEARCH LEFT THE MACHINE: the arbiter promises zero outbound requests and the loopback tripwire at ${tripwire.url} received ${tripwire.requests.length} (${first.slice(0, 300)})`,
+      boot,
     )
   }
+  const toolResults = chat.flatMap((request) => request.body.messages ?? []).filter((message) => message.role === 'tool')
+  if (!wireText({ messages: toolResults }).includes(GUIDANCE)) {
+    fail(
+      `the web_search result carried no guidance (${toolResults.length} tool result(s) on the wire, none containing the GUIDANCE text the staged plugin exports)`,
+      { stdout: wireText({ messages: toolResults }).slice(0, 1500), stderr: boot.stderr },
+    )
+  }
+  // What this buys that the unit suite structurally cannot: the seam declares
+  // `truncated` a REQUIRED member of `WebSearchResult`, `capSources` backfills
+  // nothing below the cap, and `dsh-tool-web` copies `result.truncated` into the
+  // tool output, so a provider that omits the field hands dsh an own key holding
+  // `undefined` - which its output snapshot rejects as `value is not lossless
+  // JSON`, and the model reads an error where it should read the guidance. Vitest's
+  // `toEqual` cannot tell a missing key from an undefined one, so only a real boot
+  // sees it (measured 2026-12-23, on the arbiter's first one).
 
   // Recording, end to end through the staged plugin: consent `on` beside the
   // snapshot + a workspace target named IN the snapshot must produce the
@@ -429,9 +456,9 @@ try {
   console.log('PASS: real dsh routed a turn through the staged vLLM-Copilot core')
   console.log(`       wire body: model=${body.model} temperature=${body.temperature} top_k=${body.top_k}, server header present, compat unset`)
   console.log(`       usage outbox records: ${records.length}`)
-  console.log(`       web_search: the vllmc provider dialed the rail engine (${engine.requests.length} request(s)) and the citation came back to the model`)
+  console.log(`       web_search: offered and answered with the staged guidance text; the loopback tripwire received ${tripwire.requests.length} request(s), and zero is the promise`)
   console.log(`       soft seams: persona on the system prompt, an always-on instruction file on the wire (the subagent row lives only in the web composition; see bridge-check)`)
 } finally {
   await backend.close()
-  await engine.close()
+  await tripwire.close()
 }
