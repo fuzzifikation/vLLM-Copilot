@@ -14,6 +14,10 @@ Harness web search read results pages that are not ours to read. That is gone, t
 - **`web_search` now explains itself and sends nothing.** The harness carries a placeholder provider that makes no request of any kind: a search answers the model that no search backend is configured and sends the user to the new **First Steps** page, which says how to get a plugin directory first and then how to add a provider and the key one may ask for. Install a provider and it answers your searches from then on, with no restart and no vLLM-Copilot setting involved.
 - **`VLLMC_SEARCH_ENGINE`, `VLLMC_SEARCH_SEARXNG_URL`, `VLLMC_SEARCH_BRAVE_API_KEY`, `VLLMC_SEARCH_TAVILY_API_KEY` and `VLLMC_SEARCH_TIMEOUT_MS` do nothing.** Nothing reads them anymore.
 
+### Fixed
+
+- **A shipped dependency's own license text was missing from the extension.** Its code enters the package through explicit exceptions to ignoring `node_modules`, and those exceptions named its manifest and its build but not its `LICENSE`, so every release of this extension has carried BSD-2-Clause code without the notice that license asks a redistributed copy to carry. `THIRD-PARTY-NOTICES.txt` named the package, which is our attribution rather than that license's substitute. The text ships now, and the payload check in the packaging test lists dependency files, which it did not before: the other two dependencies were already shipping their licenses, so the gap read as policy.
+
 ### Removed
 
 - **Keyless `web_search` engines.** With no DeepSeek key the harness used to answer `web_search` by scraping DuckDuckGo's results page, with Bing's RSS feed behind it. Both are pages written for a human browser, and Bing's own feed states its results may be used only "for rendering Bing results within an RSS aggregator for your personal, non-commercial use", which a production extension does not satisfy. Neither answered well enough to be worth arguing about.
