@@ -874,6 +874,33 @@ describe('the editor folder reaches the harness that is running', () => {
   })
 })
 
+describe('overlay: disabled DeepSeek account also disables its client dependents', () => {
+  it('disables the notifications client whose declared inject is the disabled account settings UI', () => {
+    // Installed 0.3.0-rc.4 manifest for dsh-client-ui-account-notifications:
+    // dsh.client.inject includes dsh-client-ui-settings-account. We disable the
+    // settings UI, so leaving this client enabled makes the Plugins page report
+    // "waiting for activation". Connector accounts are unrelated and stay on.
+    const dump = [
+      '- id: deepseek-account',
+      '  name: dsh-deepseek-account',
+      '- id: ui-settings-account',
+      "  name: '@deepseek-ai/dsh-client-ui-settings-account'",
+      '- id: ui-account-notifications',
+      "  name: '@deepseek-ai/dsh-client-ui-account-notifications'",
+      '- id: ui-connector-account',
+      "  name: '@deepseek-ai/dsh-client-ui-connector-account'",
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: deepseek',
+      '    model: v4',
+    ].join('\n')
+    const { yml } = buildOverlay(dump, { model: 'm-1' })
+    expect(yml).toMatch(/^- id: ui-settings-account\n {2}disabled: true$/m)
+    expect(yml).toMatch(/^- id: ui-account-notifications\n {2}disabled: true$/m)
+    expect(yml).not.toMatch(/^- id: ui-connector-account$/m)
+  })
+})
+
 describe('overlay: editor tools mount as a phonebook-routed preset child', () => {
   // Named breakages: a mis-indented preset child kills the whole composition
   // at boot (agent-preset/invalid) and the harness comes up as nothing; a

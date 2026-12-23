@@ -336,6 +336,176 @@ it('the injected link hooks cancel the clicks that would navigate the frame and 
   }
 })
 
+it('accepts bounded same-origin browser diagnostics only, redacts them, and logs at the proxy boundary', async () => {
+  const harness = await fakeHarness()
+  const lines = []
+  const proxy = new EmbedProxy({ port: 0, log, onClientLog: (line) => lines.push(line) })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  const post = (body, headers = {}) => fetch(`${addr}/__dsh-client-log`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: addr, 'sec-fetch-site': 'same-origin', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+  try {
+    let r = await post({
+      kind: 'console.error',
+      name: 'TypeError',
+      message: 'Failed at https://alice:password@private.test/path?api_key=abc123 with Bearer topsecretvalue',
+      stack: 'TypeError at http://127.0.0.1:59580/assets/app.js:1:2',
+    })
+    expect(r.status).toBe(204)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('harness client console.error: TypeError: Failed')
+    for (const secret of ['alice', 'password', 'private.test', 'abc123', 'topsecretvalue', '127.0.0.1', '/assets/app.js']) {
+      expect(lines[0]).not.toContain(secret)
+    }
+    expect(lines[0]).toContain('[url]')
+    expect(lines[0]).not.toContain('\n')
+
+    // Same-origin gate: a foreign page cannot write into the extension log.
+    r = await post({ kind: 'error', message: 'foreign' }, { origin: 'http://evil.example', 'sec-fetch-site': 'cross-site' })
+    expect(r.status).toBe(403)
+    expect(lines).toHaveLength(1)
+    r = await post({ kind: 'error', message: 'wrong site header' }, { 'sec-fetch-site': 'cross-site' })
+    expect(r.status).toBe(403)
+    expect(lines).toHaveLength(1)
+
+    r = await fetch(`${addr}/__dsh-client-log`, { headers: { 'sec-fetch-site': 'same-origin' } })
+    expect(r.status).toBe(405)
+    r = await post('{not-json')
+    expect(r.status).toBe(400)
+    r = await post({ kind: 'not-a-known-kind', message: 'ignored' })
+    expect(r.status).toBe(204)
+    expect(lines).toHaveLength(1)
+    r = await post({ kind: 'error', message: 'x'.repeat(17_000) })
+    expect(r.status).toBe(413)
+    expect(lines).toHaveLength(1)
+
+    // Lifetime cap: flooding a broken page cannot flood the Output channel.
+    for (let i = 0; i < 49; i++) {
+      expect((await post({ kind: 'error', name: 'Error', message: `noise ${i}` })).status).toBe(204)
+    }
+    expect(lines).toHaveLength(40)
+    expect(harness.seen.some((s) => s.url.startsWith('/__dsh-client-log'))).toBe(false)
+  } finally {
+    proxy.close()
+    harness.server.close()
+  }
+})
+
+/** Boots the proxy's injected observer against a fake framed window and captures its POSTs. */
+function bootClientErrorHook(body) {
+  const errors = []
+  const vc = new VirtualConsole()
+  vc.on('jsdomError', (e) => errors.push(String(e?.message ?? e)))
+  vc.on('error', (...args) => errors.push(args.map(String).join(' ')))
+  const posted = []
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://127.0.0.1:43171/?dshView=v1',
+    runScripts: 'dangerously',
+    virtualConsole: vc,
+  })
+  const { window } = dom
+  // A framed view: inherit the real DOM globals but override top and fetch.
+  // The injected function receives this window explicitly, exactly as the
+  // production call passes the iframe's window.
+  const fake = Object.create(window)
+  Object.defineProperties(fake, {
+    top: { value: { postMessage() {} } },
+    addEventListener: { value: window.addEventListener.bind(window) },
+    setTimeout: { value: window.setTimeout.bind(window) },
+    fetch: {
+      value: (u, init) => {
+        if (String(u) === '/__dsh-client-log') posted.push(JSON.parse(init.body))
+        return Promise.resolve({ ok: true })
+      },
+    },
+  })
+  window.__w = fake
+  window.eval(`(function(window){${body}})(window.__w)`)
+  return { window, posted, errors }
+}
+
+it('the injected browser observer forwards errors, rejections, console.error and the DSH sync notice without altering failures', async () => {
+  const harness = await fakeHarness()
+  const proxy = new EmbedProxy({ port: 0, log })
+  const addr = await proxy.listen()
+  proxy.setTarget(`${harness.origin}/?token=***`)
+  let boot
+  try {
+    const page = await (await fetch(`${addr}/?dshView=v1`)).text()
+    const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+    const hook = scripts.find((script) => script.includes('__dsh-client-log'))
+    expect(hook, 'proxy stamps the client-error observer').toBeDefined()
+    boot = bootClientErrorHook(hook)
+    const { window, posted, errors } = boot
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 320))
+
+    // console.error still reaches the browser console; the reporter observes it.
+    // Repeated instances of the same error are one diagnostic even with different stack columns.
+    window.console.error('render failed', new window.Error('first boom'))
+    window.console.error('render failed', new window.Error('first boom'))
+    expect(errors.length).toBeGreaterThanOrEqual(2)
+    expect(posted).toHaveLength(1)
+    expect(posted[0].kind).toBe('console.error')
+    expect(posted[0].message).toContain('first boom')
+
+    // Arbitrary non-Error values may hold prompt content. The original console
+    // still sees them; the host report records only that a non-Error was logged.
+    window.console.error('this prompt-like prose must not leave the page', { body: 'private prompt' })
+    expect(JSON.stringify(posted)).not.toContain('private prompt')
+    expect(JSON.stringify(posted)).not.toContain('prompt-like prose')
+    expect(posted[1].name).toBe('String')
+    expect(posted[1].message).toBe('non-Error value omitted')
+
+    const thrown = new window.Event('error')
+    Object.defineProperties(thrown, { error: { value: new window.TypeError('bad shape') }, message: { value: 'bad shape' } })
+    window.dispatchEvent(thrown)
+    const rejected = new window.Event('unhandledrejection')
+    Object.defineProperty(rejected, 'reason', { value: new window.Error('rejected work') })
+    window.dispatchEvent(rejected)
+    expect(posted.map((p) => p.kind)).toEqual(['console.error', 'console.error', 'error', 'unhandledrejection'])
+    expect(posted[2].name).toBe('TypeError')
+    expect(posted[3].message).toBe('rejected work')
+    const rejectedText = new window.Event('unhandledrejection')
+    Object.defineProperty(rejectedText, 'reason', { value: 'private non-error rejection prose' })
+    window.dispatchEvent(rejectedText)
+    expect(posted[4].kind).toBe('unhandledrejection')
+    expect(posted[4].name).toBe('String')
+    expect(posted[4].message).toBe('non-Error value omitted')
+    expect(JSON.stringify(posted)).not.toContain('private non-error rejection prose')
+    // Platform DOMExceptions may have no stack, but their built-in class tag
+    // still identifies cancellation/clipboard failures without app prose.
+    const denied = new window.Event('unhandledrejection')
+    Object.defineProperty(denied, 'reason', { value: { [Symbol.toStringTag]: 'DOMException', message: 'private clipboard prose' } })
+    window.dispatchEvent(denied)
+    const dom = posted.at(-1)
+    expect(dom.kind).toBe('unhandledrejection')
+    expect(dom.name).toBe('DOMException')
+    expect(dom.message).toBe('non-Error value omitted')
+    expect(JSON.stringify(dom)).not.toContain('private clipboard prose')
+
+    // DSH renders sync failures as state, not an exception. A new notice is reported once.
+    const notice = window.document.createElement('div')
+    notice.setAttribute('data-client-sync-failure', '')
+    notice.textContent = 'Some plugins could not sync. @deepseek-ai/dsh-client-ui-account-notifications waiting for activation'
+    window.document.body.append(notice)
+    expect(posted.some((p) => p.kind === 'client-sync')).toBe(false)
+    await wait()
+    await wait()
+    const sync = posted.filter((p) => p.kind === 'client-sync')
+    expect(sync).toHaveLength(1)
+    expect(sync[0].message).toContain('dsh-client-ui-account-notifications')
+    expect(sync[0].message).toContain('waiting for activation')
+    expect(boot.errors.every((e) => e.includes('render failed') || !e.includes('client-modules'))).toBe(true)
+  } finally {
+    boot?.window.close()
+    proxy.close()
+    harness.server.close()
+  }
+})
+
 it('a forwarded remote window is the panel, an unregistered origin is still a drive-by', async () => {
   const harness = await fakeHarness()
   const proxy = new EmbedProxy({ port: 0, log })

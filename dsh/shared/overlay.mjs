@@ -57,15 +57,19 @@ export const PRIVACY_ROWS = [
 /**
  * Rows that exist only to serve a disabled feature. Disabling the service rows
  * above without these leaves the composition warning `pending (waiting for
- * service: deepseekAccount)` on every single boot, which trains the user to
- * ignore warnings; disabling the dependents composes the tree clean. Verified
- * against the 0.3.0-rc.4 web composition, where the account UI is the only
- * entry left dangling by disabling `deepseek-account`: 0.2's
- * `account-controller` is gone from the dump, and a row a release removed is
- * reported by `drift`, not carried here as a wish.
+ * service: deepseekAccount)` on every boot, or strands a browser client whose
+ * declared inject is disabled, which the Plugins page reports as a sync
+ * failure. Disabling the dependents composes the tree clean. Verified against
+ * the 0.3.0-rc.4 web composition. Connector accounts are unrelated and stay
+ * enabled. A row a release removed is reported as `drift`, not carried here
+ * as a wish.
  */
 export const DEPENDENT_ROWS = [
   'ui-settings-account',
+  // Its client declares ui-settings-account in `inject`; leaving this host row
+  // enabled strands the browser module as "waiting for activation" and makes
+  // the Plugins page report a sync failure. Connector accounts are separate.
+  'ui-account-notifications',
 ]
 
 export const DEFAULT_MODEL_ROW = 'agent-default-model'

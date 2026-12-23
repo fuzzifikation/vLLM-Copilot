@@ -48,6 +48,7 @@
  */
 import { createServer, request as nodeRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { connect as netConnect } from 'node:net'
+import { formatClientLogReport } from './client-log.js'
 
 export interface EmbedProxyLog {
   info(message: string): void
@@ -83,10 +84,170 @@ export interface EmbedProxyDeps {
    * idempotent, so exactly one transport may carry it.
    */
   onOpen?: (url: string) => void
+  /** A bounded, already-redacted browser diagnostic, ready for the host log. */
+  onClientLog?: (line: string) => void
 }
 
 /** The login walk hops at most this far before declaring the target unusable. */
 const MAX_LOGIN_HOPS = 6
+const CLIENT_LOG_PATH = '/__dsh-client-log'
+const MAX_CLIENT_LOG_BODY = 16_384
+const MAX_CLIENT_LOG_REPORTS = 40
+const CLIENT_LOG_WINDOW_MS = 60_000
+
+/**
+ * Runs inside the embedded harness document. It only observes: original error
+ * and rejection behavior is preserved, no thrown value or console argument is
+ * JSON-dumped, and all transmission is best-effort. The proxy independently
+ * bounds, validates and redacts at the trust boundary.
+ */
+function installClientErrorHook(w: any): void {
+  // No DOM lib in this Node-hosted project: every browser global is reached
+  // through the passed page window. The function is serialized into the page.
+  const g = w
+  if (w.top === w) return
+  const sendNative = w.fetch.bind(w)
+  const seen = new Set<string>()
+  let sent = 0
+  const clip = (value: unknown, max: number): string => {
+    let text: string
+    try {
+      text = typeof value === 'string' ? value : String(value)
+    } catch {
+      text = '[unprintable]'
+    }
+    return text.length <= max ? text : text.slice(0, max)
+  }
+  const describe = (value: unknown): { name: string; message: string; stack: string } => {
+    try {
+      if (value && typeof value === 'object') {
+        const e = value as { name?: unknown; message?: unknown; stack?: unknown }
+        // A stack is the interchange feature of a real exception. A plain
+        // object with a `message` may be arbitrary application data, so its
+        // prose is never classified as an Error.
+        if (typeof e.stack === 'string') {
+          return {
+            name: clip(typeof e.name === 'string' ? e.name : 'Error', 120),
+            message: clip(typeof e.message === 'string' ? e.message : '', 1000),
+            stack: clip(e.stack, 2500),
+          }
+        }
+      }
+      // DOMException and similar platform failures carry no stack in Chromium.
+      // Their built-in class tag is safe, useful, and contains no app prose.
+      const tag = Object.prototype.toString.call(value)
+      const brand = tag !== '[object Object]' && tag.startsWith('[object ') ? tag.slice(8, -1) : 'NonError'
+      return { name: brand, message: 'non-Error value omitted', stack: '' }
+    } catch {
+      return { name: 'NonError', message: 'non-Error value omitted', stack: '' }
+    }
+  }
+  const post = (payload: Record<string, unknown>): void => {
+    try {
+      void sendNative('/__dsh-client-log', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true,
+        credentials: 'same-origin',
+      }).catch(() => {})
+    } catch {
+      /* logging must never alter app behavior */
+    }
+  }
+  const emit = (kind: string, detail: { name: string; message: string; stack: string }): void => {
+    // Repeated noise from one render loop is one diagnostic, even when each
+    // Error instance carries a different stack column. Type-only markers stay
+    // distinct per failure channel (console, unhandled rejection, load error).
+    const typeOnly = detail.message === 'non-Error value omitted'
+    const key = typeOnly ? `${kind}\n${detail.name}` : `${detail.name}\n${detail.message}`
+    if (seen.has(key)) return
+    if (sent >= 40) {
+      if (sent === 40) {
+        sent++
+        post({ kind: 'client-log-suppressed', message: 'further browser error reports suppressed for this page' })
+      }
+      return
+    }
+    seen.add(key)
+    sent++
+    post({ kind, name: detail.name, message: detail.message, stack: detail.stack })
+  }
+  try {
+    w.addEventListener('error', (event: any) => {
+      try {
+        const target = event.target ?? null
+        if (!event.message && !event.error && target && typeof target.tagName === 'string') {
+          emit('error', { name: 'resource-error', message: `${target.tagName || 'resource'} failed to load`, stack: '' })
+          return
+        }
+        emit('error', describe(event.error ?? event.message))
+      } catch {
+        /* observer only */
+      }
+    }, true)
+    w.addEventListener('unhandledrejection', (event: any) => {
+      try {
+        emit('unhandledrejection', describe(event.reason))
+      } catch {
+        /* observer only */
+      }
+    })
+    const originalError = g.console.error
+    g.console.error = function (this: unknown, ...args: unknown[]) {
+      try {
+        const details = args.slice(0, 6).map(describe)
+        const firstStack = details.find((d) => d.stack)
+        const firstNamed = details.find((d) => d.message !== 'non-Error value omitted')
+        if (!firstNamed) {
+          emit('console.error', details[0] ?? { name: 'NonError', message: 'non-Error value omitted', stack: '' })
+          return Reflect.apply(originalError, this, args)
+        }
+        emit('console.error', {
+          name: firstNamed.name,
+          message: firstNamed.message.slice(0, 1000),
+          stack: firstStack?.stack ?? '',
+        })
+      } catch {
+        /* observer only */
+      }
+      return Reflect.apply(originalError, this, args)
+    }
+    // DSH reports client-module sync failures as rendered state rather than an
+    // exception. Watch for its notice so this failure class also reaches the log.
+    const seenNotices = new WeakSet<object>()
+    let pending = false
+    const scan = (): void => {
+      for (const notice of g.document.querySelectorAll('[data-client-sync-failure]')) {
+        if (seenNotices.has(notice)) continue
+        const text = (notice.textContent ?? '').replace(/\s+/g, ' ').trim()
+        if (!text) continue
+        seenNotices.add(notice)
+        emit('client-sync', { name: '', message: text, stack: '' })
+      }
+    }
+    const schedule = (): void => {
+      if (pending) return
+      pending = true
+      g.setTimeout(() => {
+        pending = false
+        try { scan() } catch { /* observer only */ }
+      }, 250)
+    }
+    const startObserver = (): void => {
+      try {
+        new g.MutationObserver(schedule).observe(g.document.documentElement, { childList: true, subtree: true, characterData: true })
+        scan()
+      } catch {
+        /* observer only */
+      }
+    }
+    if (g.document.readyState === 'loading') g.document.addEventListener('DOMContentLoaded', startObserver, { once: true })
+    else startObserver()
+  } catch {
+    /* an observer failure must not affect the harness UI */
+  }
+}
 
 export class EmbedProxy {
   private server: Server | undefined
@@ -94,6 +255,9 @@ export class EmbedProxy {
   private target: URL | undefined
   /** Cookie name → latest value. A harness restart rotates the values; setTarget clears the jar. */
   private jar = new Map<string, string>()
+  /** Rolling one-minute cap for browser diagnostics, independent of the page's limiter. */
+  private clientLogReports = 0
+  private clientLogWindowStarted = 0
   private login: Promise<boolean> | undefined
   /** Live WebSocket relay legs, so close() can tear down what pipe() alone leaves hanging. */
   private readonly relays = new Set<import('node:stream').Duplex>()
@@ -161,6 +325,8 @@ export class EmbedProxy {
     this.target = next
     this.jar.clear()
     this.login = undefined
+    this.clientLogReports = 0
+    this.clientLogWindowStarted = 0
     this.deps.log.info(`embed proxy targeting harness at ${next.origin}`)
   }
 
@@ -289,7 +455,7 @@ export class EmbedProxy {
    */
   private beaconForbidden(req: IncomingMessage): boolean {
     const url = req.url ?? '/'
-    if (!url.startsWith('/__dsh-title') && !url.startsWith('/__dsh-key') && !url.startsWith('/__dsh-open')) return false
+    if (!url.startsWith('/__dsh-title') && !url.startsWith('/__dsh-key') && !url.startsWith('/__dsh-open') && !url.startsWith(CLIENT_LOG_PATH)) return false
     const site = req.headers['sec-fetch-site']
     return typeof site === 'string' && site !== 'same-origin' && site !== 'none'
   }
@@ -325,6 +491,66 @@ export class EmbedProxy {
       const chord = q.searchParams.get('c') ?? ''
       this.deps.log.debug?.(`embed key beacon: ${chord}`)
       if (chord) this.deps.onKey?.(chord)
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if ((req.url ?? '').startsWith(CLIENT_LOG_PATH)) {
+      if ((req.method ?? 'GET').toUpperCase() !== 'POST') {
+        res.writeHead(405, { allow: 'POST' })
+        res.end()
+        return
+      }
+      const now = Date.now()
+      if (now - this.clientLogWindowStarted >= CLIENT_LOG_WINDOW_MS) {
+        this.clientLogWindowStarted = now
+        this.clientLogReports = 0
+      }
+      if (this.clientLogReports >= MAX_CLIENT_LOG_REPORTS) {
+        req.resume()
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      const body = await new Promise<string | undefined>((resolve) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        let settled = false
+        const finish = (value: string | undefined): void => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        req.on('data', (chunk: Buffer) => {
+          size += chunk.length
+          if (size > MAX_CLIENT_LOG_BODY) {
+            finish(undefined)
+            req.resume()
+            return
+          }
+          chunks.push(chunk)
+        })
+        req.on('end', () => finish(Buffer.concat(chunks).toString('utf8')))
+        req.on('error', () => finish(undefined))
+      })
+      if (body === undefined) {
+        res.writeHead(413)
+        res.end()
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(body)
+      } catch {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      const line = formatClientLogReport(parsed)
+      if (line !== undefined) {
+        this.clientLogReports++
+        this.deps.onClientLog?.(line)
+      }
       res.writeHead(204)
       res.end()
       return
@@ -444,8 +670,13 @@ export class EmbedProxy {
           // either road, and report the raw string when the URL cannot parse at
           // all, because the verdict is the extension's to state out loud.
           const beacon = '<script>(()=>{if(window.top===window)return;const v=new URLSearchParams(location.search).get("dshView")||"";let t="";const s=()=>{const x=document.title;if(x===t)return;t=x;try{parent.postMessage({dshEmbedTitle:x,v:v},"*")}catch(e){}try{fetch("/__dsh-title?v="+encodeURIComponent(v)+"&t="+encodeURIComponent(x))}catch(e){}};s();setInterval(s,1500);document.addEventListener("keydown",(e)=>{if(e.repeat)return;if(!(e.ctrlKey||e.metaKey||e.key==="F1"||e.altKey))return;if(e.key==="Control"||e.key==="Meta"||e.key==="Alt"||e.key==="Shift")return;setTimeout(()=>{if(e.defaultPrevented)return;const n=e.key===","?"Comma":(e.key.length===1?e.key.toUpperCase():e.key);const c=(e.ctrlKey?"Ctrl+":"")+(e.metaKey&&!e.ctrlKey?"Cmd+":"")+(e.altKey?"Alt+":"")+(e.shiftKey&&e.key!=="Shift"?"Shift+":"")+n;try{parent.postMessage({dshKey:c,v:v},"*")}catch(e2){}try{fetch("/__dsh-key?c="+encodeURIComponent(c))}catch(e3){}},0)},true);const LU=(h)=>{try{return new URL(h,location.href)}catch{return null}};const LE=(q)=>q===null?true:q.protocol==="http:"||q.protocol==="https:"?q.origin!==location.origin:true;const LB=(u)=>{try{fetch("/__dsh-open?u="+encodeURIComponent(u))}catch{}};const LN=window.open;window.open=function(u){const w=u==null?"":String(u);if(w&&w!=="about:blank"){const q=LU(w);if(LE(q)){LB(q===null?w:q.href);return null}}return LN?LN.apply(this,arguments):null};document.addEventListener("click",(k)=>{const g=k.target;if(!(g instanceof Element))return;const p=g.closest("a[href]");if(!p||p.hasAttribute("download"))return;const h=p.getAttribute("href");if(!h||h.charAt(0)==="#")return;const q=LU(h);if(!LE(q)||k.defaultPrevented)return;k.preventDefault();LB(q===null?h:q.href)},false)})()</script>'
+          // Separate observer for browser diagnostics. It runs after the main
+          // beacon and before deferred module scripts execute, so its handlers
+          // see application startup failures; it never changes what they throw.
+          const errorBeacon = `<script>(${installClientErrorHook.toString()})(window)</script>`
           const at = body.lastIndexOf('</body>')
-          body = at >= 0 ? body.slice(0, at) + beacon + body.slice(at) : body + beacon
+          const injected = beacon + errorBeacon
+          body = at >= 0 ? body.slice(0, at) + injected + body.slice(at) : body + injected
           out['content-length'] = String(Buffer.byteLength(body))
           res.writeHead(status, out)
           res.end(body)

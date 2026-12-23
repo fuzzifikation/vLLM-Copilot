@@ -6,7 +6,7 @@ The question this answers: a user who chooses DeepSeek's account or a paid searc
 
 ## Current baseline: a known-row deny list
 
-`PRIVACY_ROWS` in `dsh/shared/overlay.mjs` contains eleven row ids, and `DEPENDENT_ROWS` contains one UI row. The compose forces all twelve off. The fresh upstream web composition on the certified `0.3.0-rc.4` runtime has 232 rows; our bundle subsequently inserts five of its own.
+`PRIVACY_ROWS` in `dsh/shared/overlay.mjs` contains eleven row ids, and `DEPENDENT_ROWS` contains two UI rows: the account settings page and the account notifications client that injects it. The compose forces all thirteen off. The fresh upstream web composition on the certified `0.3.0-rc.4` runtime has 232 rows; our bundle subsequently inserts five of its own.
 
 The deny list answers the question "which rows did we think of?" When upstream renames a row, the absent id is reported as drift. When upstream adds a row, the list does not know it. The proposed group table is meant to close the second gap.
 
@@ -123,4 +123,4 @@ The live-network measurements were taken on this machine 2026-12-22; the composi
 1. **Tool visibility after unmount is answered.** With rc4 selection failure ready and tool registration independent of availability, an unmounted provider leaves `web_search` advertised and doomed in presets that carry `tool-web`. How to hide it everywhere is still open.
 2. **Provider collision is answered.** Selection is explicit and route-preferenced, not registration order. Whether to mount native providers alongside ours remains open and probably should be "no" unless ours stops owning selection.
 3. Does an account-bound subscription expose its models through any endpoint a platform key can also call? If yes, the registry route absorbs it and vendor-direct models stay dead. If no, that ruling needs its own argument.
-4. Voice: optional bundles can default to cloud services. Their rows are outside the fresh certified profile; classifying user-installed plugins remains a boundary decision, not a row already gated by the twelve.
+4. Voice: optional bundles can default to cloud services. Their rows are outside the fresh certified profile; classifying user-installed plugins remains a boundary decision, not a row already gated by the thirteen.

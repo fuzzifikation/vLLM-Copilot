@@ -217,6 +217,11 @@ function ensureEmbed(): Promise<string> {
     onOpen: (url) => {
       openEmbedLink(url)
     },
+    onClientLog: (line) => {
+      // Warn, not debug: a browser failure is something the user should be able
+      // to discover from the harness log without first meeting it in the UI.
+      log().warn(line)
+    },
   })
   embedStart ??= embed.listen().catch((err: Error) => {
     embedStart = undefined
