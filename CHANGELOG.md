@@ -10,6 +10,10 @@ A link clicked in the embedded harness had no road to the editor's browser, and 
 - A link whose scheme this window declines (`vscode://`, `dsh-app://`, `file://`) is refused with a notice naming the scheme, instead of navigating the harness view into a blank page.
 - A harness profile whose package tree was linked to an older pnpm store is reinstalled with `pnpm install --force` before the adapter installs, so a pnpm major upgrade no longer stops the harness from starting with `ERR_PNPM_UNEXPECTED_STORE`.
 
+### Changed
+
+- The update notice no longer opens on its own after an update; the Changelog tab on the extension page carries this release's news.
+
 ## v1.40.11
 
 Repairs harness updates for profiles that still carry the retired scoped adapter, and labels the update notice with the extension and version that produced it.

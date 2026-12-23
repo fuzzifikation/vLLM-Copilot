@@ -133,6 +133,11 @@ export async function ensureAgentHostModelsEnabled(): Promise<void> {
 /**
  * Show the packaged guide once per PAGE revision, including first installs.
  *
+ * UNHOOKED at activation since 1.40.12, by owner decision (see the note in
+ * `src/extension.ts`), so a rent census reports this export as test-only
+ * while the page stays shipped and stamped. Putting the one call back in
+ * `activate()` is all it takes to resume; nothing here needs changing.
+ *
  * The marker key comes from the `<!-- updatePage: X.Y.Z -->` stamp at the top of
  * `resources/update.md`, which names the release that page belongs to, not from
  * `package.json`. A page's news says "what shipped in X", so re-showing it after
