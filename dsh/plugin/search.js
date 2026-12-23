@@ -83,8 +83,8 @@ export const PROVIDER_TITLE = 'vLLM-Copilot (registers no search backend)'
  *
  * That renderer also appends one standing line to every search result, "Cite the
  * relevant URLs above as markdown links in your answer" (`search.ts:107`), with no
- * condition on there being any URLs above it. Verified live on the installed
- * 1.40.13 build on 2026-12-23, where it landed directly under this sentence and a
+ * condition on there being any URLs above it. Verified live on an installed
+ * working-tree build on 2026-12-23, where it landed directly under this sentence and a
  * model that obeys it has nothing to cite but the incentive to invent something. So
  * the answer states plainly that it carries no URLs. That is our own text answering
  * for itself, not a clamp on an upstream decision (standing ruling 2026-12-22), and

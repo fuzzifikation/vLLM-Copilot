@@ -1,10 +1,12 @@
-<!-- updatePage: 1.40.13 -->
+<!-- updatePage: 1.50.0 -->
 
-# What's new in vLLM-Copilot 1.40.13
+# What's new in vLLM-Copilot 1.50.0
 
-This notice comes from the **vLLM-Copilot** extension, version **1.40.13**, installed in this editor.
+This notice comes from the **vLLM-Copilot** extension, version **1.50.0**, installed in this editor.
 
-**Harness web search no longer reads anyone's pages.** Until this release, `web_search` in the DeepSeek Harness worked with no account and no key because the extension went and read DuckDuckGo's results page itself, with Bing's RSS feed behind it. Those are pages written for a human browser, and Bing's feed states that its results may be used only for rendering Bing results within an RSS aggregator for personal, non-commercial use, which a production extension is not. The scraping is gone, and the extension sends no search query to anyone: a search now tells the model the truth and points at a new **First Steps** page, which starts by getting you a plugin directory and then explains how to add a search provider you chose. Once you install one, it answers your searches from that moment on, with no restart and no change to vLLM-Copilot settings. If you would rather the model never saw the tool at all, start the harness with `VLLMC_WEB_SEARCH=hide`.
+**The DeepSeek Harness integration is finished.** The harness now reads its agent presets fresh from the runtime installed on your machine, so its editor tools and repository instructions ride along without freezing what a DSH update ships: PTC mode gets its programmatic tool calling back, and every mode gets the tools upstream added since your last update. Choices you make inside the harness stay yours. Around that, **harness web search no longer reads anyone's pages.** Until this release, `web_search` in the DeepSeek Harness worked with no account and no key because the extension went and read DuckDuckGo's results page itself, with Bing's RSS feed behind it. Those are pages written for a human browser, and Bing's feed states that its results may be used only for rendering Bing results within an RSS aggregator for personal, non-commercial use, which a production extension is not. The scraping is gone, and the extension sends no search query to anyone: a search now tells the model the truth and points at a new **First Steps** page, which starts by getting you a plugin directory and then explains how to add a search provider you chose. Once you install one, it answers your searches from that moment on, with no restart and no change to vLLM-Copilot settings. If you would rather the model never saw the tool at all, start the harness with `VLLMC_WEB_SEARCH=hide`.
+
+Also fixed this release, all inside the harness: a plugin install that could refuse with `ERR_PNPM_UNEXPECTED_STORE` after a pnpm upgrade now heals the profile tree itself; uninstall and the stale-process sweep work again for anyone whose Windows username carries an apostrophe or a non-ASCII character; `editor_ask` and `editor_notify` end when their turn is cancelled instead of leaving a prompt standing that nobody can answer; and a restart retry queued by a failed start is cancelled when you stop the harness or close the window.
 
 ## About the DeepSeek Harness
 
