@@ -10,6 +10,7 @@ A link clicked in the embedded harness had no road to the editor's browser, and 
 - A link whose scheme this window declines (`vscode://`, `dsh-app://`, `file://`) is refused with a notice naming the scheme, instead of navigating the harness view into a blank page.
 - A harness profile whose package tree was linked to an older pnpm store is reinstalled with `pnpm install --force` before the adapter installs, so a pnpm major upgrade no longer stops the harness from starting with `ERR_PNPM_UNEXPECTED_STORE`.
 - Uninstalling a running harness no longer deletes the usage record of a turn that finished while it stopped; that turn reaches the Dashboard first.
+- Harness turns keep working on Qwen and other models that accept only one system message. A setting toggle or persona change that re-renders the harness prompt used to make the next turn fail with HTTP 400 "System message must be at the beginning."; every harness system text now reaches the model as a single leading system message, as it already did on the Copilot route.
 
 ### Changed
 

@@ -99,23 +99,26 @@ function blocksToContent(blocks, resolveImage) {
  * @param resolveImage - optional (block) => { url: string } to forward one
  * image block as a data URL, { text: string } to render it with honest text,
  * or undefined for the generic placeholder. Absent resolver = text-only bridge.
- * @returns {{ messages: object[] }} fresh wire messages: the leading one-shot
- * `system` string first, then every `system` message the transcript carries
- * hoisted up in transcript order, then the conversation untouched.
+ * @returns {{ messages: object[] }} fresh wire messages: ONE leading `system`
+ * message carrying the one-shot `system` string and every `system` message the
+ * transcript carries, joined in transcript order, then the conversation.
  */
 export function toWireMessages(options, resolveImage) {
-  // Every system message lands before the conversation: the OpenAI wire
-  // admits the role only ahead of the first user/assistant turn, and a
-  // mid-array one trips the core's system-first validation and kills the
-  // whole session. dsh re-renders its system prompt mid-session - a persona
-  // change, a runtime-context refresh - and keeps the refreshed `system`
-  // message INSIDE retained history, so its position must not be preserved.
-  // Transcript order among hoisted prompts is kept; an empty re-render adds
-  // nothing, and a re-render byte-identical to a prompt already up front is
-  // the same prompt.
-  const lead = []
+  // Exactly ONE system message, always first. The OpenAI wire admits the role
+  // only ahead of the first user/assistant turn, and a mid-array one trips the
+  // core's system-first validation. Hoisting alone is not enough: Qwen's chat
+  // template on vLLM refuses a second system entry with HTTP 400 "System
+  // message must be at the beginning.", and dsh re-renders its system prompt
+  // mid-session - a persona change, a runtime-context refresh, a settings
+  // toggle - keeping the refreshed `system` message INSIDE retained history.
+  // So every system text is collected in transcript order and folded into one
+  // prompt, the blank-line join upstream's dsh-llm-pi-ai uses for the same slot
+  // and Copilot's messageConverter uses for its several system texts. An empty
+  // re-render adds nothing, and a re-render byte-identical to one already
+  // collected is the same prompt.
+  const prompts = []
   if (typeof options.system === 'string' && options.system.length > 0) {
-    lead.push({ role: 'system', content: options.system })
+    prompts.push(options.system)
   }
   const body = []
   for (const message of options.messages ?? []) {
@@ -123,7 +126,7 @@ export function toWireMessages(options, resolveImage) {
     switch (message.role) {
       case 'system': {
         const text = blocksToText(blocks, resolveImage)
-        if (text && !lead.some((entry) => entry.content === text)) lead.push({ role: 'system', content: text })
+        if (text && !prompts.includes(text)) prompts.push(text)
         break
       }
       case 'user':
@@ -168,6 +171,7 @@ export function toWireMessages(options, resolveImage) {
         break
     }
   }
+  const lead = prompts.length > 0 ? [{ role: 'system', content: prompts.join('\n\n') }] : []
   return { messages: [...lead, ...body] }
 }
 
