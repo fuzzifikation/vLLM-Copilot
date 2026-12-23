@@ -39,7 +39,7 @@ Rules the bootstrap follows:
 2. Start a new session, select the workspace, and choose the **Copilot** session target.
 3. Open the model picker and select one of the vLLM-Copilot models.
 
-Current VS Code versions synchronize the BYOK model bridge to a running Agent Host. A full VS Code restart is not normally required; restarting remains a fallback if an older host or an already open Agents window does not reload the extension opt-in.
+Current VS Code versions synchronize the BYOK model bridge to a running Agent Host. If the extension started with no models and you add the first one while the Agents window is already open, reload that window or VS Code; it then reads the configured models through the normal activation path. A reload is the accepted fallback for this case (owner ruling 2026-12-23).
 
 ![vLLM-Copilot models in the Agents window picker](images/Agents-Window.png)
 
