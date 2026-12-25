@@ -33,8 +33,6 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { collectEgressReadings, EGRESS_SETTINGS, type EgressReading } from './diagnostics.js';
-import { readServerHeadersRaw, userRegistryEntries } from '../state/configStore.js';
-import { isHeaderMapShape } from '../../core/config/serverRegistry.js';
 import {
   buildOrgPolicyReport,
   classifyScope,
@@ -549,34 +547,6 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       { command: EGRESS_COMMAND, title: 'Inspect Editor Egress Flags' },
     );
 
-    // Credentials and Settings Sync. What this row can state is a property of the
-    // manifest, not of a running service: which of our settings the sync engine
-    // omits by default, and whether old headers are still sitting in the registry
-    // it does carry. What it can never state is whether sync is switched on — VS
-    // Code gives an extension no way to see that — so this row does not light up
-    // at strangers, and says what it means instead.
-    const heldKeys = Object.entries(readServerHeadersRaw())
-      .filter(([, headers]) => isHeaderMapShape(headers) && Object.keys(headers).length > 0)
-      .length;
-    const staleCopies = userRegistryEntries().filter(entry => entry.requestHeaders !== undefined).length;
-    const syncRow = makeRow(
-      'Synced Settings & Keys',
-      staleCopies > 0
-        ? (heldKeys === 0
-            ? `${staleCopies} ${staleCopies === 1 ? 'server entry sits' : 'server entries sit'} in a synced setting`
-            : `${heldKeys} held, ${staleCopies} still in a synced setting`)
-        : heldKeys === 0
-          ? 'no server credentials stored'
-          : `${heldKeys} held, excluded from sync`,
-      staleCopies > 0 ? WARN() : PASS(),
-      staleCopies > 0
-        ? `${staleCopies} ${staleCopies === 1 ? 'server entry holds' : 'server entries hold'} headers → uploaded by Sync (nothing sends them)`
-        : heldKeys === 0
-          ? 'No credentials stored · registry and models sync on purpose'
-          : `${heldKeys} ${heldKeys === 1 ? 'credential' : 'credentials'} in \`vllm-copilot.serverHeaders\` · Sync omits it by declaration`,
-      { command: SETTINGS_COMMAND, title: 'Show Server Credentials Setting', arguments: ['vllm-copilot.serverHeaders'] },
-    );
-
     // The organization-policy row reads NOTHING, and that is the point: an org
     // policy check is a survey of other people's machinery, so it runs on the
     // click that asked for it and its answer is cached for the session.
@@ -653,7 +623,6 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
 
     const rows: vscode.TreeItem[] = [
       egressRow,
-      syncRow,
       policyRow,
       loggingRow,
       recordingRow,

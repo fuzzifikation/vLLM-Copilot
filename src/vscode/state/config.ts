@@ -15,8 +15,7 @@ import {
   type ModelConfig,
   type VllmConfig,
 } from '../../core/config/config.js';
-import { applyServerHeaders, isHeaderMapShape, orphanedHeaderIds, type ServerEntry } from '../../core/config/serverRegistry.js';
-import { credentialsApplyToVisibleRegistry, readServerHeadersRaw, userServerIds } from './configStore.js';
+import type { ServerEntry } from '../../core/config/serverRegistry.js';
 
 export const COPILOT_HARNESS_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type CopilotHarnessMapping = Partial<Record<typeof COPILOT_HARNESS_EFFORTS[number], string>>;
@@ -138,20 +137,13 @@ export async function getConfig(): Promise<VllmConfig> {
   // configStore to dodge the import cycle).
   const rawModels = section.get<unknown>('models');
   const rawServers = section.get<unknown>('servers');
-  // Credentials are joined in from their own setting: the second of the two merge
-  // points (`readServers` is the other). They are split off again at the single
-  // writer, so no consumer learns that the storage moved.
-  const rawHeaders = credentialsApplyToVisibleRegistry() ? readServerHeadersRaw() : {};
   return {
     models: Array.isArray(rawModels)
       ? rawModels.filter((e): e is ModelConfig => !!e && typeof e === 'object')
       : [],
-    servers: applyServerHeaders(
-      Array.isArray(rawServers)
-        ? rawServers.filter((e): e is ServerEntry => !!e && typeof e === 'object')
-        : [],
-      rawHeaders,
-    ),
+    servers: Array.isArray(rawServers)
+      ? rawServers.filter((e): e is ServerEntry => !!e && typeof e === 'object')
+      : [],
   };
 }
 
@@ -184,57 +176,6 @@ function rawShapeWarnings(warnings: string[]): void {
 }
 
 /**
- * Report credentials that are not where this version reads them.
- *
- * Three states deserve a sentence rather than silence, all reachable by a
- * hand-edit or an interrupted migration: headers still sitting in a registry entry
- * (never read, whatever the layer; an unexplained silence reads as broken auth); a
- * credential value that is not a header-name-to-string object, which sends
- * nothing; and credentials keyed by a server id no User-layer entry still names,
- * which is a live secret behind a server the user already deleted or never
- * registered where stored credentials can reach it.
- */
-function credentialPlacementWarnings(warnings: string[]): void {
-  const section = vscode.workspace.getConfiguration('vllm-copilot');
-  const rawServers = section.get<unknown>('servers');
-  const rawHeaders = readServerHeadersRaw();
-
-  const declared = (typeof rawHeaders === 'object' && rawHeaders !== null && !Array.isArray(rawHeaders))
-    ? rawHeaders as Record<string, unknown>
-    : {};
-  if (Array.isArray(rawServers)) {
-    const stranded = rawServers
-      .filter((entry): entry is ServerEntry => !!entry && typeof entry === 'object')
-      .filter(entry => entry.requestHeaders !== undefined)
-      .map(entry => entry.id);
-    if (stranded.length > 0) {
-      warnings.push(
-        `Server credentials: "requestHeaders" on ${stranded.map(id => `"${id}"`).join(', ')} ${stranded.length === 1 ? 'is' : 'are'} not read anymore. Credentials are read only from "vllm-copilot.serverHeaders" (User settings) under the server id. Move them there and delete the old field.`
-      );
-    }
-  }
-
-  const malformed = Object.entries(declared)
-    .filter(([, value]) => value !== undefined && !isHeaderMapShape(value))
-    .map(([id]) => id);
-  if (malformed.length > 0) {
-    warnings.push(
-      `Server credentials: the "vllm-copilot.serverHeaders" ${malformed.length === 1 ? 'entry' : 'entries'} ${malformed.map(id => `"${id}"`).join(', ')} ${malformed.length === 1 ? 'is' : 'are'} not an object of header name to string value, so no credentials go out for them.`
-    );
-  }
-
-  const live = userServerIds();
-  if (live !== undefined) {
-    const orphaned = orphanedHeaderIds(rawHeaders, [...live].map(id => ({ id, serverUrl: '' })));
-    if (orphaned.length > 0) {
-      warnings.push(
-        `Server credentials: "vllm-copilot.serverHeaders" holds credentials for ${orphaned.length === 1 ? 'a server id' : `${orphaned.length} server ids`} that no User-layer server entry names (${orphaned.map(id => `"${id}"`).join(', ')}). Stored credentials only authenticate User-layer servers. Remove them if that server is gone: a stored key behind a deleted server is still a live key.`
-      );
-    }
-  }
-}
-
-/**
  * Validate config and return warnings for clearly invalid settings —
  * non-blocking, informational. Raw settings-section garbage (CR-88) is
  * reported first (it can only be seen at the settings source), then the
@@ -243,7 +184,6 @@ function credentialPlacementWarnings(warnings: string[]): void {
 export function validateConfig(config: VllmConfig): string[] {
   const warnings: string[] = [];
   rawShapeWarnings(warnings);
-  credentialPlacementWarnings(warnings);
   warnings.push(...validateSuppliedConfig(config));
   for (const model of config.models) {
     const { warning } = readCopilotHarnessMapping(model);

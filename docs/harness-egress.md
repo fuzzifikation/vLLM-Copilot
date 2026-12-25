@@ -117,7 +117,7 @@ The earlier claim that these rows drop out of the disabled set when a key exists
 
 ## DeepSeek models
 
-A user with a DeepSeek platform API key already has DeepSeek models inside the pipeline, with no new permission and no harness code. `buildEndpoint` puts `v1/chat/completions` and `v1/models` beside the configured `serverUrl`; `https://api.deepseek.com` registered in User settings with its bearer header in `vllm-copilot.serverHeaders` under that server's id is an ordinary OpenAI-compatible server. Picker, model modes, token budgets, usage, and harness routes apply. This is API-key billing, not a subscription account.
+A user with a DeepSeek platform API key already has DeepSeek models inside the pipeline, with no new permission and no harness code. `buildEndpoint` puts `v1/chat/completions` and `v1/models` beside the configured `serverUrl`; `https://api.deepseek.com` with a bearer header in `requestHeaders` is an ordinary OpenAI-compatible server. Picker, model modes, token budgets, usage, and harness routes apply. This is API-key billing, not a subscription account.
 
 The wizard still has a rough edge: `detectServerType` expects backend metadata that a generic hosted vendor may omit, so Add Server can register the server and add no model. The user must currently hand-write a model entry including `contextWindow`. The transport working is not the same as onboarding working. Whether DeepSeek's `/v1/models` omits `max_model_len` is documented, not measured here.
 

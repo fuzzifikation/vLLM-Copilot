@@ -385,7 +385,6 @@ export class ServerSettingsViewProvider implements vscode.WebviewViewProvider {
       if (
         e.affectsConfiguration('vllm-copilot.models')
         || e.affectsConfiguration('vllm-copilot.servers')
-        || e.affectsConfiguration('vllm-copilot.serverHeaders')
         || e.affectsConfiguration('vllm-copilot.systemMessageCapture')
         || e.affectsConfiguration('vllm-copilot.harness')
       ) {

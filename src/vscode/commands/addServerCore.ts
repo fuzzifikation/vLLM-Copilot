@@ -13,16 +13,9 @@ import * as vscode from 'vscode';
 import type { ServerType } from '../../core/config/serverCore.js';
 import { normalizeServerUrl, sanitizeRequestHeaders, isUsableServerUrl } from '../../core/config/serverCore.js';
 import { mergeAuthHeaders, resolveVllmModelId, resolveConfigId, toPublicModelConfig, buildModelId } from '../../core/config/config.js';
-import {
-  replaceModelConfig,
-  readModels,
-  readServers,
-  pruneServerHeaders,
-  writeServers,
-  type IdentifiedModelConfig,
-} from '../state/configStore.js';
+import { replaceModelConfig, readModels, readServers, writeServers, type IdentifiedModelConfig } from '../state/configStore.js';
 import type { ServerEntry } from '../../core/config/serverRegistry.js';
-import { entryMatchesConnection, firstEntryById, generateServerId, resolveServer, storedHeadersMatch } from '../../core/config/serverRegistry.js';
+import { entryMatchesConnection, firstEntryById, generateServerId, resolveServer } from '../../core/config/serverRegistry.js';
 import { describeError } from '../../core/shared/errors.js';
 import { ensureByokUtilityDefault } from './byok.js';
 import { presetBlobUrl } from './presets.js';
@@ -104,6 +97,24 @@ export async function ensureServerEntry(options: {
 }
 
 /**
+ * Auth write gate: does the RAW `requestHeaders` on disk hold EXACTLY this map —
+ * same spellings, same values? Never its sanitized twin: sanitizing collapses a
+ * stored `authorization`/`Authorization` pair up front, so re-entering the
+ * still-current key read as "no changes" and left the superseded secret in
+ * settings.json forever. Shared by both auth-rotation sites so they can't drift.
+ */
+export function storedHeadersMatchExactly(
+  raw: Record<string, string> | undefined,
+  next: Record<string, string>,
+): boolean {
+  const stored = raw ?? {};
+  return (
+    Object.keys(stored).length === Object.keys(next).length &&
+    Object.entries(next).every(([k, v]) => stored[k] === v)
+  );
+}
+
+/**
  * Rotate freshly entered credentials into an EXISTING registry entry instead of
  * connection-matching the entered auth into (possibly) a different one.
  *
@@ -126,16 +137,15 @@ async function rotateEntryAuth(
   // gets no credentials (the write below still refreshes every same-id twin).
   const entry = firstEntryById(readServers()).get(entryId);
   if (!entry) return undefined;
-  // RAW (the credentials setting verbatim) is the write-gate baseline, the
-  // sanitized copy only the merge baseline (see `storedHeadersMatch` in the
-  // registry module).
+  // RAW on disk is the write-gate baseline, the sanitized copy only the merge
+  // baseline (see storedHeadersMatchExactly).
   const rawHeaders = entry.requestHeaders;
   const existingHeaders = sanitizeRequestHeaders(rawHeaders ?? {});
   const mergedInto = mergeAuthHeaders(existingHeaders, enteredHeaders);
   // Single sanitize of the RESULT, exactly like `registerUpdateServerAuthCommand`:
   // nothing case-variant or blocked reaches settings.json.
   const merged = mergedInto ? sanitizeRequestHeaders(mergedInto) : mergedInto;
-  if (merged && !storedHeadersMatch(rawHeaders, merged)) {
+  if (merged && !storedHeadersMatchExactly(rawHeaders, merged)) {
     // Re-read at write time so entries another flow added meanwhile survive this
     // whole-array write.
     await writeServers(readServers().map(s => (s.id === entryId ? { ...s, requestHeaders: merged } : s)));
@@ -160,9 +170,6 @@ async function discardUnreferencedServerEntry(entryId: string | undefined): Prom
   if (!servers.some(s => s.id === entryId)) return;
   if (readModels().some(m => m.server === entryId)) return;
   await writeServers(servers.filter(s => s.id !== entryId));
-  // The entry is gone, so its credentials go with it: they live in their own
-  // setting now and would otherwise sit on as a live key under a dead id.
-  await pruneServerHeaders();
 }
 
 /**
@@ -287,15 +294,7 @@ export async function completeDuplicateGate(
     return undefined;
   }
   if (!gate.replaceExistingId) return ownServerId;
-  let rotated: string | undefined;
-  try {
-    rotated = await rotateEntryAuth(gate.replaceTargetServer, requestHeaders, output);
-  } catch (err) {
-    const msg = describeError(err);
-    output.appendLine(`[ERROR] ${abortLabel} aborted: credentials for server entry "${gate.replaceTargetServer}" could not be saved. Nothing was saved. ${msg}`);
-    void vscode.window.showErrorMessage(`vLLM-Copilot: could not save the new credentials for this server. Nothing was changed. ${msg}`);
-    return undefined;
-  }
+  const rotated = await rotateEntryAuth(gate.replaceTargetServer, requestHeaders, output);
   if (!rotated) {
     output.appendLine(`[ERROR] ${abortLabel} aborted: server entry "${gate.replaceTargetServer}" no longer exists. Nothing was saved.`);
     void vscode.window.showErrorMessage('vLLM-Copilot: could not replace the existing model: its server entry no longer exists. Nothing was changed; re-run the command to add the model fresh.');

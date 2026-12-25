@@ -163,13 +163,6 @@ function mockSettings() {
       if (!seed) {
         // A key this fixture did not model still has a schema in a real window, and
         // a value nobody wrote reads back as what the editor REPORTS as the default.
-        // The two keys the credential store consults read the USER layer through
-        // `inspect`, and here a plain seed IS the user settings value (that is how
-        // `get` serves it), so `inspect` has to say the same thing or the row would
-        // read an empty machine on a seeded one.
-        if (key === 'serverHeaders' || key === 'servers') {
-          return { key, defaultValue: settings[key], globalValue: settings[key] }
-        }
         return { key, defaultValue: settings[key] }
       }
       if (seed.unregistered) return undefined
@@ -300,13 +293,12 @@ afterEach(() => {
 })
 
 describe('dormancy and row inventory', () => {
-  it('shows eight rows and creates nothing while the harness is uninstalled', () => {
+  it('shows seven rows and creates nothing while the harness is uninstalled', () => {
     createProvider()
     const items = rows()
 
     expect(items.map(item => item.label)).toEqual([
       'Editor Egress Flags',
-      'Synced Settings & Keys',
       'Show Policy Managed by Organization',
       'Debug File Logging',
       'Prompt Recording',
@@ -330,11 +322,6 @@ describe('dormancy and row inventory', () => {
     expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
     expect(row('Debug File Logging').description).toBe('Off')
     expect(iconOf(row('Debug File Logging')).id).toBe('pass-filled')
-    // The credential row on an empty machine: an honest "nothing stored", not a
-    // warning about a sync state nobody can observe from inside an extension.
-    expect(row('Synced Settings & Keys').description).toBe('no server credentials stored')
-    expect(iconOf(row('Synced Settings & Keys')).id).toBe('pass-filled')
-    expect(row('Synced Settings & Keys').command?.arguments).toEqual(['vllm-copilot.serverHeaders'])
     expect(row('Prompt Recording').description).toBe('Off')
     expect(iconOf(row('Prompt Recording')).id).toBe('pass-filled')
 
@@ -380,7 +367,7 @@ describe('dormancy and row inventory', () => {
     installRuntime()
     createProvider()
     const items = rows()
-    expect(items).toHaveLength(9)
+    expect(items).toHaveLength(8)
     const harness = row('Clean Harness Sessions…')
     expect(harness.description).toBe('Transcripts, temp & recordings')
     expect(iconOf(harness).id).toBe('clear-all')
@@ -411,37 +398,6 @@ describe('dormancy and row inventory', () => {
         expect(tooltipOf(item).length).toBeLessThanOrEqual(120)
       }
     }
-  })
-})
-
-describe('Synced Settings & Keys', () => {
-  it('counts the keys it holds and touches nothing', () => {
-    settings['serverHeaders'] = { gpu: { Authorization: 'Bearer x' }, other: { 'X-Key': 'y' } }
-    settings['servers'] = [{ id: 'gpu', serverUrl: 'http://x' }, { id: 'other', serverUrl: 'http://y' }]
-    createProvider()
-
-    const item = row('Synced Settings & Keys')
-    expect(item.description).toBe('2 held, excluded from sync')
-    expect(iconOf(item).id).toBe('pass-filled')
-    expect(tooltipOf(item)).toContain('by declaration')
-    // The row reads a declaration, never a transfer: it may state what WOULD go, and it
-    // must never claim Sync is running or idle, which no extension API reports.
-    expect(tooltipOf(item)).not.toMatch(/Sync is (on|off)/)
-    expect(settingWrites).toEqual([])
-    expect(executed).toEqual([])
-  })
-
-  it('warns when a credential still sits inside the setting that syncs', () => {
-    // The reader ignores this shape, but Settings Sync does not: while the key
-    // sits in the user registry it is still being uploaded.
-    settings['servers'] = [{ id: 'gpu', serverUrl: 'http://x', requestHeaders: { Authorization: 'Bearer x' } }]
-    createProvider()
-
-    const item = row('Synced Settings & Keys')
-    expect(item.description).toBe('1 server entry sits in a synced setting')
-    expect(iconOf(item).id).toBe('warning')
-    expect(tooltipOf(item)).toContain('uploaded by Sync')
-    expect(tooltipOf(item)).toContain('nothing sends them')
   })
 })
 

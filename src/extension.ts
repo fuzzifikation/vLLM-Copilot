@@ -11,7 +11,7 @@ import {
 } from './vscode/commands/byok.js';
 import { setSessionManagerOutput } from './vscode/copilot/sessionManager.js';
 import { syncBundledPersonalities, migratePersonalityPathRefs } from './vscode/state/personalityStore.js';
-import { pruneServerHeaders, readServers, writeServers } from './vscode/state/configStore.js';
+import { readServers, writeServers } from './vscode/state/configStore.js';
 import { setHasGatewayContextKey } from './vscode/ui/hasGatewayContext.js';
 import { dedupeServerIds } from './core/config/serverRegistry.js';
 import { resetOpenRouterCaches } from './core/backends/openRouter.js';
@@ -37,7 +37,6 @@ import { flushExternalUsageWrites, initExternalUsage, watchUsageResets } from '.
 import { maybeOfferOutputLengthMigration } from './vscode/migrations/outputLengthMigration.js';
 import { maybeRunServerRegistryMigration } from './vscode/migrations/serverRegistryMigration.js';
 import { maybeRunModelModeMigration } from './vscode/migrations/modelModeMigration.js';
-import { maybeRunServerHeadersMigration } from './vscode/migrations/serverHeadersMigration.js';
 import { DashboardTreeProvider, DashboardDndController, registerOpenDashboardWebCommand } from './vscode/ui/dashboard.js';
 import { registerStatusBar } from './vscode/ui/statusBar.js';
 import { ServerSettingsViewProvider } from './vscode/ui/serverSettingsView.js';
@@ -132,10 +131,7 @@ export async function activate(context: vscode.ExtensionContext) {
     // React to setting changes at runtime (toggle logging without reload)
     context.subscriptions.push(
       vscode.workspace.onDidChangeConfiguration(e => {
-        // Credentials ride with the registry they authenticate: a gateway is only
-        // detectable behind its auth headers, so the header key counts as a
-        // registry change for everything that reads the shape of what is configured.
-        if (e.affectsConfiguration('vllm-copilot.servers') || e.affectsConfiguration('vllm-copilot.serverHeaders')) {
+        if (e.affectsConfiguration('vllm-copilot.servers')) {
           void setHasGatewayContextKey();
         }
         if (e.affectsConfiguration('vllm-copilot.enableFileLogging')) {
@@ -167,11 +163,7 @@ export async function activate(context: vscode.ExtensionContext) {
         // next view instead of a stale list for up to a 5-minute TTL. Every
         // write path (commands, webview, hand-edited settings.json) fires
         // this event, so this is the one choke point that covers them all.
-        if (
-          e.affectsConfiguration('vllm-copilot.servers')
-          || e.affectsConfiguration('vllm-copilot.serverHeaders')
-          || e.affectsConfiguration('vllm-copilot.models')
-        ) {
+        if (e.affectsConfiguration('vllm-copilot.servers') || e.affectsConfiguration('vllm-copilot.models')) {
           resetOpenRouterCaches();
         }
         // The first model can be added after activation. Re-run the idempotent
@@ -185,12 +177,6 @@ export async function activate(context: vscode.ExtensionContext) {
         }
       })
     );
-
-    // Per-server credentials moved out of the synced registry into their own
-    // `ignoreSync` setting. Runs BEFORE dedupe so an old in-entry copy is secured
-    // and stripped while the raw user array is still what readServers() sees.
-    // writeServers() splits any headers later migrations still carry, too.
-    await maybeRunServerHeadersMigration(context, outputChannel);
 
     // Duplicate server ids are an extension-owned invariant: the extension
     // mints them (generateServerId), so a hand-edited collision is REPAIRED,
@@ -227,10 +213,6 @@ export async function activate(context: vscode.ExtensionContext) {
     // { id, server } — a ref that only exists after the rewrite.
     await maybeRunServerRegistryMigration(context, outputChannel);
     await maybeRunModelModeMigration(context, outputChannel);
-
-    // Then drop what is provably dead: a key under an id no settings layer still
-    // names is a live credential behind a deleted server, whatever deleted it.
-    await pruneServerHeaders();
 
     // One-time activation summary
     const fullConfig = await getConfig();

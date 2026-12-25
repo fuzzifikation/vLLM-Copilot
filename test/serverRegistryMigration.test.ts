@@ -8,8 +8,6 @@ const FLAG = 'vllmCopilot.serverRegistryMigration.v1';
 interface Settings {
   models?: LegacyModelConfig[];
   servers?: unknown;
-  /** Where credentials landed when the registry write split them off. */
-  serverHeaders?: unknown;
 }
 
 let settings: Settings;
@@ -211,9 +209,8 @@ describe('maybeRunServerRegistryMigration', () => {
   it('never logs header values — both dumps redact credentials, settings keep them', async () => {
     // The Output channel is user-visible and routinely pasted into bug
     // reports. Legacy inline headers (before) and the adopted registry entry
-    // (after) must appear with values masked; the actual write keeps the real
-    // credential — redaction is log-only. It lands in the credentials setting,
-    // because the registry is the half that Settings Sync carries.
+    // (after) must appear with values masked; the actual settings write keeps
+    // the real credential — redaction is log-only.
     settings.models = [model({ id: 'a', requestHeaders: { Authorization: 'sk-CANARY-123' } })];
 
     await maybeRunServerRegistryMigration(context, output as never);
@@ -223,9 +220,8 @@ describe('maybeRunServerRegistryMigration', () => {
     expect(log).not.toContain('sk-CANARY-123');
     expect(log).toContain('<redacted>');
     expect(log).toContain('Authorization'); // names survive, values do not
-    const adopted = (settings.servers as Array<Record<string, unknown>>)[0];
-    expect(adopted.requestHeaders).toBeUndefined();
-    expect(settings.serverHeaders).toEqual({ [String(adopted.id)]: { Authorization: 'sk-CANARY-123' } });
+    expect((settings.servers as Array<Record<string, unknown>>)[0].requestHeaders)
+      .toEqual({ Authorization: 'sk-CANARY-123' });
   });
 
   it('warns when the members of one connection disagree about the backend protocol', async () => {

@@ -596,7 +596,7 @@
             "type": "array",
             "scope": "window",
             "default": [],
-            "markdownDescription": "Server registry: each entry is one server (URL + type + label), referenced by `id` from `vllm-copilot.models`. Credentials are NOT stored here: they live in `vllm-copilot.serverHeaders`, keyed by the entry `id`. Managed via the Dashboard and the vLLM-Copilot commands; hand-editing is possible but the commands keep models and servers in sync. A copy of this key in a workspace `.vscode/settings.json` **overrides** the User value for that folder - and Dashboard/command edits then target that workspace layer, so you edit what you see. Caution: any repo can ship such a file and redirect your requests - override on folders you trust. A `requestHeaders` field left in an entry here is ignored: it is never read or sent. Stored credentials are attached only to servers the User-layer registry defines; a workspace-overridden list runs without them, and saving credentials to a workspace target is refused.",
+            "markdownDescription": "Server registry: each entry is one server (URL + auth + type), referenced by `id` from `vllm-copilot.models`. Managed via the Dashboard and the vLLM-Copilot commands; hand-editing is possible but the commands keep models and servers in sync. A copy of this key in a workspace `.vscode/settings.json` **overrides** the User value for that folder - and Dashboard/command edits then target that workspace layer, so you edit what you see. Caution: any repo can ship such a file and redirect your requests (and headers) - override on folders you trust.",
             "items": {
               "type": "object",
               "required": [
@@ -629,28 +629,22 @@
                   ],
                   "default": "vllm",
                   "markdownDescription": "Backend serving this server's models. **Default: `vllm`.** `umixer` = a [Unified Mixers gateway](https://unifiedmixers.org) fronting your model servers: one URL and one bearer token, each backend behind it shown as its own Dashboard card. Upcoming highly efficient Rust gateway - support added for internal testing."
+                },
+                "requestHeaders": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "markdownDescription": "Extra HTTP headers sent to this server (e.g. `Authorization`)."
                 }
               }
             }
-          },
-          "vllm-copilot.serverHeaders": {
-            "type": "object",
-            "scope": "window",
-            "ignoreSync": true,
-            "default": {},
-            "additionalProperties": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "markdownDescription": "Per-server request headers (API keys, bearer tokens, routing headers), keyed by the `id` of a `vllm-copilot.servers` entry, e.g. `{ \"it-server-8000\": { \"Authorization\": \"Bearer <token>\" } }`. Declared `ignoreSync`, so VS Code Settings Sync leaves this whole key out by default while your servers and models still sync between machines. That is a manifest default, not a lock: an explicit `-vllm-copilot.serverHeaders` entry in `settingsSync.ignoredSettings` can force it back into sync, and removing the extension removes the declaration. Only your User settings are read, and stored credentials are sent only to servers your User-layer registry defines - a `.vscode/settings.json` can neither supply nor redirect them. Set through the Dashboard, Add Server and Update Auth. Values sit in plain text in your user settings by design, which is also where an extension in this window could read them: use a scoped, revocable token per server. Moving old credentials here scrubs the local synced registry, not copies already uploaded to sync history; clear cloud sync data if that matters. An entry whose `id` no server uses is cleared on the next start."
           },
           "vllm-copilot.models": {
             "type": "array",
             "scope": "window",
             "default": [],
-            "markdownDescription": "Per-model configuration: server reference, params, modes. Server connection facts (URL, type, label) live in the `vllm-copilot.servers` registry and credentials in `vllm-copilot.serverHeaders`; models carry neither. See README Configuration Reference for details. An entry may carry only the fields below, and `id` and `server` must be non-empty: the exception is a migration-orphan entry (a pre-registry model whose legacy inline `serverUrl` could not be adopted), which the migration keeps verbatim so nothing of yours is deleted - its squiggles are the prompt to give it a `server` ref, not a bug. A copy of this key in a workspace `.vscode/settings.json` **overrides** the User value for that folder - and Dashboard/command edits then target that workspace layer, so you edit what you see. Caution: any repo can ship such a file and redirect your requests - override on folders you trust.",
+            "markdownDescription": "Per-model configuration: server reference, params, modes. Server connection facts (URL, auth, type) live in the `vllm-copilot.servers` registry. See README Configuration Reference for details. An entry may carry only the fields below, and `id` and `server` must be non-empty: the exception is a migration-orphan entry (a pre-registry model whose legacy inline `serverUrl` could not be adopted), which the migration keeps verbatim so nothing of yours is deleted - its squiggles are the prompt to give it a `server` ref, not a bug. A copy of this key in a workspace `.vscode/settings.json` **overrides** the User value for that folder - and Dashboard/command edits then target that workspace layer, so you edit what you see. Caution: any repo can ship such a file and redirect your requests (and headers) - override on folders you trust.",
             "items": {
               "type": "object",
               "additionalProperties": false,

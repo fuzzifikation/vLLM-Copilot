@@ -316,16 +316,9 @@ export const workspace: {
     if (config && typeof config.get === 'function') {
       // Tests routinely assign a bare { get, update } here; code under test
       // (configStore's effectiveWriteTarget) also calls inspect(). Supply the
-      // honest default when absent: a bare { get, update } stands for the USER
-      // settings layer, so inspect() reports that value as globalValue and no
-      // workspace override (which is also why writes stay Global). Code that reads
-      // only the User layer of a setting goes through inspect(), and would read
-      // nothing at all if this defaulted to undefined.
+      // honest default when absent: no workspace override → writes go Global.
       if (typeof config.inspect !== 'function') {
-        return {
-          ...config,
-          inspect: (key: string) => ({ globalValue: config.get(key) }),
-        } as WorkspaceConfiguration;
+        return { ...config, inspect: () => undefined } as WorkspaceConfiguration;
       }
       return config as WorkspaceConfiguration;
     }
@@ -334,9 +327,7 @@ export const workspace: {
       get: <T>(key: string, defaultValue?: T) => (config && config[key] !== undefined ? config[key] : defaultValue),
       has: () => false,
       update: () => Promise.resolve(),
-      inspect: (key: string) => ({
-        globalValue: config && config[key] !== undefined ? config[key] : undefined,
-      }),
+      inspect: () => undefined,
     } as WorkspaceConfiguration;
   },
   _mockConfig: {} as any,

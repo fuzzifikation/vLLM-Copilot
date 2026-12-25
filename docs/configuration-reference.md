@@ -6,11 +6,11 @@
 
 > **What the editor rejects:** a model entry may contain only the fields documented below (an unknown field is a squiggle, not a typo the extension tolerates), `id` and `server` must be non-empty, and `model`, `messages`, `stream` and `stream_options` inside `defaultParams` or a `modelModes` entry are forbidden - the extension owns those four and drops them from the request. Any other request-param key is accepted and forwarded to the backend verbatim, and out-of-range sampling values get a warning line in Output rather than a squiggle. One deliberate exception: a **migration-orphan** entry (a pre-registry model whose legacy inline `serverUrl` was unusable, so the registry migration kept it verbatim rather than delete your settings) still carries those old fields and squiggles until you set its `server`.
 
-All settings are under `vllm-copilot` in VS Code Settings (`Ctrl+,`, search `vllm`). There are nine top-level settings: `vllm-copilot.servers` (array of **server entries** - endpoints, backend type, label), `vllm-copilot.serverHeaders` (per-server credentials, User settings only), `vllm-copilot.models` (array of per-model entries), `vllm-copilot.systemMessageCapture` (capture system messages to `.vllm/system-messages.json`), `vllm-copilot.enableFileLogging` (request/response logs), `vllm-copilot.logBodyLimit` (log truncation), `vllm-copilot.fixEmptyToolParameters` (inject empty schema into parameterless tool definitions), `vllm-copilot.dashboard.pollIntervalMs` (metrics polling), and `vllm-copilot.statusBar.enabled` (last-request status bar item). The optional harness keeps its own keys under `vllm-copilot.harness.`: [DeepSeek Harness settings](#deepseek-harness-settings).
+All settings are under `vllm-copilot` in VS Code Settings (`Ctrl+,`, search `vllm`). There are eight top-level settings: `vllm-copilot.servers` (array of **server entries** - endpoints, auth, backend type), `vllm-copilot.models` (array of per-model entries), `vllm-copilot.systemMessageCapture` (capture system messages to `.vllm/system-messages.json`), `vllm-copilot.enableFileLogging` (request/response logs), `vllm-copilot.logBodyLimit` (log truncation), `vllm-copilot.fixEmptyToolParameters` (inject empty schema into parameterless tool definitions), `vllm-copilot.dashboard.pollIntervalMs` (metrics polling), and `vllm-copilot.statusBar.enabled` (last-request status bar item). The optional harness keeps its own keys under `vllm-copilot.harness.`: [DeepSeek Harness settings](#deepseek-harness-settings).
 
-**Servers and models are separate.** A server entry owns `serverUrl`, `serverType` and its display label; its credentials own a place of their own in `vllm-copilot.serverHeaders`, keyed by the entry `id`. A model entry references its server by `server` id and owns everything model-scoped (token budgets, capabilities, params). There is no default or global server: a registry entry is used only because a model references it.
+**Servers and models are separate.** A server entry owns `serverUrl`, `requestHeaders`, `serverType` and its display label; a model entry references its server by `server` id and owns everything model-scoped (token budgets, capabilities, params). There is no default or global server: a registry entry is used only because a model references it.
 
-**Per-project overrides.** `vllm-copilot.servers` and `vllm-copilot.models` are window-scoped: a copy of either key in a workspace `.vscode/settings.json` **replaces** the User value for that folder - different projects can run on different servers and model sets. When a workspace copy is in effect, extension commands and the Dashboard edit that workspace copy (writes always land in the layer you can see). Only do this in folders you trust: the workspace file decides which servers receive your requests. It cannot supply or redirect stored credentials: `requestHeaders` inside any server entry is ignored, stored headers are attached only to servers the User-layer registry defines, and commands refuse to save non-empty credentials to a workspace target because no request would send them.
+**Per-project overrides.** `vllm-copilot.servers` and `vllm-copilot.models` are window-scoped: a copy of either key in a workspace `.vscode/settings.json` **replaces** the User value for that folder - different projects can run on different servers and model sets. When a workspace copy is in effect, extension commands and the Dashboard edit that workspace copy (writes always land in the layer you can see). Only do this in folders you trust: the workspace file decides which servers receive your requests and auth headers.
 
 ---
 
@@ -22,19 +22,9 @@ All settings are under `vllm-copilot` in VS Code Settings (`Ctrl+,`, search `vll
 | `serverUrl` | - | **Required.** Server URL (OpenAI-compatible). |
 | `serverType` | `vllm` | Backend protocol. `vllm` \| `lmstudio` \| `llamacpp` \| `ollama` \| `openrouter` \| `umixer`. **Set automatically by Add Server**, and auto-detected in Model Settings for unconfigured servers. Missing means `vllm` unless the temporary gateway rollout finds an untyped entry that identifies itself as umixer during its once-per-window check. Set `serverType` explicitly to pin routing and skip that check. `umixer` is a [Unified Mixers gateway](https://unifiedmixers.org) - an upcoming highly efficient Rust gateway in internal testing - one URL and one bearer token fronting many model servers; the gateway itself gets no Dashboard row: each backend behind it appears as its own card (labeled `… (via <gateway>)`), polled through the gateway's own relay. |
 | `displayName` | - | Optional **server label** shown in the Dashboard tree and the Model Settings server dropdown instead of the raw URL (e.g. `"IT Server for GLM5.2"`). Set with **Rename** (right-click a server node in the Dashboard; for a `umixer` gateway, which has no row, use **Manage Gateway Server (umixer)** in the Command Palette): the label belongs to exactly the registry entry you address, so entries sharing one URL (two OpenRouter keys, two gateway tenants) each carry their own. Empty/omitted shows the URL. |
-| `requestHeaders` | - | **Removed.** Headers belong in `vllm-copilot.serverHeaders`, under the entry's `id`. A copy left here is ignored in every layer and never sent. A write through the Dashboard or a command omits the field from the User registry; a workspace file is never rewritten by migration. |
+| `requestHeaders` | `{}` | HTTP headers for this server (auth, routing). **Isolated** - never shared across entries. |
 
 Entry `id` is the identity used by models, dashboard cards, and commands. Two entries may share one URL under different ids, including the same endpoint behind different credentials. The normalized URL plus sanitized headers only answers whether a proposed entry matches an existing connection during add or migration.
-
-## Server Credentials (`vllm-copilot.serverHeaders`)
-
-An object keyed by server entry `id`, each value mapping HTTP header names to string values: `{ "localhost-8000": { "Authorization": "Bearer <token>" } }`. The header map is authoritative for that id. Values are plain text in User settings by design; an extension in the same window can read them, so use scoped, revocable tokens.
-
-- **Scope and trust.** Only the User settings layer is read. When a workspace or workspace-folder `servers` array overrides the User list, visible entries receive no stored credentials, even if they reuse an id from your map. An old `requestHeaders` field in any layer is stripped at the read and ignored. Non-empty credentials aimed at a workspace write target are refused before either setting is written.
-- **Settings Sync.** The setting is declared `ignoreSync`, so VS Code's Settings Sync omits the whole key by default while the registry and model list keep syncing. This is a manifest default, not an unbreakable lock: an explicit `-vllm-copilot.serverHeaders` entry in `settingsSync.ignoredSettings` can force it into sync, so do not add one. Uninstalling the extension removes the declaration; clear remaining keys first if that matters. Do not add `disallowSyncIgnore`: it means the opposite of what its name suggests and forces a setting into sync.
-- **Migration.** On first activation after upgrading, usable headers in User-layer `servers` entries are sanitized, copied here under their ids, and then removed from the synced User registry. An id already present here keeps your value. Workspace-file headers are not copied, read, or rewritten; their ids are logged without values so the file's owner can delete them. A blocked write stays armed for the next start. When VS Code's automatic Restart Extensions after installing the update has not registered this new setting yet, the migration leaves the old copies in place and opens a modal **Reload Window** prompt; that full reload finishes the move.
-- **Removal and orphans.** Removing a User-layer server or rolling back an add clears its stored headers when no User-layer server entry names the id any more. Activation also prunes ids the User registry does not name, including a key for a workspace-only id (no request could attach it), without logging values and without a prior warning. A hand-edited orphan can surface in Model Settings warnings before the next start. If the User registry is absent or unreadable, pruning deletes nothing.
-- **What migration does not undo.** Scrubbing the local synced registry stops the old in-entry copies from being uploaded again, but versions Settings Sync already uploaded, including its retained history, and copies still held by a signed-in device running an older version, are not recalled. Update the other devices; clear the cloud sync data or rotate the affected tokens if that matters.
 
 ## Model Entry Fields
 
@@ -250,11 +240,11 @@ A working chat model - minimum viable config. No modes, no custom params, just a
     "serverUrl": "http://localhost:8000",              // required
     "serverType": "vllm",                              // vllm | lmstudio | llamacpp | ollama | openrouter | umixer (default vllm)
     "displayName": "IT Server for GLM5.2",             // optional Dashboard label (Rename writes this)
+    "requestHeaders": {                                // auth/routing; never shared across entries
+      "Authorization": "Bearer <your-token>"
+    }
   }
 ],
-"vllm-copilot.serverHeaders": {                        // the one setting Settings Sync does not carry
-  "localhost-8000": { "Authorization": "Bearer <your-token>" }
-},
 ```
 
 ```jsonc
@@ -385,23 +375,21 @@ A working chat model - minimum viable config. No modes, no custom params, just a
 
 ## Multiple Servers with Isolated Auth
 
-Each server id carries its own entry in `vllm-copilot.serverHeaders`; credentials are never shared between ids. The same URL can even be registered twice under different credentials - that is two distinct servers, each probed and called with its own auth:
+Each server entry carries its own `requestHeaders`; they are never shared. The same URL can even be registered twice under different credentials - that is two distinct servers, each probed and called with its own auth:
 
 ```json
 "vllm-copilot.servers": [
   {
     "id": "remote-gpu",
-    "serverUrl": "https://remote-vllm.example.com"
+    "serverUrl": "https://remote-vllm.example.com",
+    "requestHeaders": { "Authorization": "Bearer <token-A>" }
   },
   {
     "id": "remote-gpu-audit",
-    "serverUrl": "https://remote-vllm.example.com"
+    "serverUrl": "https://remote-vllm.example.com",
+    "requestHeaders": { "Authorization": "Bearer <token-B>" }
   }
 ],
-"vllm-copilot.serverHeaders": {
-  "remote-gpu": { "Authorization": "Bearer <token-A>" },
-  "remote-gpu-audit": { "Authorization": "Bearer <token-B>" }
-},
 "vllm-copilot.models": [
   { "id": "audit-model", "vllmModelId": "Some/Model", "server": "remote-gpu-audit" }
 ]
@@ -575,7 +563,7 @@ Harness commands, in the order the sidebar section lists them: [DeepSeek Harness
 | Requests fail on a corporate network | Set VS Code's `http.proxy` setting (e.g. `http://proxy.corp:8080`). The extension uses VS Code's patched `globalThis.fetch` (installed by the extension host at startup), which respects `http.proxy`, `http.noProxy`, and the `HTTP(S)_PROXY` environment variables per-request. Loopback hosts are always bypassed. The patched fetch loads the OS certificate store (`http.systemCertificates`, on by default), so TLS-inspecting proxies and internally-issued server certs work without extra setup. The patch is gated by `http.proxySupport` (default `override`) and `http.fetchAdditionalSupport` (default `true`) - both must stay enabled. |
 | `fetch failed` / certificate errors behind a reverse proxy | The certificate may be expired, self-signed, or trusted differently by your OS than by VS Code. If it is valid and trusted by your OS, try `"http.systemCertificatesNode": true` in your user settings and reload the window (`Developer: Reload Window`), or run **Diagnose Connection** to confirm. Note: `http.proxyStrictSSL: false` does **not** disable TLS verification for fetch (undici always verifies). |
 | `UNABLE_TO_VERIFY_LEAF_SIGNATURE` / `SELF_SIGNED_CERT_IN_CHAIN` on a corporate reverse proxy | The proxy may not be sending the intermediate CA, or the OS and Node trust stores differ. If your certificate is valid and trusted by the OS, try VS Code's own `"http.systemCertificatesNode": true` setting, or run **Diagnose Connection**. See [Known limitations](#known-limitations) below. |
-| 401 Unauthorized | The headers in `vllm-copilot.serverHeaders` for that server id are wrong - use **Update Auth**, or edit that setting directly (`vllm-copilot.servers` no longer holds credentials) |
+| 401 Unauthorized | The server entry's `requestHeaders` are wrong - edit the entry in `vllm-copilot.servers` (or use **Update Auth**) or re-run **Add or Reconfigure Server/Model** |
 | No models in picker | Run **Test & Refresh Models**. Verify each model's `server` matches a `vllm-copilot.servers` entry and that `GET /v1/models` returns entries |
 | Copilot spins forever | Check Output channel (`View → Output → vLLM-Copilot`) for errors |
 | Tool calls fail | Start vLLM with `--enable-auto-tool-choice --tool-call-parser <parser>` |

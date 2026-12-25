@@ -528,26 +528,19 @@ describe('ServerSettingsViewProvider', () => {
       // 'b' is a same-URL + same-auth sibling of 'a' (redundant — validateConfig
       // warns). Under the entry-id doctrine it is a SEPARATE server: the webview
       // addressed 'a', so only 'a' gets the type. No fingerprint sweep exists.
-      const headers = {
-        a: { Authorization: 'k' },
-        b: { authorization: 'k' },
-        c: { Authorization: 'other-credential' },
-      };
       const servers = [
-        { id: 'a', serverUrl: 'http://s:8000' },
-        { id: 'b', serverUrl: 'http://s:8000' },
-        { id: 'c', serverUrl: 'http://s:8000' },
+        { id: 'a', serverUrl: 'http://s:8000', requestHeaders: { Authorization: 'k' } },
+        { id: 'b', serverUrl: 'http://s:8000', requestHeaders: { authorization: 'k' } },
+        { id: 'c', serverUrl: 'http://s:8000', requestHeaders: { Authorization: 'other-credential' } },
         { id: 'd', serverUrl: 'http://s:9000' },
       ];
       vscode.workspace._mockConfig = {
-        get: (key: string) => (key === 'servers' ? servers : key === 'serverHeaders' ? headers : undefined),
+        get: (key: string) => (key === 'servers' ? servers : undefined),
         update: vi.fn().mockResolvedValue(undefined),
       };
 
       await (provider as any).setServerType({ type: 'setServerType', server: 'a', serverType: 'ollama' });
 
-      // One write: the registry. Its credentials already sit unchanged in their
-      // own User setting, so the split has nothing to move and must not churn it.
       expect(vscode.workspace._mockConfig.update).toHaveBeenCalledTimes(1);
       const written = vscode.workspace._mockConfig.update.mock.calls[0][1] as any[];
       const byId = Object.fromEntries(written.map(s => [s.id, s]));
@@ -555,13 +548,6 @@ describe('ServerSettingsViewProvider', () => {
       expect(byId.b.serverType).toBeUndefined();
       expect(byId.c.serverType).toBeUndefined();
       expect(byId.d.serverType).toBeUndefined();
-      expect('requestHeaders' in byId.a).toBe(false);
-      expect(vscode.workspace._mockConfig.update.mock.calls[0][0]).toBe('servers');
-      expect(headers).toEqual({
-        a: { Authorization: 'k' },
-        b: { authorization: 'k' },
-        c: { Authorization: 'other-credential' },
-      });
     });
 
     it('does not write when the addressed entry already has the type', async () => {
@@ -588,10 +574,8 @@ describe('ServerSettingsViewProvider', () => {
         get: (key: string) => key === 'models'
           ? [{ id: 'configured', vllmModelId: 'configured', server: 'srv' }]
           : key === 'servers'
-            ? [{ id: 'srv', serverUrl: 'http://secure:8000/v1' }]
-            : key === 'serverHeaders'
-              ? { srv: { Authorization: 'Bearer secret' } }
-              : undefined,
+            ? [{ id: 'srv', serverUrl: 'http://secure:8000/v1', requestHeaders: { Authorization: 'Bearer secret' } }]
+            : undefined,
         update: vi.fn().mockResolvedValue(undefined),
       };
       // Per-call Response: the engine reads several endpoints per tick

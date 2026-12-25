@@ -17,7 +17,7 @@ If you have OpenRouter open in a browser tab, copy the URL from the address bar.
 ## Setup
 
 1. **Server URL:** paste `https://openrouter.ai` (or any model page from the table above).
-2. **API key:** enter your key from [openrouter.ai/keys](https://openrouter.ai/keys). It is stored as `Authorization: Bearer <your-key>` in `vllm-copilot.serverHeaders`, under the server id: plain text in your user settings, ignored by Settings Sync by manifest default (an explicit negative override in `settingsSync.ignoredSettings` can force it in), and sent only to the server the User-layer registry defines. Keys entered before this version may still exist in sync history until you clear cloud sync data.
+2. **API key:** enter your key from [openrouter.ai/keys](https://openrouter.ai/keys). It is stored in the server entry's `requestHeaders` as `Authorization: Bearer <your-key>` and never leaves the extension.
 3. **Pick the model:** choose from the live catalog (filter-as-you-type). The extension resolves each model's metadata from OpenRouter's **public model catalog** (`/api/v1/models`) by matching the id exactly: real context window, output ceiling, tool calling, pricing, and reasoning modes.
 
 ## Free routes and the `:free` suffix
@@ -33,12 +33,10 @@ Manual config works the same way - a server entry plus a model that references i
   {
     "id": "openrouter",
     "serverType": "openrouter",
-    "serverUrl": "https://openrouter.ai/api"
+    "serverUrl": "https://openrouter.ai/api",
+    "requestHeaders": { "Authorization": "Bearer <your-key>" }
   }
 ],
-"vllm-copilot.serverHeaders": {
-  "openrouter": { "Authorization": "Bearer <your-key>" }
-},
 "vllm-copilot.models": [
   {
     "id": "nemotron-free",
@@ -51,15 +49,13 @@ Manual config works the same way - a server entry plus a model that references i
 
 ## Attribution headers (optional)
 
-OpenRouter's public [rankings](https://openrouter.ai/rankings) attribute traffic to a site/app via two headers. The extension never sends them automatically, but you can add them beside the key in `vllm-copilot.serverHeaders` (the Add flow also prompts for optional custom headers):
+OpenRouter's public [rankings](https://openrouter.ai/rankings) attribute traffic to a site/app via two headers. The extension never sends them automatically, but you can add them to the server entry's `requestHeaders` (the Add flow also prompts for optional custom headers):
 
 ```json
-"vllm-copilot.serverHeaders": {
-  "openrouter": {
-    "Authorization": "Bearer <your-key>",
-    "HTTP-Referer": "https://your-app.example.com",
-    "X-OpenRouter-Title": "Your App Name"
-  }
+"requestHeaders": {
+  "Authorization": "Bearer <your-key>",
+  "HTTP-Referer": "https://your-app.example.com",
+  "X-OpenRouter-Title": "Your App Name"
 }
 ```
 

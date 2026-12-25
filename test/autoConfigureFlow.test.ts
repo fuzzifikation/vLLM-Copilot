@@ -57,13 +57,12 @@ describe('registerAutoConfigureModelCommand', () => {
     ];
     // Server facts (URL, auth, type) live on the registry entry the model refs.
     const servers = [
-      { id: 'host-8000', serverUrl: 'http://host:8000' },
+      { id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { 'X-Auth': 'keep' } },
     ];
-    const headers = { 'host-8000': { 'X-Auth': 'keep' } };
     vscode.workspace._mockConfig = {
-      get: (key: string) => (key === 'models' ? existing : key === 'servers' ? servers : key === 'serverHeaders' ? headers : undefined),
+      get: (key: string) => (key === 'models' ? existing : key === 'servers' ? servers : undefined),
       update: chatUpdate,
-      inspect: (key: string) => (key === 'serverHeaders' ? { globalValue: headers } : { defaultValue: 'none' }),
+      inspect: () => ({ defaultValue: 'none' }),
     };
     resolveSpy = vi.spyOn(hfDiscovery, 'resolveModelConfigForAddSafely').mockResolvedValue({
       modelConfig: { id: 'existing-id', vllmModelId: 'wire', server: 'host-8000', capabilities: { toolCalling: true, imageInput: false } },
@@ -135,13 +134,12 @@ describe('registerAutoConfigureModelCommand', () => {
   it('auto-configures an unconfigured server-reported model, borrowing sibling auth', async () => {
     const sibling = { id: 'sibling', vllmModelId: 'sib', server: 'host-8000' };
     const servers = [
-      { id: 'host-8000', serverUrl: 'http://host:8000' },
+      { id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { 'X-Borrow': 'yes' } },
     ];
-    const headers = { 'host-8000': { 'X-Borrow': 'yes' } };
     vscode.workspace._mockConfig = {
-      get: (key: string) => (key === 'models' ? [sibling] : key === 'servers' ? servers : key === 'serverHeaders' ? headers : undefined),
+      get: (key: string) => (key === 'models' ? [sibling] : key === 'servers' ? servers : undefined),
       update: chatUpdate,
-      inspect: (key: string) => (key === 'serverHeaders' ? { globalValue: headers } : { defaultValue: 'none' }),
+      inspect: () => ({ defaultValue: 'none' }),
     };
     resolveSpy = vi.spyOn(hfDiscovery, 'resolveModelConfigForAddSafely').mockResolvedValue({
       modelConfig: { id: 'new-model', vllmModelId: 'new-model', server: 'host-8000', capabilities: { toolCalling: true, imageInput: false } },
@@ -180,13 +178,12 @@ describe('registerAutoConfigureModelCommand', () => {
     // "no models configured" — that gate killed the exact scenario the
     // new-model branch exists for.
     const servers = [
-      { id: 'host-8000', serverUrl: 'http://host:8000' },
+      { id: 'host-8000', serverUrl: 'http://host:8000', requestHeaders: { 'X-Key': 'solo' } },
     ];
-    const headers = { 'host-8000': { 'X-Key': 'solo' } };
     vscode.workspace._mockConfig = {
-      get: (key: string) => (key === 'models' ? [] : key === 'servers' ? servers : key === 'serverHeaders' ? headers : undefined),
+      get: (key: string) => (key === 'models' ? [] : key === 'servers' ? servers : undefined),
       update: chatUpdate,
-      inspect: (key: string) => (key === 'serverHeaders' ? { globalValue: headers } : { defaultValue: 'none' }),
+      inspect: () => ({ defaultValue: 'none' }),
     };
     resolveSpy = vi.spyOn(hfDiscovery, 'resolveModelConfigForAddSafely').mockResolvedValue({
       modelConfig: { id: 'fresh-model', vllmModelId: 'fresh-model', server: 'host-8000' },
@@ -227,14 +224,13 @@ describe('registerAutoConfigureModelCommand', () => {
       { id: 'identity-b', vllmModelId: 'model-b', server: 'srv-b' },
     ];
     const servers = [
-      { id: 'srv-a', serverUrl: 'http://host:8000' },
-      { id: 'srv-b', serverUrl: 'http://host:8000' },
+      { id: 'srv-a', serverUrl: 'http://host:8000', requestHeaders: { Authorization: 'Bearer a' } },
+      { id: 'srv-b', serverUrl: 'http://host:8000', requestHeaders: { Authorization: 'Bearer b' } },
     ];
-    const headers = { 'srv-a': { Authorization: 'Bearer a' }, 'srv-b': { Authorization: 'Bearer b' } };
     vscode.workspace._mockConfig = {
-      get: (key: string) => (key === 'models' ? siblings : key === 'servers' ? servers : key === 'serverHeaders' ? headers : undefined),
+      get: (key: string) => (key === 'models' ? siblings : key === 'servers' ? servers : undefined),
       update: chatUpdate,
-      inspect: (key: string) => (key === 'serverHeaders' ? { globalValue: headers } : { defaultValue: 'none' }),
+      inspect: () => ({ defaultValue: 'none' }),
     };
     resolveSpy = vi.spyOn(hfDiscovery, 'resolveModelConfigForAddSafely').mockResolvedValue({
       modelConfig: { id: 'new-model', vllmModelId: 'new-model', server: 'srv-b' },

@@ -628,7 +628,6 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
         // every metrics poller.
         if (
           e.affectsConfiguration('vllm-copilot.servers') ||
-          e.affectsConfiguration('vllm-copilot.serverHeaders') ||
           e.affectsConfiguration('vllm-copilot.models') ||
           e.affectsConfiguration('vllm-copilot.dashboard')
         ) {
