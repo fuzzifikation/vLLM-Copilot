@@ -32,6 +32,34 @@ import {
 
 const MIGRATION_FLAG = 'vllmCopilot.serverHeadersMigration.v1';
 const BTN_SETTINGS = 'Show the setting';
+const BTN_RELOAD = 'Reload Window';
+
+/**
+ * VS Code's automatic extension reload after an install is a Restart
+ * Extensions, not a window reload: the new extension code runs against the
+ * previous manifest's configuration registry. The new key then rejects every
+ * write with "not a registered configuration", and stays unregistered for that
+ * extension host. Nothing here can persist the key through that registry, so
+ * ask for the one action that rebuilds it. Until then the old copies stay in
+ * place and the new runtime sends no credentials for them.
+ */
+function promptReloadForUnregisteredSetting(output: vscode.OutputChannel): void {
+  output.appendLine(
+    '[WARN] Credential migration deferred: VS Code restarted the updated extension before registering '
+    + '"vllm-copilot.serverHeaders". The old in-entry copies remain in place; Reload Window finishes the move.',
+  );
+  void vscode.window
+    .showErrorMessage(
+      'vLLM-Copilot updated: reload the window once more to finish moving your server credentials out of synced settings. Until you do, your servers run without those credentials.',
+      { modal: true },
+      { title: BTN_RELOAD },
+    )
+    .then(choice => {
+      if (choice?.title === BTN_RELOAD) {
+        void vscode.commands.executeCommand('workbench.action.reloadWindow');
+      }
+    });
+}
 
 /** One entry's usable legacy headers, or undefined when it had none to move. */
 function carriedHeaders(raw: unknown): { id: string; headers: Record<string, string> } | undefined {
@@ -131,6 +159,16 @@ export async function maybeRunServerHeadersMigration(
     }
 
     if (copied.length > 0) {
+      // `defaultValue` exists only for a registered configuration. After the
+      // automatic Restart Extensions that follows an update, the configuration
+      // registry still holds the OLD manifest: `inspect().globalValue` reads
+      // the old registry fine, but the new key is unknown and `update` throws.
+      // Check before writing so the user gets the one action that repairs the
+      // registry, instead of a swallowed error and a broken-auth session.
+      if (vscode.workspace.getConfiguration('vllm-copilot').inspect('serverHeaders')?.defaultValue === undefined) {
+        promptReloadForUnregisteredSetting(output);
+        return;
+      }
       await writeServerHeaders(next);
     }
     if (staleInUserRegistry) {

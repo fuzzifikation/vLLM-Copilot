@@ -28,13 +28,17 @@ let stateStore: Record<string, unknown>;
 let context: any;
 let output: { appendLine: ReturnType<typeof vi.fn> };
 let info: ReturnType<typeof vi.fn>;
+let error: ReturnType<typeof vi.fn>;
 
-function installConfig(blockHeadersWrite = false) {
+function installConfig(headersWrite: 'ok' | 'blocked' | 'unregistered' = 'ok') {
   vi.mocked(vscode.workspace).getConfiguration = vi.fn(() => ({
     get: (key: string) => (key === 'servers' ? layers.serversUser : layers[key as keyof Layers]),
     update: vi.fn(async (key: string, value: unknown) => {
-      if (blockHeadersWrite && key === 'serverHeaders') {
+      if (headersWrite === 'blocked' && key === 'serverHeaders') {
         throw new Error('Unable to write into user settings');
+      }
+      if (headersWrite === 'unregistered' && key === 'serverHeaders') {
+        throw new Error('Unable to write to User Settings because vllm-copilot.serverHeaders is not a registered configuration.');
       }
       writes.push({ key, value });
       if (key === 'servers') {
@@ -46,7 +50,13 @@ function installConfig(blockHeadersWrite = false) {
     has: () => false,
     inspect: (key: string) => key === 'servers'
       ? { globalValue: layers.serversUser, workspaceValue: layers.serversWorkspace, workspaceFolderValue: undefined }
-      : { globalValue: layers[key as keyof Layers], workspaceValue: undefined, workspaceFolderValue: undefined },
+      : {
+          globalValue: layers[key as keyof Layers],
+          workspaceValue: undefined,
+          workspaceFolderValue: undefined,
+          // The real registry reports the manifest default only while the key is registered.
+          defaultValue: key === 'serverHeaders' && headersWrite === 'unregistered' ? undefined : {},
+        },
   }) as unknown as vscode.WorkspaceConfiguration);
 }
 
@@ -66,7 +76,9 @@ beforeEach(() => {
   };
   installConfig();
   info = vi.fn(async () => undefined);
+  error = vi.fn(async () => undefined);
   vi.mocked(vscode.window).showInformationMessage = info as never;
+  vi.mocked(vscode.window).showErrorMessage = error as never;
   (vscode.commands as any)._registrations = [];
   output = { appendLine: vi.fn() };
 });
@@ -190,11 +202,39 @@ describe('maybeRunServerHeadersMigration', () => {
   });
 
   it('leaves the marker unset when the credential write is blocked, so the next start retries', async () => {
-    installConfig(true);
+    installConfig('blocked');
 
     await maybeRunServerHeadersMigration(context, output as never);
 
     expect(stateStore[FLAG]).toBeUndefined();
     expect(log()).toContain('check failed');
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('offers one full window reload when the post-update extension host has not registered the new setting', async () => {
+    // VS Code Restart Extensions runs the new code against the old manifest's
+    // configuration registry. This is the real error the first reload logs.
+    installConfig('unregistered');
+    error.mockResolvedValueOnce({ title: 'Reload Window' });
+    const execute = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+
+    await maybeRunServerHeadersMigration(context, output as never);
+
+    // Nothing was written, the old copies stay where they are, and the next
+    // activation (after the user reloads) still runs the migration.
+    expect(writes).toEqual([]);
+    expect(layers.serversUser).toEqual([
+      { id: 'gpu', serverUrl: 'http://10.0.0.5:8000', requestHeaders: { Authorization: `Bearer ${CANARY}` } },
+    ]);
+    expect(stateStore[FLAG]).toBeUndefined();
+    expect(log()).toContain('Credential migration deferred');
+    expect(log()).not.toContain(CANARY);
+    expect(error).toHaveBeenCalledTimes(1);
+    const [message, options, button] = error.mock.calls[0];
+    expect(String(message)).toContain('reload the window once more');
+    expect(options).toEqual({ modal: true });
+    expect(button).toEqual({ title: 'Reload Window' });
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('workbench.action.reloadWindow'));
+    execute.mockRestore();
   });
 });
