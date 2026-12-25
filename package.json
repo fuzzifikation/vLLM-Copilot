@@ -83,23 +83,23 @@
       "vllm-dashboard": [
         {
           "id": "vllm-copilot.dashboard",
-          "name": "Dashboard",
+          "name": "📊︎ Dashboard",
           "icon": "$(pulse)"
         },
         {
           "id": "vllm-copilot.serverSettings",
           "type": "webview",
-          "name": "Model Settings",
+          "name": "⚙ Model Settings",
           "icon": "$(settings-gear)"
         },
         {
           "id": "vllm-copilot.harness",
-          "name": "DeepSeek Harness (Optional)",
+          "name": "🐋 DeepSeek Harness (Optional)",
           "icon": "$(rocket)"
         },
         {
           "id": "vllm-copilot.privacy",
-          "name": "Privacy",
+          "name": "👁︎ Privacy",
           "icon": "$(shield)",
           "visibility": "collapsed"
         }

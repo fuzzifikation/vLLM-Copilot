@@ -176,19 +176,20 @@ class ServerTreeItem extends vscode.TreeItem {
       : loading
         ? new vscode.ThemeIcon('loading~spin')
         : new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.red'));
-    // Compact one-line summary for the collapsed description (absorbed from
-    // the former summaryLine helper — this constructor was its only caller).
-    // Request gauges are a vLLM reading. A backend that reports none shows plain
-    // 'Online' beside its green dot: 'idle' claims "reachable, nothing in
-    // flight", which only a gauge (or a vLLM backend, whose gauges are simply
-    // not in this snapshot) can support.
     const isVllm = serverType === undefined || serverType === 'vllm';
-    const summaryParts: string[] = [];
-    if (metrics.runningRequests != null) summaryParts.push(`${metrics.runningRequests} running`);
-    if (metrics.waitingRequests != null && metrics.waitingRequests > 0) summaryParts.push(`${metrics.waitingRequests} waiting`);
-    const summary = summaryParts.join('  ·  ') || (isVllm ? 'idle' : 'Online');
+    // The gauges lead the label because long server names clip at the end. The
+    // stable TreeItem API cannot size only the prefix, so this badge stays
+    // compact rather than smaller. A backend without gauges shows 'Online':
+    // 'idle' would claim a reading that never arrived.
+    const requestBadge = metrics.runningRequests == null
+      ? ''
+      : metrics.waitingRequests != null && metrics.waitingRequests > 0
+        ? `[${metrics.runningRequests},${metrics.waitingRequests}] `
+        : `[${metrics.runningRequests}] `;
+    const staleNote = stale ? '⚠ data may be stale' : '';
+    const staleSuffix = staleNote ? ` · ${staleNote}` : '';
 
-    super(displayName, vscode.TreeItemCollapsibleState.Collapsed);
+    super(`${requestBadge}${displayName}`, vscode.TreeItemCollapsibleState.Collapsed);
     this.iconPath = statusIcon;
     this.id = `server:${serverId}`;
     // OpenRouter is a relay, not a server: /v1/models is the whole catalog (not
@@ -201,7 +202,11 @@ class ServerTreeItem extends vscode.TreeItem {
     const isOpenRouterRelay = serverType === 'openrouter';
     // No "degraded" label — every backend is a first-class dashboard citizen.
     this.description = metrics.online
-      ? (isOpenRouterRelay ? openRouterFundsLabel(metrics.account, metrics.credits) : summary) + (stale ? ' · ⚠ data may be stale' : '')
+      ? (isOpenRouterRelay
+          ? openRouterFundsLabel(metrics.account, metrics.credits) + staleSuffix
+          : requestBadge
+            ? staleNote
+            : (isVllm ? 'idle' : 'Online') + staleSuffix)
       : loading ? 'Loading' : 'Offline';
     const modelsLine = isOpenRouterRelay ? '' : `\n*${metrics.models.join(', ') || 'no models'}*`;
     const contextLine = isOpenRouterRelay || metrics.maxModelLen == null
@@ -623,6 +628,7 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
         // every metrics poller.
         if (
           e.affectsConfiguration('vllm-copilot.servers') ||
+          e.affectsConfiguration('vllm-copilot.serverHeaders') ||
           e.affectsConfiguration('vllm-copilot.models') ||
           e.affectsConfiguration('vllm-copilot.dashboard')
         ) {

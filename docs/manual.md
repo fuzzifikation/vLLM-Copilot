@@ -92,7 +92,7 @@ Output Length is separate from modes. A model whose maxOutputTokens is an array 
 
 The **V** sidebar is a native tree, not a webview: no extra ports, no browser. The Dashboard sidebar shows only rows the backend reports, including health, context, throughput, cache statistics, Last Request, and per-model usage, so a server that publishes no KV cache asks for none. OpenRouter models prefer actual reported cost; configured per-1M rates price other models. The focused [Dashboard reference](configuration-reference.md#dashboard) owns formulas, tooltips, reset behavior, and cost rules.
 
-- **Queue status**: running and waiting counts, or *idle*
+- **Queue status**: `[n,m]` or `[n]` before the server name, where `n` is running and `m` waiting
 - **Per-server metrics**: context window, vLLM version, KV cache usage and hit rate, TTFT, output and prefill speed in tok/s
 - **Speculative decoding**: acceptance rate, draft depth, proposal count, when active
 - **Last Request**: the most recent request's tokens (input, output, cached, reasoning), TTFT reported against TTFT measured, queue time, generation time and throughput. It updates when a reply finishes, not on the poll interval, and the Output channel prints the same counts plus cache-creation tokens and speculative-decoding stats
