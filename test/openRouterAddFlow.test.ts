@@ -89,9 +89,11 @@ function mockSaveSurfaces(chatUpdate = vi.fn().mockResolvedValue(undefined)) {
     .mockResolvedValue({ model: { id: 'x' } as any, created: true });
   vscode.workspace._mockConfig = {
     get: (key: string) =>
-      key === 'models' ? [] : key === 'servers' ? OPENROUTER_SERVERS : undefined,
+      key === 'models' ? [] : key === 'servers' ? OPENROUTER_SERVERS : key === 'serverHeaders' ? OPENROUTER_HEADERS : undefined,
     update: chatUpdate,
-    inspect: () => ({ defaultValue: 'none' }),
+    inspect: (key: string) => key === 'serverHeaders'
+      ? { globalValue: OPENROUTER_HEADERS }
+      : { defaultValue: 'none', globalValue: key === 'servers' ? OPENROUTER_SERVERS : undefined },
   };
   return resolveSpy;
 }
@@ -104,9 +106,9 @@ const OPENROUTER_SERVERS = [
     id: 'openrouter',
     serverUrl: 'https://openrouter.ai/api',
     displayName: 'OldName',
-    requestHeaders: { Authorization: 'Bearer sk-or-v1-test' },
   },
 ];
+const OPENROUTER_HEADERS = { openrouter: { Authorization: 'Bearer sk-or-v1-test' } };
 
 /** Build a controllable createQuickPick stub. Drive it with _fireAccept/_fireHide. */
 function makeQuickPickStub(): any {
@@ -257,9 +259,13 @@ describe('runOpenRouterAddFlow', () => {
         id: 'openrouter',
         serverUrl: 'https://openrouter.ai/api',
         serverType: 'openrouter',
-        requestHeaders: { Authorization: 'Bearer sk-or-v1-test' },
       }),
     ]);
+    // The registry never carries the key it authenticates with: it syncs, and this
+    // flow writes credentials to `serverHeaders` under the entry id instead.
+    expect(JSON.stringify(serversWrite?.[1])).not.toContain('sk-or-v1-test');
+    const headersWrite = updateSpy.mock.calls.find(c => c[0] === 'serverHeaders');
+    expect(headersWrite?.[1]).toEqual({ openrouter: { Authorization: 'Bearer sk-or-v1-test' } });
     expect(resolveSpy).not.toHaveBeenCalled(); // no model was saved
   });
 

@@ -32,7 +32,9 @@ import * as vscode from 'vscode';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { collectEgressFlags, EGRESS_SETTINGS } from './diagnostics.js';
+import { collectEgressReadings, EGRESS_SETTINGS, type EgressReading } from './diagnostics.js';
+import { readServerHeadersRaw, userRegistryEntries } from '../state/configStore.js';
+import { isHeaderMapShape } from '../../core/config/serverRegistry.js';
 import {
   buildOrgPolicyReport,
   classifyScope,
@@ -132,7 +134,7 @@ export interface PrivacyDataReportOptions {
   homeDir?: string
   /** Candidate sibling editor globalStorage dirs to probe read-only (defaults to standard Code / Code - Insiders / VSCodium paths). */
   siblingStorageDirs?: readonly { label: string; dir: string }[]
-  egressFlags?: Record<string, boolean>
+  egressReadings?: Record<string, EgressReading>
   fileLoggingOn?: boolean
   copilotCaptureOn?: boolean
   harnessCaptureOn?: boolean
@@ -201,8 +203,15 @@ export function discoverSiblingStorageDirs(
   return found;
 }
 
-function flagLine(key: string, on: boolean, note: string): string {
-  return `- \`${key}\`: ${on ? '**ON**' : 'off'} — ${note}`;
+/**
+ * One line per watched switch of the data map: its state, the environment variable
+ * that arms it while its setting reads closed, and what leaves because of it. Sidebar
+ * hovers are captions now (owner ruling 2026-12-25), so this line has one caller: the
+ * full list a user reads on demand lives in `Where My Data Lives…`.
+ */
+function flagLine(key: string, on: boolean, note: string, armedBy?: string): string {
+  const state = on ? (armedBy !== undefined ? `**ON** (armed by \`${armedBy}\`)` : '**ON**') : 'off';
+  return `- \`${key}\`: ${state} — ${note}`;
 }
 
 /**
@@ -342,15 +351,22 @@ export function buildPrivacyDataReport(opts: PrivacyDataReportOptions): string {
     }
   }
 
-  const flags = opts.egressFlags ?? {};
+  const readings = opts.egressReadings ?? {};
   out.push(
     '',
     '## Current Privacy Flags',
     '',
     'None of these keys is written by this extension; a VS Code experiment rollout can',
-    'turn one on without anyone opening Settings.',
+    'turn one on without anyone opening Settings. All but the last ship closed: the last',
+    'is VS Code\'s own product telemetry, which ships open, and an environment variable',
+    'can arm the OpenTelemetry pair with their settings still off.',
     '',
-    ...EGRESS_SETTINGS.map(spec => flagLine(spec.key, flags[spec.key] === true, spec.leaves)),
+    ...EGRESS_SETTINGS.map(spec => flagLine(
+      spec.key,
+      readings[spec.key]?.open === true,
+      spec.leaves,
+      readings[spec.key]?.armedBy,
+    )),
     flagLine(
       'vllm-copilot.enableFileLogging',
       opts.fileLoggingOn === true,
@@ -388,7 +404,7 @@ function makeRow(
   description: string,
   icon: vscode.ThemeIcon,
   tooltip: string,
-  command?: { command: string; title: string },
+  command?: { command: string; title: string; arguments?: unknown[] },
 ): vscode.TreeItem {
   const row = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
   row.description = description;
@@ -500,37 +516,66 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
   getChildren(element?: vscode.TreeItem): vscode.TreeItem[] {
     if (element) return [];
 
-    const egress = collectEgressFlags();
-    const enabledKeys = EGRESS_SETTINGS.filter(spec => egress[spec.key] === true).map(spec => spec.key);
-    const egressRow = enabledKeys.length === 0
-      ? makeRow(
-        'Editor Egress Flags',
-        `All ${EGRESS_SETTINGS.length} off`,
-        PASS(),
-        [
-          `Nothing in VS Code that ships chat content or provider keys off this machine is turned on.`,
-          '',
-          ...EGRESS_SETTINGS.map(spec => `- \`${spec.key}\` — off — ${spec.leaves}`),
-          '',
-          'A VS Code experiment rollout can turn any of these on without anyone opening Settings, so this row re-reads them on every change.',
-          'Click to pick a key and land on it in Settings — this extension never writes Microsoft\'s settings for you.',
-        ].join('\n'),
-        { command: EGRESS_COMMAND, title: 'Inspect Editor Egress Flags' },
-      )
-      : makeRow(
-        'Editor Egress Flags',
-        `${enabledKeys.length} ON — review`,
-        WARN(),
-        [
-          '**Something here moves chat content or stored API keys off this machine.**',
-          '',
-          ...EGRESS_SETTINGS.map(spec => `- \`${spec.key}\` — ${egress[spec.key] ? '**ON**' : 'off'} — ${spec.leaves}`),
-          '',
-          'A VS Code experiment rollout can turn any of these on without anyone opening Settings.',
-          'Click to pick a key and land on it in Settings — this extension never writes Microsoft\'s settings for you.',
-        ].join('\n'),
-        { command: EGRESS_COMMAND, title: 'Inspect Editor Egress Flags' },
-      );
+    const readings = collectEgressReadings();
+    const doors = EGRESS_SETTINGS.filter(spec => spec.baseline === undefined);
+    const openDoors = doors.filter(spec => readings[spec.key]?.open === true);
+    const openBaseline = EGRESS_SETTINGS.filter(
+      spec => spec.baseline !== undefined && readings[spec.key]?.open === true,
+    );
+    // A switch that ships open gets named in its own clause and never raises this
+    // row's icon. A warning at the factory default is the one thing that trains a
+    // reader to ignore the warning, and the icon has to stay rare to mean anything.
+    const baselineClause = openBaseline
+      .map(spec => ` · ${spec.baseline}: ${String(readings[spec.key]?.value)}`)
+      .join('');
+    // A caption, not a sentence (owner ruling 2026-12-25): the state decides which one
+    // fact earns the space, and nothing else gets room. The per-key list sits where it
+    // was always aimed, in the picker this row opens and in `Where My Data Lives…`. An
+    // environment-armed door is the one state that names names HERE, because a Settings
+    // search never finds a variable and this row is the only road to that door.
+    const armedDoors = openDoors.filter(spec => readings[spec.key]?.armedBy !== undefined);
+    const egressTooltip = armedDoors.length > 0
+      ? `${armedDoors.map(spec => `\`${spec.key}\` ON via \`${readings[spec.key]?.armedBy}\``).join(' · ')} (no such setting in Settings)`
+      : openDoors.length > 0
+        ? `${openDoors.length} ${openDoors.length === 1 ? 'flag sends' : 'flags send'} chat content or keys beyond your servers`
+        : openBaseline.length > 0
+          ? `All ${doors.length} closed · VS Code's own telemetry ships open`
+          : `All ${doors.length} closed · nothing leaves but your own servers`;
+    const egressRow = makeRow(
+      'Editor Egress Flags',
+      (openDoors.length === 0 ? `All ${doors.length} off` : `${openDoors.length} ON — review`) + baselineClause,
+      openDoors.length === 0 ? PASS() : WARN(),
+      egressTooltip,
+      { command: EGRESS_COMMAND, title: 'Inspect Editor Egress Flags' },
+    );
+
+    // Credentials and Settings Sync. What this row can state is a property of the
+    // manifest, not of a running service: which of our settings the sync engine
+    // omits by default, and whether old headers are still sitting in the registry
+    // it does carry. What it can never state is whether sync is switched on — VS
+    // Code gives an extension no way to see that — so this row does not light up
+    // at strangers, and says what it means instead.
+    const heldKeys = Object.entries(readServerHeadersRaw())
+      .filter(([, headers]) => isHeaderMapShape(headers) && Object.keys(headers).length > 0)
+      .length;
+    const staleCopies = userRegistryEntries().filter(entry => entry.requestHeaders !== undefined).length;
+    const syncRow = makeRow(
+      'Synced Settings & Keys',
+      staleCopies > 0
+        ? (heldKeys === 0
+            ? `${staleCopies} ${staleCopies === 1 ? 'server entry sits' : 'server entries sit'} in a synced setting`
+            : `${heldKeys} held, ${staleCopies} still in a synced setting`)
+        : heldKeys === 0
+          ? 'no server credentials stored'
+          : `${heldKeys} held, excluded from sync`,
+      staleCopies > 0 ? WARN() : PASS(),
+      staleCopies > 0
+        ? `${staleCopies} ${staleCopies === 1 ? 'server entry holds' : 'server entries hold'} headers → uploaded by Sync (nothing sends them)`
+        : heldKeys === 0
+          ? 'No credentials stored · registry and models sync on purpose'
+          : `${heldKeys} ${heldKeys === 1 ? 'credential' : 'credentials'} in \`vllm-copilot.serverHeaders\` · Sync omits it by declaration`,
+      { command: SETTINGS_COMMAND, title: 'Show Server Credentials Setting', arguments: ['vllm-copilot.serverHeaders'] },
+    );
 
     // The organization-policy row reads NOTHING, and that is the point: an org
     // policy check is a survey of other people's machinery, so it runs on the
@@ -559,13 +604,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
               ? `nothing provably overridden, ${this.orgPolicy.undecidable} not decidable`
               : `nothing provably overridden among ${this.orgPolicy.checked} keys`,
       policyIcon,
-      [
-        'A policy is a setting someone with power over this machine, or over your GitHub organization, can pin so that your own `settings.json` cannot change it. From inside an extension one question has a real answer: which values are provably NOT yours. Who pinned them does not, and the report says so instead of guessing.',
-        '',
-        'The click asks the editor for its own policy diagnostics — the authoritative table — and, if you choose the account check, to re-pull the policy GitHub holds for your account. That request is the editor\'s, with the editor\'s session: this extension never holds, sends or sees a token. The report then names the policy keys THIS build declares (read from its `product.json`, never copied into an extension), which of them are provably not yours, and which managed-settings locations this platform has. It also states, in as many words, what it cannot see.',
-        '',
-        'Nothing is written, and no other product\'s settings are touched.',
-      ].join('\n'),
+      'Which values are provably not yours · editor\'s own report, on click',
       { command: ORG_POLICY_COMMAND, title: 'Show Policy Managed by Organization' },
     );
 
@@ -575,8 +614,8 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       fileLogging ? 'ON — logs prompts & API keys' : 'Off',
       fileLogging ? WARN() : PASS(),
       fileLogging
-        ? 'Request bodies and raw headers — API keys included — are being written UNREDACTED to `.log` files in this extension\'s storage folder. Anything reading that folder, and every bug report you paste from those files, carries them.\n\nClick to open the setting. Nothing is rewritten or deleted by this view.'
-        : 'No `.log` file of request bodies or headers is being written. Turn this on only while you are debugging, and expect prompts and API keys to land in plain text.',
+        ? 'Prompts + raw headers → `.log` files, unredacted'
+        : 'No request log files being written',
       { command: LOGGING_COMMAND, title: 'Inspect Debug File Logging' },
     );
 
@@ -593,7 +632,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         'Prompt Recording',
         'Off',
         PASS(),
-        'Neither Copilot nor the harness is writing system prompts to disk. Recording is where your literal prompt text leaves the model and becomes a file in your workspace — switch it on deliberately.',
+        'No prompt text on disk in this workspace',
         { command: RECORDING_COMMAND, title: 'Inspect Prompt Recording' },
       );
     } else {
@@ -603,26 +642,18 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         'Prompt Recording',
         exposed ? `ON (${who}) — .vllm/ not in .gitignore!` : `ON (${who})`,
         WARN(),
-        [
-          `Recording is ON for ${who}. System prompts are written into this workspace:`,
-          '',
-          `- Copilot: \`${VLLM_DIR}/${COPILOT_RECORDING_FILENAME}\``,
-          `- Harness: \`${VLLM_DIR}/${HARNESS_RECORDING_FILENAME}\``,
-          '',
-          exposed
-            ? '**`.gitignore` does not ignore `.vllm/` in this repository** — a `git add .` would stage your prompt text. Click for the one-line fix (written only if you accept it).'
-            : gitignoreStatus === 'ignored'
-              ? '`.gitignore` ignores `.vllm/` here, so untracked recordings will not be staged by accident (files already tracked stay tracked until you run `git rm -r --cached .vllm`).'
-              : 'This folder is not a git repository, so nothing here is one `git add` away from a commit.',
-          '',
-          'Recordings stay on this machine; deleting them is the Clean Sessions rows below.',
-        ].join('\n'),
+        exposed
+          ? '`.vllm/` NOT ignored → one `git add` commits your prompts'
+          : gitignoreStatus === 'ignored'
+            ? '`.vllm/` ignored by git · click for the recording switches'
+            : 'Not a git repository · nothing here can be committed',
         { command: RECORDING_COMMAND, title: 'Inspect Prompt Recording' },
       );
     }
 
     const rows: vscode.TreeItem[] = [
       egressRow,
+      syncRow,
       policyRow,
       loggingRow,
       recordingRow,
@@ -630,7 +661,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         'Clean Copilot Sessions…',
         'Catalog, history & optional memory',
         new vscode.ThemeIcon('trash'),
-        'Removes GitHub Copilot\'s local chat history, catalog rows (`session-store.db` and its search index, then compacts), and — only if you opt in — Copilot memory.',
+        'Copilot history + catalog · memory only on opt-in',
         { command: 'vllm-copilot.cleanCopilotSessions', title: 'Clean Copilot Sessions' },
       ),
     ];
@@ -641,7 +672,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         'Clean Harness Sessions…',
         'Transcripts, temp & recordings',
         new vscode.ThemeIcon('clear-all'),
-        'The harness\'s own bytes: session transcripts and their cached titles, the attachment store, this workspace\'s harness recording, and the OS-temp scratch of processes that have exited. Refuses to run while the harness is up, and shows you every count before deleting anything.',
+        'Harness transcripts, titles, attachments, temp scratch · counts first',
         { command: 'vllm-copilot.harness.cleanSessions', title: 'Clean DeepSeek Harness Sessions…' },
       ));
     }
@@ -650,14 +681,14 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
         'Clear Debug Log Files',
         'Remove saved .log files',
         new vscode.ThemeIcon('trash'),
-        'Deletes the `vllm-copilot-*.log` files this extension wrote into its own storage folder. The setting is separate: switch Debug File Logging off first, or the next request writes a new one.',
+        'Delete `vllm-copilot-*.log` · switch Debug File Logging off first',
         { command: 'vllm-copilot.clearLogFiles', title: 'Clear Log Files' },
       ),
       makeRow(
         'Where My Data Lives…',
         'Paths & sizes on this machine',
         new vscode.ThemeIcon('folder-opened'),
-        'One read-only scan: every path this extension and the harness keep data on, with counts and sizes — including other editor installs and a standalone `~/.dsh`, which no cleanup here ever touches. Counts and sizes only; no file contents, keys, hostnames or prompt text.',
+        'Every path, count and size · read-only, no file contents',
         { command: DATA_MAP_COMMAND, title: 'Where My Data Lives…' },
       ),
     );
@@ -665,18 +696,22 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
   }
 
   /**
-   * The five egress keys, the enabled ones first. Picking one opens Settings on
-   * that exact key: this command can point, never write.
+   * Every watched switch, the open ones first, each with what it hands over. Picking
+   * one opens Settings on that exact key: this command can point, never write. The
+   * environment-armed ones read ON here too, because the setting picker is where a
+   * user goes looking for a door they cannot find in a settings file.
    */
   private async inspectEgress(): Promise<void> {
-    const flags = collectEgressFlags();
+    const readings = collectEgressReadings();
     const ordered = [...EGRESS_SETTINGS].sort(
-      (a, b) => Number(flags[b.key] === true) - Number(flags[a.key] === true),
+      (a, b) => Number(readings[b.key]?.open === true) - Number(readings[a.key]?.open === true),
     );
     const picked = await vscode.window.showQuickPick(
       ordered.map(spec => ({
-        label: `${flags[spec.key] === true ? '$(warning) ON' : '$(check) off'} \u2022 ${spec.key}`,
-        description: spec.leaves,
+        label: `${readings[spec.key]?.open === true ? '$(warning) ON' : '$(check) off'} \u2022 ${spec.key}`,
+        description: readings[spec.key]?.armedBy !== undefined
+          ? `${spec.leaves} (armed by $${readings[spec.key]?.armedBy})`
+          : spec.leaves,
         key: spec.key,
       })),
       { placeHolder: 'Which egress flag should Settings show you? (nothing here changes it)', matchOnDescription: true },
@@ -758,7 +793,7 @@ export class PrivacyTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       ...(this.deps.siblingStorageDirs !== undefined
         ? { siblingStorageDirs: this.deps.siblingStorageDirs }
         : {}),
-      egressFlags: collectEgressFlags(),
+      egressReadings: collectEgressReadings(),
       fileLoggingOn: this.fileLoggingOn(),
       copilotCaptureOn: capture.copilot,
       harnessCaptureOn: capture.harness,
@@ -936,4 +971,3 @@ async function runPolicyCommand(command: string): Promise<CommandOutcome> {
     if (timer !== undefined) clearTimeout(timer);
   }
 }
-

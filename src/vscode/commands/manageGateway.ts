@@ -3,7 +3,7 @@ import type { VllmChatModelProvider } from '../copilot/provider.js';
 import type { ServerEntry } from '../../core/config/serverRegistry.js';
 import { normalizeServerUrl } from '../../core/config/serverCore.js';
 import { resolveEffectiveServerType, serverEntryProbeModel } from '../../core/backends/gatewayDetect.js';
-import { readModels, readServers, writeServers } from '../state/configStore.js';
+import { pruneServerHeaders, readModels, readServers, writeServers } from '../state/configStore.js';
 import { promptForServerAuth } from './serverAuth.js';
 
 /**
@@ -93,6 +93,9 @@ export function registerManageGatewayServerCommand(
       }
       try {
         await writeServers(next);
+        // The 'remove' branch just dropped an entry; its credentials are dead with
+        // it, and only a look across every settings layer can prove that.
+        await pruneServerHeaders();
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         outputChannel.appendLine(`[ERROR] Manage Gateway (${action.id}) failed: ${why}`);

@@ -1,0 +1,23 @@
+# README shot list
+
+`README.md` is the slim front door; the detail lives in `docs/manual.md`, and the two pages share these frames. s1, s3, s4 and s7 have slots in `README.md` and use the absolute `raw/main` URL. s2, s6 and s7 have slots in `docs/manual.md`, where the path is relative to that folder: `images/<name>.png`. s7 is one file serving both pages. Each frame is commented out until its PNG exists, so neither page shows a broken image. Drop a file into `docs/images/` under the named path, then uncomment the `<img>` block above it. s5, s8 and s9 have no slot in either file today: `docs/agents-window.md` already uses the s5 frame it wants replaced, so a new capture there overwrites `images/Agents-Window.png` in place.
+
+Capture notes: this is a 2880 px wide maximized window, so VS Code renders large. Crop the frame to the named region and scale the result to about 1200 px wide; GitHub displays the README at roughly 1000 px, and an uncropped 2671 px shot arrives blurry on the Marketplace page.
+
+Redact in every shot: server display names and URLs, the OpenRouter credit balance in the Dashboard row, account names, home paths, session titles, and any chat text that is not yours to publish. Keep the redaction bars the same height as the text they cover, as in `overview.jpg`.
+
+Do not overwrite a filename below with a crop of something else. The `alt` text in the README describes the frame; if the frame changes, the `alt` changes in the same commit.
+
+| # | Priority | Path | Frame | Why it earns its place |
+|---|:--------:|------|-------|------------------------|
+| s1 | P1 | `docs/images/harness-tab.png` | The editor area with one **DSH** tab open: chromeless harness GUI, its left rail, a session header, and one short exchange. Ask the model something about vLLM-Copilot so the visible answer is about the product, and nothing from your own sessions is on screen. | The harness is the headline feature and has no picture at all today. |
+| s2 | P1 | `docs/images/Model-Settings.png` | The **Model Settings** view with one model selected, the section list visible (General, Token Budget, Capabilities, Request Params, Transport, Model Modes, System Prompt) and at least two modes expanded. | Replaces `Server-Settings.png` (2026-07-24), which predates this view's name. |
+| s3 | P2 | `docs/images/Dashboard-sidebar.png` | The **VLLM** sidebar with **Dashboard** expanded: one server node open to its model, context window, KV cache and throughput rows, plus the **Last Request** node with token counts, TTFT and queue time. **Token Usage and Cost** visible at the bottom with one priced model line. | Replaces `ServerDashboard-with-Last-Request.png` (2026-07-24). This is the shot that sells the observability claim. |
+| s4 | P2 | `docs/images/picker-agent-host.png` | The model picker open on the **vLLM-Copilot** provider tab, showing at least three models with their mode and output-length chips, plus the chat input's model chip below it. | Replaces `Howto-use-the-new-UI.png` (2026-10-11), which shows one model and no context around it. |
+| s5 | P2 | `docs/images/Agents-Window.png` | The same picker inside the **Agents window**, with models from more than one server so the multi-server claim is visible. | Replaces the 2026-08-30 frame; the agent-host picker changed since then. |
+| s6 | P3 | `docs/images/first-steps.png` | The harness **First Steps** page, scrolled to "What leaves your machine". | It is the strongest privacy argument in the product, and it is a picture, not a claim. |
+| s7 | P2 | `docs/images/Privacy-sidebar.png` | The **Privacy** section expanded at the bottom of the **VLLM** sidebar, with the egress row reading **All 8 off** visible. A second frame of **Inspect Editor Egress Flags** open, with `chat.sessionSync.enabled` beside the transcripts it uploads, is worth taking. | The README's privacy claim now points at this view, so the claim wants the picture. |
+| s8 | P4 | `docs/images/model-mode.png` | Keep or re-shoot: the mode dropdown in the picker with reasoning rungs carrying VS Code's own effort labels. | Current frame is 2026-07-21 and predates the effort-label work. |
+| s9 | P4 | `docs/images/Server-Stats-Webview.png` | Keep as is unless the Deep-Dive webview changed. | Low value next to s3; the section it sits in already says what it shows. |
+
+`overview.jpg` (2026-08-08) is not referenced by the proposal. It shows a **SERVER SETTINGS** view that no longer exists, a Copilot chat from before VS Code 1.143, and no harness. The proposal replaces its job with s1 and s3. Delete the file, or keep it and tell me to put the `<details>` block back.

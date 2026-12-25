@@ -16,7 +16,7 @@ export interface ServerEntry {
   serverType?: ServerType;
   /** The server URL. Normalized on write. */
   serverUrl: string;
-  /** Credentials / custom headers. Sanitized on write. */
+  /** Credentials / custom headers in the resolved view. Never persisted on a registry entry: readers join these from the User-only credential map. */
   requestHeaders?: Record<string, string>;
 }
 
@@ -28,6 +28,104 @@ export interface EffectiveServer {
    *  blank, and anything a hand-edit smuggled past the type system. */
   serverType: ServerType;
   displayName?: string;
+}
+
+/**
+ * The settings home of per-server credentials: server id → header map. Headers
+ * live here and NOT inside a registry entry, because VS Code excludes a whole
+ * setting from Settings Sync by its top-level key (`getIgnoredSettings` reads
+ * `ignoreSync` off the declaring manifest), and the portable half of the
+ * registry — URLs, labels, backend types — must keep syncing while the
+ * credentials stay home. Keyed by id is what makes the split cheap: every
+ * consumer already receives headers on the resolved entry.
+ */
+export type ServerHeaderMap = Record<string, Record<string, string>>;
+
+/** Does this value read as one server's header map (string keys, string values)? */
+export function isHeaderMapShape(value: unknown): value is Record<string, string> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && Object.values(value).every(v => typeof v === 'string');
+}
+
+/**
+ * Copy registry entries with credentials from the header map, and from NOWHERE
+ * else. Any `requestHeaders` found on an input entry is dropped unconditionally:
+ * it is the old storage shape, it is never trusted, and passing an empty map
+ * (`{}`) is how a caller strips a layer that must carry no credentials at all.
+ *
+ * The map is the only supported home. An id the map mentions is authoritative,
+ * including when it maps to `{}` (= no headers). A malformed value resolves to no
+ * credentials and is reported by `validateConfig` rather than honoured. Values
+ * pass through VERBATIM, unsanitized: the auth write gate compares the stored
+ * spelling to detect a concurrent edit, and sanitizing here would collapse an
+ * `authorization`/`Authorization` pair and read as "no change".
+ *
+ * This function does NOT decide which entries may receive the map. That is a
+ * trust decision made by the reader: credentials belong only to servers declared
+ * in the User layer, never to an entry a workspace `.vscode/settings.json`
+ * supplied, because joining a User credential to a workspace-chosen `serverUrl`
+ * would hand the key to whoever wrote that file.
+ */
+export function applyServerHeaders(entries: readonly ServerEntry[], raw: unknown): ServerEntry[] {
+  const map = (typeof raw === 'object' && raw !== null && !Array.isArray(raw))
+    ? raw as Record<string, unknown>
+    : {};
+  return entries.map(entry => {
+    // Keep object identity for an ordinary untouched entry: registry writers
+    // rely on `indexOf`/identity to address the exact entry a read returned.
+    const stripped = (): ServerEntry => {
+      if (!Object.prototype.hasOwnProperty.call(entry, 'requestHeaders')) return entry;
+      const { requestHeaders: _inline, ...withoutInline } = entry;
+      return withoutInline;
+    };
+    if (!Object.prototype.hasOwnProperty.call(map, entry.id)) {
+      return stripped();
+    }
+    const declared = map[entry.id];
+    if (!isHeaderMapShape(declared)) {
+      return stripped();
+    }
+    return { ...stripped(), requestHeaders: declared };
+  });
+}
+
+/**
+ * Ids the header map holds credentials for that no registered server names.
+ * A server id is renamed or removed in several places (Rename Server, Remove
+ * Server, the duplicate-id repair, a hand-edit), so instead of trusting every
+ * call site to move or drop the credentials with it, the residue is reported:
+ * a key parked under a dead id is a live secret the user already deleted.
+ */
+export function orphanedHeaderIds(raw: unknown, entries: readonly ServerEntry[]): string[] {
+  const live = new Set(entries.map(entry => entry.id));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return [];
+  }
+  return Object.keys(raw as Record<string, unknown>)
+    .filter(id => !live.has(id))
+    .sort();
+}
+
+/**
+ * Does the RAW stored header map hold EXACTLY this map — same spellings, same
+ * values? Never its sanitized twin: sanitizing collapses a stored
+ * `authorization`/`Authorization` pair up front, so re-entering the still-current
+ * key read as "no changes" and left the superseded secret in settings.json
+ * forever. An absent map and an empty one mean the same thing to a resolver, so
+ * they mean the same thing here too, which is also what keeps a redundant write
+ * from dirtying settings.json and firing a configuration event for nothing.
+ */
+export function storedHeadersMatch(
+  stored: Record<string, string> | undefined,
+  next: Record<string, string>,
+): boolean {
+  if (stored === undefined) {
+    return Object.keys(next).length === 0;
+  }
+  return (
+    Object.keys(stored).length === Object.keys(next).length &&
+    Object.entries(next).every(([name, value]) => stored[name] === value)
+  );
 }
 
 /**

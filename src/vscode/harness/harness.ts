@@ -1481,6 +1481,7 @@ export async function activateHarness(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
         event.affectsConfiguration('vllm-copilot.servers') ||
+        event.affectsConfiguration('vllm-copilot.serverHeaders') ||
         event.affectsConfiguration('vllm-copilot.models') ||
         event.affectsConfiguration('vllm-copilot.fixEmptyToolParameters')
       ) {

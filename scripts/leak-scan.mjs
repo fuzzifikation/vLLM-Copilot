@@ -67,6 +67,11 @@ export const ALLOWED_HOSTS = new Set([
   // GitHub and Microsoft
   'github.com', 'raw.githubusercontent.com', 'api.github.com', 'docs.github.com', 'desktop.githubusercontent.com',
   'githubusercontent.com', 'objects.githubusercontent.com', 'img.shields.io', 'marketplace.visualstudio.com',
+  // The VSCodium gallery this extension publishes to. README names it because the
+  // harness works with no Copilot there, so a VSCodium reader needs the install
+  // door on the page. Verified published and verified-publisher at
+  // open-vsx.org/extension/System-Sciences/vllm-copilot on 2026-12-24.
+  'open-vsx.org',
   'code.visualstudio.com', 'learn.microsoft.com', 'microsoft.com', 'devblogs.microsoft.com',
   // vendors and model hosts this extension documents
   'openrouter.ai', 'gateway.openrouter.ai', 'openai.com', 'platform.openai.com', 'api.openai.com',

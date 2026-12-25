@@ -191,10 +191,12 @@ describe('renameServer command', () => {
       { id: 'a', serverUrl: 'http://s:8000' },
       { id: 'late', serverUrl: 'http://s:8000/v1' },
     ];
+    // Key-aware rather than a call sequence: reading the registry also reads the
+    // credentials setting from the same section, and a bare sequence would hand
+    // that read the registry's next value.
+    const registryReads: unknown[] = [beforePrompt, afterPrompt];
     const cfg = {
-      get: vi.fn()
-        .mockReturnValueOnce(beforePrompt)  // prefill + existence check
-        .mockReturnValueOnce(afterPrompt),  // authoritative post-prompt read
+      get: vi.fn((key: string) => (key === 'serverHeaders' ? {} : registryReads.shift() ?? [])),
       has: () => false,
       update: vi.fn(async () => {}),
       inspect: () => undefined,

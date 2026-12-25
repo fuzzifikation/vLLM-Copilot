@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { formatReport } from '../src/vscode/ui/diagnostics.js';
+import { afterEach, describe, it, expect } from 'vitest';
+import * as vscode from 'vscode';
+import { collectEgressReadings, EGRESS_SETTINGS, formatReport } from '../src/vscode/ui/diagnostics.js';
 import type { DiagnosticReport } from '../src/vscode/ui/diagnostics.js';
 
 /**
@@ -64,23 +65,98 @@ describe('formatReport credential redaction', () => {
  * report that hides an enabled one is worse than no report.
  */
 describe('formatReport egress section', () => {
-  it('flags an enabled upload path and names what leaves', () => {
+  // The count comes from the watched list rather than a literal, so the day a ninth
+  // door lands this test reports the new door instead of reddening over a number.
+  it('prints the effective value, flags an open door, and names what leaves', () => {
     const text = formatReport(makeReport({
       egress: {
-        'sessions.list.needsYou.enabled': true,
-        'chat.copilot.modelRouter.enabled': false,
+        'sessions.list.needsYou.enabled': { open: true, value: true },
+        'chat.copilot.modelRouter.enabled': { open: false, value: false },
+        'telemetry.telemetryLevel': { open: true, value: 'all' },
+        'github.copilot.chat.otel.enabled': { open: true, value: false, armedBy: 'OTEL_EXPORTER_OTLP_ENDPOINT' },
       },
     }));
+    const doorCount = EGRESS_SETTINGS.filter(spec => spec.baseline === undefined).length;
     expect(text).toContain('sessions.list.needsYou.enabled = true');
     expect(text).toContain('\u26a0 session titles and the last agent message');
-    expect(text).toContain('1 of 5 enabled');
+    // Two opened doors here (the decision model and the env-armed exporter), while the
+    // telemetry line sits in its own baseline summary instead of inflating that count.
+    expect(text).toContain(`2 of ${doorCount} doors are open`);
+    expect(text).toContain('Product baseline, open out of the box');
+    expect(text).toContain('telemetry="all"');
     expect(text).toContain('chat.copilot.modelRouter.enabled = false');
     expect(text).not.toContain('\u26a0 your model-router text');
+    // An enum switch prints its VALUE: `= true` would tell the reader of a pasted
+    // report nothing about which telemetry level the machine is running.
+    expect(text).toContain('telemetry.telemetryLevel = "all"');
+    // The one switch that ships open says so, so its open state does not read as
+    // something somebody did.
+    expect(text).toContain('[ships open]');
+    // Closed setting, open path: the report has to carry both halves or it lies.
+    expect(text).toContain(
+      'github.copilot.chat.otel.enabled = false  [armed by $OTEL_EXPORTER_OTLP_ENDPOINT, setting is closed]',
+    );
+    expect(text).toContain('\u26a0 every model call and tool run is exported');
   });
 
-  it('reports no enabled feature when every flag is off', () => {
-    const text = formatReport(makeReport({ egress: {} }));
-    expect(text).toContain('None of these is enabled.');
+  it('reports no open path when every reading is closed', () => {
+    const text = formatReport(makeReport({
+      egress: { 'sessions.list.needsYou.enabled': { open: false, value: false } },
+    }));
+    expect(text).toContain(`None of the ${EGRESS_SETTINGS.filter(s => s.baseline === undefined).length} doors is open.`);
+    expect(text).not.toContain('Product baseline');
     expect(text).not.toContain('\u26a0');
+  });
+});
+
+/**
+ * The reading half, where the two rules that matter live: an unset key is a closed
+ * door and not an open one, and a Copilot exporter that arms from the launch
+ * environment is open even though every setting reads off.
+ */
+describe('collectEgressReadings', () => {
+  const ws = vscode.workspace as unknown as { _mockConfig: unknown };
+  const seededEnv = ['COPILOT_OTEL_ENABLED', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'COPILOT_OTEL_CAPTURE_CONTENT'];
+  const saved = seededEnv.map(name => ({ name, value: process.env[name] }));
+  afterEach(() => {
+    ws._mockConfig = undefined;
+    for (const { name, value } of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it('reads a door from its setting and an exporter from the environment', () => {
+    ws._mockConfig = {
+      'chat.sessionSync.enabled': true,
+      'telemetry.telemetryLevel': 'off',
+      'github.copilot.chat.otel.captureContent': false,
+    };
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://collector.example.com:4318';
+
+    const readings = collectEgressReadings();
+    expect(readings['chat.sessionSync.enabled'].open).toBe(true);
+    expect(readings['chat.sessionSync.enabled'].value).toBe(true);
+    // `off` is the one closing value of an enum with four.
+    expect(readings['telemetry.telemetryLevel'].open).toBe(false);
+    // A key nobody ever wrote is a closed door: an unset value is not evidence of an
+    // upload, and a third-party build may not even carry the setting.
+    expect(readings['sessions.list.needsYou.enabled'].open).toBe(false);
+    // The setting is off and the endpoint is set, which is enough to export.
+    expect(readings['github.copilot.chat.otel.enabled'].open).toBe(true);
+    expect(readings['github.copilot.chat.otel.enabled'].armedBy).toBe('OTEL_EXPORTER_OTLP_ENDPOINT');
+    // No content capture without its own flag, even when export is armed.
+    expect(readings['github.copilot.chat.otel.captureContent'].open).toBe(false);
+  });
+
+  it('reads an env var that says false as false, and no env var as closed', () => {
+    ws._mockConfig = {};
+    process.env.COPILOT_OTEL_ENABLED = 'false';
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+
+    const readings = collectEgressReadings();
+    expect(readings['github.copilot.chat.otel.enabled'].open).toBe(false);
+    expect(readings['github.copilot.chat.otel.enabled'].armedBy).toBeUndefined();
+    expect(readings['telemetry.telemetryLevel'].open).toBe(false);
   });
 });

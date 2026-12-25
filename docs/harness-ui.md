@@ -22,6 +22,9 @@ The harness is not a webpage you visit inside the editor; it is a **tab in the e
 - **Stopped hover:** the same sentence the click honours (start it and open it here) plus what is on disk against what this build certifies, so a Start that will download a runtime says so before the click.
 - Harness maxima are per window and in memory, because the outbox is drained by whichever window's sweep gets there first; the ledger totals are shared and live in the Dashboard. The panel's closing line says this, and the `Max` column would lie without it.
 
+### Sidebar section
+- **Position:** third in the **V** container, under **Dashboard** and **Model Settings**, above the collapsed **Privacy** (owner ruling, 2026-12-25). The order is the `contributes.views` array order in `package.json`: VS Code registers contributed views in that order, and only a user who drags a section header gets a stored per-view `order` that outranks it (`viewContainerModel.ts`, `getViewOrder`), so a fresh install reads this order while a window that has dragged keeps its own until the drag is undone.
+
 ### The harness view (panel, the default)
 - A `WebviewPanel` whose entire pane is the harness GUI. No toolbar, no address bar, no reload button: the editor tab **is** the surface.
 - Tab identity: rocket icon; title `DSH - <chat title>` once the view has reported which conversation it shows (falls back to `DSH Harness` for at most ~1.5 s and while the harness is down). Two views on the same chat carry the same title, which is the truth rather than a bug to re-number away.

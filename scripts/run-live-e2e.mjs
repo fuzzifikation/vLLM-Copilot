@@ -63,6 +63,7 @@ function readConfiguredModels() {
     process.exit(2);
   }
   const servers = settings['vllm-copilot.servers'] ?? [];
+  const headersByServer = settings['vllm-copilot.serverHeaders'] ?? {};
   const models = settings['vllm-copilot.models'] ?? [];
   const rows = [];
   for (const m of models) {
@@ -74,7 +75,7 @@ function readConfiguredModels() {
       serverId: entry.id,
       displayName: entry.displayName ?? entry.id,
       serverUrl: entry.serverUrl, // in memory only: never printed
-      requestHeaders: entry.requestHeaders ?? {}, // in memory only: never printed
+      requestHeaders: headersByServer[entry.id] ?? {}, // in memory only: never printed
     });
   }
   return rows;

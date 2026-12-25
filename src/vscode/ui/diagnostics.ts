@@ -107,8 +107,8 @@ export interface DiagnosticReport {
   proxyInfo?: ProxyInfo;
   /** Internet Explorer proxy settings (Windows registry). */
   ieProxyInfo?: IeProxyInfo;
-  /** VS Code features that move chat content or provider keys off this machine, by setting id. */
-  egress: Record<string, boolean>;
+  /** Every watched egress switch, by setting id, with the value it was read at. */
+  egress: Record<string, EgressReading>;
   /** Neutral one-line conclusion / recommendation. */
   conclusion: string;
 }
@@ -152,31 +152,108 @@ function collectSettings(): Record<string, unknown> {
 }
 
 /**
+ * One watched switch: the settings id, what it hands over, and which value counts
+ * as open. Boolean doors omit both optional fields.
+ */
+export interface EgressSpec {
+  readonly key: string;
+  readonly leaves: string;
+  /**
+   * Enum-valued switches only: the single value that CLOSES this door. `undefined`
+   * from the host counts as closed, so a build with no such setting is not reported
+   * as an open door.
+   */
+  readonly closedValue?: string;
+  /**
+   * Set on a switch that ships OPEN, so its state is news about the product rather
+   * than a door somebody opened. The value is the short word the **Privacy** row
+   * uses for it, and such a switch never raises that row's warning icon.
+   */
+  readonly baseline?: string;
+}
+
+/** How one watched switch actually reads, including what it reads AT. */
+export interface EgressReading {
+  /** True when this switch's state moves work content off this machine. */
+  readonly open: boolean;
+  /**
+   * The effective settings value, kept verbatim so a pasted report says
+   * `telemetry.telemetryLevel = "all"` rather than the meaningless `= true`.
+   */
+  readonly value: unknown;
+  /** Set when the setting is closed but an environment variable arms this path anyway. */
+  readonly armedBy?: string;
+}
+
+/**
  * VS Code and Copilot features that move chat content or provider keys off this
  * machine. This extension writes none of these keys, and a user who never
- * opened Settings can still have them turned on by a VS Code experiment rollout
- * (all but the router toggle carry `experiment: { mode: 'auto' }`). The
- * report is meant to be pasted into a bug report, so it names the features and
- * their effective values instead of leaving the privacy question to memory.
- * Keys and payloads verified against microsoft/vscode tag 1.150.0; every
- * default there is `false`.
+ * opened Settings can still have them turned on by a VS Code experiment rollout:
+ * four of the five decision-model and remote-access doors carry
+ * `experiment: { mode: 'auto' }` in the build's own schema. No such flag is known
+ * for the three newer doors, which is a fact about today's schema and not a promise
+ * about the next release. The report is meant to be pasted into a bug report, so it
+ * names the features and their effective values instead of leaving the privacy
+ * question to memory.
+ *
+ * Keys and payloads verified against microsoft/vscode tag 1.150.0 and current
+ * VS Code and Copilot documentation. Every entry here except the baseline one is a
+ * door that ships closed, so the row's warning is never routine. The OpenTelemetry
+ * pair has a second trigger: it arms from the launch environment with no settings
+ * file involved, which is what EGRESS_ENV watches.
  */
-export const EGRESS_SETTINGS: readonly { key: string; leaves: string }[] = [
+export const EGRESS_SETTINGS: readonly EgressSpec[] = [
   { key: 'sessions.list.needsYou.enabled', leaves: 'session titles and the last agent message go to a Copilot decision model, billed to the Copilot account' },
   { key: 'sessions.list.inboxPriorities.enabled', leaves: 'session titles, last agent messages, and the priorities in ~/.copilot/inbox.md go to a Copilot decision model' },
   { key: 'chat.agentHost.openOnWebAndMobile.enabled', leaves: 'local sessions can be relayed to GitHub Mobile or the browser' },
   { key: 'chat.agentHost.byokModels.directEndpoints.enabled', leaves: 'the stored API keys of your Copilot provider groups go to every agent host you connect to' },
   { key: 'chat.copilot.modelRouter.enabled', leaves: 'your model-router text is registered with remote agent hosts, where every connected client can read it' },
+  { key: 'chat.sessionSync.enabled', leaves: 'chat transcripts and the file paths they touched go to your GitHub account' },
+  { key: 'github.copilot.chat.otel.enabled', leaves: 'every model call and tool run is exported to an OpenTelemetry endpoint' },
+  { key: 'github.copilot.chat.otel.captureContent', leaves: 'the export also carries full prompts, responses and tool results' },
+  { key: 'telemetry.telemetryLevel', closedValue: 'off', baseline: 'telemetry', leaves: 'usage, error and crash data go to Microsoft; only `off` sends nothing' },
 ];
 
-/** Effective value of each EGRESS_SETTINGS key. Read-only: the extension never writes them. */
-export function collectEgressFlags(): Record<string, boolean> {
-  const config = vscode.workspace.getConfiguration();
-  const flags: Record<string, boolean> = {};
-  for (const { key } of EGRESS_SETTINGS) {
-    flags[key] = config.get<boolean>(key, false) === true;
+/**
+ * Settings that no longer gate a path on their own, because the Copilot
+ * OpenTelemetry exporter also arms from the launch environment. A shell variable
+ * inherited by the editor turns on an agent-trace upload that no `settings.json`
+ * mentions, so a check that reads only settings would call that closed.
+ * Endpoint variables arm on any value; the enable and content flags read `0` and
+ * `false` as off, because that is what a copied snippet writes.
+ */
+const EGRESS_ENV: readonly { key: string; vars: readonly string[] }[] = [
+  { key: 'github.copilot.chat.otel.enabled', vars: ['COPILOT_OTEL_ENABLED', 'OTEL_EXPORTER_OTLP_ENDPOINT'] },
+  { key: 'github.copilot.chat.otel.captureContent', vars: ['COPILOT_OTEL_CAPTURE_CONTENT'] },
+];
+
+/** The first of these variables that is set to anything but an off value. */
+function armedByEnv(vars: readonly string[]): string | undefined {
+  for (const name of vars) {
+    const value = process.env[name]?.trim();
+    if (value !== undefined && value !== '' && !/^(?:0|false)$/i.test(value)) return name;
   }
-  return flags;
+  return undefined;
+}
+
+/** Effective state of every EGRESS_SETTINGS key. Read-only: the extension never writes them. */
+export function collectEgressReadings(): Record<string, EgressReading> {
+  const config = vscode.workspace.getConfiguration();
+  const readings: Record<string, EgressReading> = {};
+  for (const spec of EGRESS_SETTINGS) {
+    const value = config.get<unknown>(spec.key);
+    const closedBySetting = spec.closedValue !== undefined
+      ? value === undefined || value === spec.closedValue
+      : value !== true;
+    const specEnv = EGRESS_ENV.find(entry => entry.key === spec.key);
+    const armedBy = closedBySetting && specEnv !== undefined ? armedByEnv(specEnv.vars) : undefined;
+    readings[spec.key] = {
+      open: !closedBySetting || armedBy !== undefined,
+      value,
+      ...(armedBy !== undefined ? { armedBy } : {}),
+    };
+  }
+  return readings;
 }
 
 /**
@@ -646,7 +723,7 @@ export async function runDiagnostics(
       targetUrl: url,
       settings: collectSettings(),
       env: collectEnv(),
-      egress: collectEgressFlags(),
+      egress: collectEgressReadings(),
       nodeFetch: { ok: false, error: 'Invalid URL' },
       nodeDirectFetch: { ok: false, error: 'Invalid URL', backend: 'Node direct transport' },
       conclusion: 'Invalid URL - cannot diagnose.',
@@ -784,7 +861,7 @@ export async function runDiagnostics(
     targetUrl: redactUrlCredentials(url),
     settings,
     env: collectEnv(),
-    egress: collectEgressFlags(),
+    egress: collectEgressReadings(),
     dns,
     tcp,
     systemFetch,
@@ -839,18 +916,41 @@ export function formatReport(r: DiagnosticReport): string {
     lines.push(`  ${k} = ${v === undefined ? '(unset)' : redactUrlCredentials(v)}`);
   }
   lines.push('');
-  // Egress: VS Code features that hand chat content or keys to someone else.
-  const openEgress = EGRESS_SETTINGS.filter(({ key }) => r.egress[key]);
-  lines.push('- Work-content egress (VS Code settings, read-only here) -');
-  for (const { key, leaves } of EGRESS_SETTINGS) {
-    lines.push(`  ${key} = ${r.egress[key] ? 'true' : 'false'}`);
-    if (r.egress[key]) {
-      lines.push(`    ⚠ ${leaves}`);
+  // Egress: VS Code features that hand chat content or keys to someone else. The
+  // printed value is the raw setting value, and an env-armed path is named even
+  // though its setting reads false: a report that hides the second trigger is a
+  // report that tells the user their own launch environment is clean.
+  // Doors and baseline counted apart, in both directions: a line that says "3 of 9
+  // open" over one door the user opened and two factory defaults explains nothing,
+  // and the door count is the number that answers "did I ship my work anywhere".
+  const doorSpecs = EGRESS_SETTINGS.filter(spec => spec.baseline === undefined);
+  const openDoorSpecs = doorSpecs.filter(spec => r.egress[spec.key]?.open);
+  const openBaselineSpecs = EGRESS_SETTINGS.filter(
+    spec => spec.baseline !== undefined && r.egress[spec.key]?.open,
+  );
+  lines.push('- Work-content egress (VS Code settings and environment, read-only here) -');
+  for (const spec of EGRESS_SETTINGS) {
+    const reading = r.egress[spec.key];
+    const shown = reading?.value === undefined ? '(unset)' : JSON.stringify(reading.value);
+    lines.push(
+      `  ${spec.key} = ${shown}`
+        + `${reading?.armedBy !== undefined ? `  [armed by $${reading.armedBy}, setting is closed]` : ''}`
+        + `${spec.baseline !== undefined ? '  [ships open]' : ''}`,
+    );
+    if (reading?.open) {
+      lines.push(`    ⚠ ${spec.leaves}`);
     }
   }
-  lines.push(openEgress.length
-    ? `  ${openEgress.length} of ${EGRESS_SETTINGS.length} enabled: work content can reach someone besides your server.`
-    : '  None of these is enabled.');
+  lines.push(openDoorSpecs.length
+    ? `  ${openDoorSpecs.length} of ${doorSpecs.length} doors are open: work content can reach someone besides your server.`
+    : `  None of the ${doorSpecs.length} doors is open.`);
+  if (openBaselineSpecs.length) {
+    lines.push(
+      `  Product baseline, open out of the box and listed for completeness: ${openBaselineSpecs
+        .map(spec => `${spec.baseline}=${r.egress[spec.key]?.value === undefined ? 'unset' : JSON.stringify(r.egress[spec.key]?.value)}`)
+        .join(', ')}.`,
+    );
+  }
   lines.push('');
   // Only show DNS/TCP sections when something failed — they're noise when all fetches succeed.
   const nodeSucceeded = r.nodeFetch?.ok ?? false;

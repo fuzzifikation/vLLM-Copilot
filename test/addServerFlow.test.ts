@@ -660,9 +660,12 @@ describe('registerAddServerCommand', () => {
       {
         id: 'new-9000',
         serverUrl: 'http://new:9000',
-        requestHeaders: { Authorization: ['Bearer', 'key42'].join(' ') },
       },
     ];
+    // Credentials live in the User-only map now; the inline field is ignored.
+    vscode.workspace._mockConfig.inspect = (key: string) => key === 'serverHeaders'
+      ? { globalValue: { 'new-9000': { Authorization: ['Bearer', 'key42'].join(' ') } } }
+      : { defaultValue: 'none' };
     inputBoxSpy
       .mockResolvedValueOnce('http://new:9000')
       .mockResolvedValueOnce('key42')

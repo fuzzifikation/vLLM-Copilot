@@ -163,6 +163,13 @@ function mockSettings() {
       if (!seed) {
         // A key this fixture did not model still has a schema in a real window, and
         // a value nobody wrote reads back as what the editor REPORTS as the default.
+        // The two keys the credential store consults read the USER layer through
+        // `inspect`, and here a plain seed IS the user settings value (that is how
+        // `get` serves it), so `inspect` has to say the same thing or the row would
+        // read an empty machine on a seeded one.
+        if (key === 'serverHeaders' || key === 'servers') {
+          return { key, defaultValue: settings[key], globalValue: settings[key] }
+        }
         return { key, defaultValue: settings[key] }
       }
       if (seed.unregistered) return undefined
@@ -293,12 +300,13 @@ afterEach(() => {
 })
 
 describe('dormancy and row inventory', () => {
-  it('shows seven rows and creates nothing while the harness is uninstalled', () => {
+  it('shows eight rows and creates nothing while the harness is uninstalled', () => {
     createProvider()
     const items = rows()
 
     expect(items.map(item => item.label)).toEqual([
       'Editor Egress Flags',
+      'Synced Settings & Keys',
       'Show Policy Managed by Organization',
       'Debug File Logging',
       'Prompt Recording',
@@ -310,7 +318,9 @@ describe('dormancy and row inventory', () => {
     // sessions, so the promise itself is absent.
     expect(items.map(item => item.label)).not.toContain('Clean Harness Sessions…')
 
-    expect(row('Editor Egress Flags').description).toBe('All 5 off')
+    // The literal is the point: the README and the manual both quote this string, so a
+    // door added to the watched list has to come and say so here first.
+    expect(row('Editor Egress Flags').description).toBe('All 8 off')
     expect(iconOf(row('Editor Egress Flags')).id).toBe('pass-filled')
     expect(iconOf(row('Editor Egress Flags')).color?.id).toBe('testing.iconPassed')
     // The policy row renders its NOT-CHECKED state and nothing else: no product
@@ -320,6 +330,11 @@ describe('dormancy and row inventory', () => {
     expect(iconOf(row('Show Policy Managed by Organization')).id).toBe('organization')
     expect(row('Debug File Logging').description).toBe('Off')
     expect(iconOf(row('Debug File Logging')).id).toBe('pass-filled')
+    // The credential row on an empty machine: an honest "nothing stored", not a
+    // warning about a sync state nobody can observe from inside an extension.
+    expect(row('Synced Settings & Keys').description).toBe('no server credentials stored')
+    expect(iconOf(row('Synced Settings & Keys')).id).toBe('pass-filled')
+    expect(row('Synced Settings & Keys').command?.arguments).toEqual(['vllm-copilot.serverHeaders'])
     expect(row('Prompt Recording').description).toBe('Off')
     expect(iconOf(row('Prompt Recording')).id).toBe('pass-filled')
 
@@ -365,7 +380,7 @@ describe('dormancy and row inventory', () => {
     installRuntime()
     createProvider()
     const items = rows()
-    expect(items).toHaveLength(8)
+    expect(items).toHaveLength(9)
     const harness = row('Clean Harness Sessions…')
     expect(harness.description).toBe('Transcripts, temp & recordings')
     expect(iconOf(harness).id).toBe('clear-all')
@@ -373,6 +388,60 @@ describe('dormancy and row inventory', () => {
     expect(row('Clean Copilot Sessions…').command?.command).toBe('vllm-copilot.cleanCopilotSessions')
     expect(row('Clear Debug Log Files').command?.command).toBe('vllm-copilot.clearLogFiles')
     expect(row('Where My Data Lives…').command?.command).toBe('vllm-copilot.privacy.showDataMap')
+  })
+
+  it('keeps every hover a caption, in both the calm and the alarming state (owner ruling 2026-12-25)', () => {
+    // Both states are measured: a caption that only holds while nothing is wrong is
+    // the exact shape these hovers had before, when the ON states carried the essays.
+    for (const alarming of [false, true]) {
+      if (alarming) {
+        settings['chat.sessionSync.enabled'] = true
+        settings['enableFileLogging'] = true
+        settings['systemMessageCapture'] = true
+      }
+      installRuntime()
+      createProvider()
+      for (const item of rows()) {
+        // Inline code is stripped before sentence breaks are counted, so a key or a
+        // filename carrying dots cannot read as a full stop. No paragraph break, at
+        // most one clause ending in punctuation, and a length a glance can take in.
+        const caption = tooltipOf(item).replace(/`[^`]*`/g, '')
+        expect([alarming, item.label, caption.includes('\n')]).toEqual([alarming, item.label, false])
+        expect([alarming, item.label, caption.split(/[.!?](\s|$)/).filter(Boolean).length]).toEqual([alarming, item.label, 1])
+        expect(tooltipOf(item).length).toBeLessThanOrEqual(120)
+      }
+    }
+  })
+})
+
+describe('Synced Settings & Keys', () => {
+  it('counts the keys it holds and touches nothing', () => {
+    settings['serverHeaders'] = { gpu: { Authorization: 'Bearer x' }, other: { 'X-Key': 'y' } }
+    settings['servers'] = [{ id: 'gpu', serverUrl: 'http://x' }, { id: 'other', serverUrl: 'http://y' }]
+    createProvider()
+
+    const item = row('Synced Settings & Keys')
+    expect(item.description).toBe('2 held, excluded from sync')
+    expect(iconOf(item).id).toBe('pass-filled')
+    expect(tooltipOf(item)).toContain('by declaration')
+    // The row reads a declaration, never a transfer: it may state what WOULD go, and it
+    // must never claim Sync is running or idle, which no extension API reports.
+    expect(tooltipOf(item)).not.toMatch(/Sync is (on|off)/)
+    expect(settingWrites).toEqual([])
+    expect(executed).toEqual([])
+  })
+
+  it('warns when a credential still sits inside the setting that syncs', () => {
+    // The reader ignores this shape, but Settings Sync does not: while the key
+    // sits in the user registry it is still being uploaded.
+    settings['servers'] = [{ id: 'gpu', serverUrl: 'http://x', requestHeaders: { Authorization: 'Bearer x' } }]
+    createProvider()
+
+    const item = row('Synced Settings & Keys')
+    expect(item.description).toBe('1 server entry sits in a synced setting')
+    expect(iconOf(item).id).toBe('warning')
+    expect(tooltipOf(item)).toContain('uploaded by Sync')
+    expect(tooltipOf(item)).toContain('nothing sends them')
   })
 })
 
@@ -386,23 +455,26 @@ describe('Editor Egress Flags', () => {
     expect(egress.description).toBe('2 ON — review')
     expect(iconOf(egress).id).toBe('warning')
     expect(iconOf(egress).color?.id).toBe('list.warningForeground')
-    const tooltip = tooltipOf(egress)
-    for (const key of [
-      'sessions.list.needsYou.enabled',
-      'sessions.list.inboxPriorities.enabled',
-      'chat.agentHost.openOnWebAndMobile.enabled',
-      'chat.agentHost.byokModels.directEndpoints.enabled',
-      'chat.copilot.modelRouter.enabled',
-    ]) {
-      expect(tooltip).toContain(key)
-    }
-    expect(tooltip).toMatch(/experiment/)
+    // The hover carries one sentence (owner ruling 2026-12-25), and the count is its
+    // news. The full per-key list belongs to the picker this row opens and to the
+    // data map, both checked below.
+    expect(tooltipOf(egress)).toBe(
+      '2 flags send chat content or keys beyond your servers',
+    )
 
     await c._run('vllm-copilot.privacy.inspectEgress')
     // Enabled first, each row saying what leaves; picking one points at Settings.
-    expect(quickPickItems).toHaveLength(5)
+    expect(quickPickItems).toHaveLength(EGRESS_SETTINGS.length)
+    // Every watched key and what it hands over, read off the list itself: a hardcoded
+    // five of these keys is how a sixth got forgotten.
+    for (const spec of EGRESS_SETTINGS) {
+      const picked = quickPickItems.find((i: any) => i.key === spec.key)
+      expect(picked, `no picker row for ${spec.key}`).toBeDefined()
+      expect(picked.label).toContain(spec.key)
+      expect(picked.description).toContain(spec.leaves)
+    }
     expect(quickPickItems[0].label).toContain('$(warning) ON')
-    expect(quickPickItems[4].label).toContain('$(check) off')
+    expect(quickPickItems[EGRESS_SETTINGS.length - 1].label).toContain('$(check) off')
     expect(quickPickItems.find((i: any) => i.key === 'chat.agentHost.byokModels.directEndpoints.enabled').description)
       .toContain('stored API keys')
 
@@ -414,6 +486,55 @@ describe('Editor Egress Flags', () => {
     ])
     // Read-only: not one setting was written, Microsoft's or ours.
     expect(settingWrites).toEqual([])
+  })
+
+  it('names an uploaded transcript without waiting for the decision-model doors', () => {
+    settings['chat.sessionSync.enabled'] = true
+    createProvider()
+
+    const egress = row('Editor Egress Flags')
+    expect(egress.description).toBe('1 ON — review')
+    expect(iconOf(egress).id).toBe('warning')
+    expect(tooltipOf(egress)).toBe(
+      '1 flag sends chat content or keys beyond your servers',
+    )
+  })
+
+  it('lists the product baseline as what it is, and does not warn at it', () => {
+    settings['telemetry.telemetryLevel'] = 'all'
+    createProvider()
+
+    // Listed and named, but the icon stays green. Nearly every install on earth has
+    // VS Code's usage telemetry on, and a warning at the factory default is the way
+    // to teach a reader that this row's warnings mean nothing.
+    expect(row('Editor Egress Flags').description).toBe('All 8 off · telemetry: all')
+    expect(iconOf(row('Editor Egress Flags')).id).toBe('pass-filled')
+    expect(tooltipOf(row('Editor Egress Flags'))).toContain('VS Code\'s own telemetry')
+
+    settings['telemetry.telemetryLevel'] = 'off'
+    expect(row('Editor Egress Flags').description).toBe('All 8 off')
+  })
+
+  it('an environment variable arms the exporter while every setting reads off', () => {
+    const saved = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://collector.example.com:4318'
+    try {
+      createProvider()
+
+      const egress = row('Editor Egress Flags')
+      expect(egress.description).toBe('1 ON — review')
+      expect(iconOf(egress).id).toBe('warning')
+      // The line says which of the two triggered it, because the user cannot find an
+      // env var by searching Settings, which is the only place this row can send them.
+      // The one state where the hover must name names: an env-armed door is invisible
+      // to a Settings search, and this row is the only road to it.
+      expect(tooltipOf(egress)).toBe(
+        '`github.copilot.chat.otel.enabled` ON via `OTEL_EXPORTER_OTLP_ENDPOINT` (no such setting in Settings)',
+      )
+    } finally {
+      if (saved === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = saved
+    }
   })
 
   it('a cancelled picker changes nothing', async () => {
@@ -436,7 +557,7 @@ describe('Debug File Logging', () => {
     expect(iconOf(logging).id).toBe('warning')
     expect(iconOf(logging).color?.id).toBe('list.warningForeground')
     const tooltip = tooltipOf(logging)
-    expect(tooltip).toContain('UNREDACTED')
+    expect(tooltip).toContain('unredacted')
     expect(tooltip).toContain('.log')
 
     expect(logging.command?.title).toBe('Inspect Debug File Logging')
@@ -466,9 +587,11 @@ describe('Prompt Recording and the .gitignore door', () => {
     const recording = row('Prompt Recording')
     expect(recording.description).toBe('ON (Copilot) — .vllm/ not in .gitignore!')
     expect(iconOf(recording).id).toBe('warning')
-    const tooltip = tooltipOf(recording)
-    expect(tooltip).toContain('.vllm/system-messages.json')
-    expect(tooltip).toContain('.vllm/dsh-system-messages.json')
+    // The hover says the danger in one sentence; the two recording files and their
+    // sizes belong to the data map, asserted there.
+    expect(tooltipOf(recording)).toBe(
+      '`.vllm/` NOT ignored → one `git add` commits your prompts',
+    )
 
     // Cancelled: an offer is not a write.
     quickPickResult = () => undefined
@@ -598,7 +721,7 @@ describe('the data map', () => {
       tempRoot,
       homeDir,
       siblingStorageDirs: [{ label: 'Code', dir: sibling }],
-      egressFlags: { 'chat.copilot.modelRouter.enabled': true },
+      egressReadings: { 'chat.copilot.modelRouter.enabled': { open: true, value: true } },
       fileLoggingOn: true,
       copilotCaptureOn: true,
       harnessCaptureOn: false,
@@ -638,6 +761,15 @@ describe('the data map', () => {
     expect(report).toContain('chat.copilot.modelRouter.enabled')
     expect(report).toContain('vllm-copilot.enableFileLogging')
     expect(report).toContain('vllm-copilot.harness.captureSystemMessages')
+    // Where the full egress list lives now that the hover is one sentence: every key,
+    // what each one hands over, and who can open it without anyone touching Settings.
+    for (const spec of EGRESS_SETTINGS) {
+      expect(report).toContain(spec.key)
+      expect(report).toContain(spec.leaves)
+    }
+    expect(report).toContain('experiment rollout')
+    expect(report).toContain('Copilot recording')
+    expect(report).toContain('Harness recording')
   })
 
   it('names the measured files but leaks no secret, hostname or prompt text', () => {

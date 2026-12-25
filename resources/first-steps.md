@@ -8,7 +8,9 @@ The V sidebar holds every control: **Open Harness**, **Start**, **Stop**, and **
 
 ## What leaves your machine
 
-Requests go to the servers you added in this extension's settings. There is no DeepSeek account, no vendor key, and no telemetry in the profile vLLM-Copilot composes: the rows that would report to DeepSeek are switched off, and the **Privacy & Data** section lists what is switched off and what stays on your machine. Prompt recording is opt-in and writes only into this workspace. Plugins you install are the exception, and they are your decision: a plugin can hold its own keys and open its own connections, and it does not read vLLM-Copilot's settings.
+Requests go to the servers you added in this extension's settings, and to two more places named here. There is no DeepSeek account, no vendor key, and no telemetry in the profile vLLM-Copilot composes: the thirteen upstream rows that would report to DeepSeek, export traces, or upload transcripts are switched off in the composed profile, and nothing in this extension turns one back on. Two doors stay open by design. `web_fetch` fetches what the model asks for: the model picks a URL and the request leaves from this machine, so your IP and your network position travel with it, and that has nothing to do with your model server. A search provider plugin you install sends your query to that vendor under that vendor's terms, which the section on web search repeats below. Prompt recording is opt-in and writes only into this workspace. Plugins you install are the exception, and they are your decision: a plugin can hold its own keys and open its own connections, and it does not read vLLM-Copilot's settings.
+
+The **Privacy** section at the bottom of the V sidebar checks the settings that are not ours: the VS Code and Copilot flags that can move chat content off this machine, the recording and logging state, every data location under **Where My Data Lives…**, and the cleanup commands. It reads those live and it writes none of them. It does not restate the switched-off rows above.
 
 ## Get a plugin market first
 

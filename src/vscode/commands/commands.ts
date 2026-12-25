@@ -17,13 +17,13 @@ import * as vscode from 'vscode';
 import type { VllmChatModelProvider } from '../copilot/provider.js';
 import { resolveConfigId, resolveVllmModelId, mergeAuthHeaders, findModelConfigIndex } from '../../core/config/config.js';
 import { firstEntryById } from '../../core/config/serverRegistry.js';
-import { patchModelConfig, readModels, readServers, writeModels, writeServers } from '../state/configStore.js';
+import { patchModelConfig, pruneServerHeaders, readModels, readServers, writeModels, writeServers } from '../state/configStore.js';
 import { promptForServerAuth } from './serverAuth.js';
 import { refreshEngineHeaders } from '../ui/vllmMetrics.js';
 import { updateDeepDiveTitle } from '../ui/deepDiveView.js';
 import { resetUsage, getServersWithUsage } from '../state/usageStore.js';
 import { normalizeServerUrl, sanitizeRequestHeaders, isOpenRouterUrl } from '../../core/config/serverCore.js';
-import { storedHeadersMatchExactly } from './addServerCore.js';
+import { storedHeadersMatch } from '../../core/config/serverRegistry.js';
 
 /**
  * Run a settings write so a rejection never escapes as VS Code's anonymous
@@ -138,12 +138,12 @@ export function registerUpdateServerAuthCommand(
       // The WRITE GATE, though, compares against the RAW entry: the sanitized
       // baseline collapses a stored duplicate before the merge even sees it, so
       // re-entering the still-current key reported "no changes" and left the
-      // superseded secret in settings.json (see storedHeadersMatchExactly).
+      // superseded secret in settings.json (see storedHeadersMatch).
       const rawHeaders = current.requestHeaders;
       const existingHeaders = sanitizeRequestHeaders(rawHeaders ?? {});
       const merged = mergeAuthHeaders(existingHeaders, combinedHeaders) ?? existingHeaders;
       const nextHeaders = sanitizeRequestHeaders(merged);
-      if (!storedHeadersMatchExactly(rawHeaders, nextHeaders)) {
+      if (!storedHeadersMatch(rawHeaders, nextHeaders)) {
         updatedServers[i] = { ...current, requestHeaders: nextHeaders };
         transitions.push({ id: current.id, to: nextHeaders });
       }
@@ -465,6 +465,10 @@ export function registerRemoveServerCommand(
     const kept = currentServers.slice();
     kept.splice(idx, 1);
     if (!(await attemptWrite(outputChannel, 'Remove Server', () => writeServers(kept)))) return;
+    // Credentials go with the entry they belong to. Pruning across every settings
+    // layer is what makes this safe when a hand-edited duplicate-id twin, or a
+    // workspace override, means the id is still live somewhere.
+    await pruneServerHeaders();
     _provider.clearCache();
     outputChannel.appendLine(`[INFO] Removed server "${serverId}" (${label}).`);
     vscode.window.showInformationMessage(`Removed server "${label}".`);
@@ -672,4 +676,3 @@ export function registerConfigureCostCommand(
     vscode.window.showInformationMessage(`Cost set for ${picked.label}.`);
   });
 }
-
