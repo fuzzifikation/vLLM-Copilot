@@ -6,6 +6,7 @@ The [README](../README.md) is the overview and the getting started. This manual 
 
 - [Getting started](#getting-started)
 - [Core concepts](#core-concepts)
+- [Compared with VS Code's built-in BYOK](#compared-with-vs-codes-built-in-byok)
 - [Servers and backends](#servers-and-backends)
 - [Configuration](#configuration)
 - [Model Settings and the model picker](#model-settings-and-the-model-picker)
@@ -26,11 +27,26 @@ The [README](../README.md) is the overview and the getting started. This manual 
 
 Follow the [README Quick Start](../README.md#quick-start) to add a model and pick it in Copilot. Remote SSH, WSL, and container windows must run this workspace extension beside the model server; install it while connected to the remote window so localhost addresses keep their intended meaning.
 
+### Video walkthroughs
+
+These four recordings show an earlier release. The setup flow still applies, but the interface has changed since they were made; use the README and current guides for today's labels.
+
+1. [Getting Started (7:43)](https://www.youtube.com/watch?v=yXGaIWgzmXo&list=PLX5fAAeBRJkg&index=1)
+2. [Server Dashboard (1:35)](https://www.youtube.com/watch?v=bG3CfTAKE6I&list=PLX5fAAeBRJkg&index=2)
+3. [System Prompt Replacement and Personalities (8:49)](https://www.youtube.com/watch?v=Aioj3uz1bZI&list=PLX5fAAeBRJkg&index=3)
+4. [OpenRouter Integration (6:22)](https://www.youtube.com/watch?v=m9sAsLGscCQ&list=PLX5fAAeBRJkg&index=4)
+
 ## Core concepts
 
 - **Servers and models are separate.** The server registry holds each endpoint, credential, backend type, and label under a stable entry id. A model references one entry by that id and owns its modes, sampling, capabilities, and budgets. There is no global or default server.
 - **Parameters layer per top-level key.** Unset parameters are omitted so the backend default applies. Model defaults override caller options, and the selected mode overrides the model defaults. An Output Length pick owns max tokens when the model declares a length menu.
 - **Context and usage come from the server.** Each backend's documented endpoint supplies the window; a missing window is an error, not a guess. After a request, reported usage supplies authoritative token counts while local token counting remains an estimate.
+
+## Compared with VS Code's built-in BYOK
+
+VS Code's built-in Custom Endpoint and BYOK support are enough for basic chat with a compatible server, including tools, vision, streaming, and a few request parameters. Use them when that covers what you need; they require no extension.
+
+vLLM-Copilot adds per-model request controls and server operations. Named modes carry their own sampling and vLLM parameters. Each server keeps its own endpoint, credentials, and headers. The Dashboard tracks live server metrics and per-model usage and cost; the extension also adds personality presets, auto-continue, connection diagnostics, and session cleanup. In the current Copilot agent host, some controls appear as mapped effort choices or stay in Model Settings; the [README known issues](../README.md#known-issues) lists the picker limits.
 
 ## Servers and backends
 
@@ -48,11 +64,7 @@ Use Model Settings for guided editing, or ask Copilot through the bundled config
 
 **Model Settings** is a visual editor for the per-model registry, the second section of the **V** sidebar, under **Dashboard**. Server and model selectors reach unconfigured models too, **Auto-Configure** re-runs preset and HuggingFace discovery, and the sections cover General, Token Budget, Capabilities, Request Params, Transport, Model Modes and System Prompt. The parameter picker knows the parameter names and their types, so enum and boolean params arrive as dropdowns rather than as your memory of the vLLM docs.
 
-<div align="center">
-<img src="images/Server-Settings.png" width="600" alt="Model Settings view for editing per-model configuration: sections for personality, token budget, capabilities and request params">
-</div>
-
-<!-- SHOT s2 (P1): replace the frame above with images/Model-Settings.png once captured:
+<!-- SHOT s2 (P1): images/Model-Settings.png, once captured.
 <img src="images/Model-Settings.png" width="620" alt="Model Settings with a model selected: the section list and two model modes expanded">
 -->
 
@@ -99,9 +111,11 @@ The **V** sidebar is a native tree, not a webview: no extra ports, no browser. T
 - **Token Usage and Cost**: a model-first tree, one line per model carrying the price (`$11.51 today and $31.13 total`), expanding to **Today** and **Overall**. Sub-cent costs keep precision; OpenRouter models use their **actual reported cost** (`usage.cost`) rather than an estimate. **Reset Usage** is a right-click
 - **Status bar**: the last request's model glyph and speed, hover for cost, token split and timings, click to open the Dashboard
 
+<!-- SHOT s3 (P2): images/Dashboard-sidebar.png, once captured.
 <div align="center">
-<img src="images/ServerDashboard-with-Last-Request.png" width="420" alt="Dashboard sidebar with live server metrics and a Last Request node carrying token counts, TTFT and queue time">
+<img src="images/Dashboard-sidebar.png" width="440" alt="The VLLM sidebar Dashboard with a server expanded to its live metrics, a Last Request breakdown, and a priced model in Token Usage and Cost">
 </div>
+-->
 
 Right-click a **vLLM** server for the **Deep-Dive** webview: histogram breakdowns for TTFT, TPOT and token counts as hoverable bars, the cache configuration, and the raw metric dump. Deep-Dive is read-only and vLLM-only. It takes one fresh reading when opened or re-invoked, because a background poller against `/metrics` on a server you share with your colleagues is not free. It does not leave a poller running in the background. Non-vLLM backends do not expose `/metrics`, so they show client-measured throughput instead.
 
@@ -284,8 +298,8 @@ Those eight doors and the telemetry line are VS Code's own settings, and the **P
 The **Privacy** section sits at the bottom of the **V** sidebar, collapsed by default. It shows live status for the VS Code and Copilot egress flags, debug file logging, and `.vllm/` prompt recording including whether a `.gitignore` covers it. From there you launch **Clean Copilot Sessions…**, **Clean Harness Sessions…** when the harness is installed, and **Clear Debug Log Files**, or open the on-demand **Where My Data Lives…** report that lists every storage path and size on the machine, sibling editor installs and `~/.dsh` included.
 
 <div align="center">
-<!-- SHOT s7 (P3): images/Privacy-sidebar.png, the section expanded.
-<img src="images/Privacy-sidebar.png" width="440" alt="The Privacy section of the V sidebar with egress flags, recording status and the cleanup commands">
+<!-- SHOT s7 (P2): images/Privacy-sidebar.png, the section expanded.
+<img src="images/Privacy-sidebar.png" width="460" alt="The Privacy section of the VLLM sidebar showing the Editor Egress Flags status, prompt recording, session cleanup commands, and local data tools">
 -->
 </div>
 
