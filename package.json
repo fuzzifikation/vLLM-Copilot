@@ -1089,7 +1089,7 @@
   },
   "devDependencies": {
     "@babel/parser": "^8.1.0",
-    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.5",
     "@types/jsdom": "^30.0.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.6",

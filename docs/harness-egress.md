@@ -6,7 +6,7 @@ The question this answers: a user who chooses DeepSeek's account or a paid searc
 
 ## Current baseline: a known-row deny list
 
-`PRIVACY_ROWS` in `dsh/shared/overlay.mjs` contains eleven row ids, and `DEPENDENT_ROWS` contains two UI rows: the account settings page and the account notifications client that injects it. The compose forces all thirteen off. The fresh upstream web composition on the certified `0.3.0-rc.4` runtime has 232 rows; our bundle subsequently inserts five of its own.
+`PRIVACY_ROWS` in `dsh/shared/overlay.mjs` contains eleven row ids, and `DEPENDENT_ROWS` contains two UI rows: the account settings page and the account notifications client that injects it. The compose forces all thirteen off. The fresh upstream web composition on the certified `0.3.0-rc.5` runtime has 232 rows, the same row ids measured on `0.3.0-rc.4` on 2026-12-22 (re-measured 2026-12-27: the two row sets are identical); our bundle subsequently inserts five of its own.
 
 The deny list answers the question "which rows did we think of?" When upstream renames a row, the absent id is reported as drift. When upstream adds a row, the list does not know it. The proposed group table is meant to close the second gap.
 
