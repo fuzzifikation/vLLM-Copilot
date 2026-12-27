@@ -2,36 +2,38 @@
 
 ## v1.50.0
 
-The DeepSeek Harness integration is finished and out of beta. The harness now takes its agent presets fresh from the runtime it is installed against instead of carrying an old copy forward, keeps its own tool and instruction mounts without freezing what upstream ships, and leaves choices made inside the harness UI alone. Around that: harness web search read results pages that are not ours to read, and that is gone, the harness now sends no search query to anyone, and search becomes something you turn on by choosing a provider. A new **First Steps** page is where a new user learns how the harness works, what leaves the machine, and how to add a plugin.
+The DeepSeek Harness integration is finished and out of beta: your configured models run in their own editor tab, with the same modes, headers, and token budgets, and no DeepSeek account or vendor login. Harness search now sends no query to anyone; you add a provider plugin yourself when you want search.
 
 ### Added
 
-- **A New Year thank-you page greets users arriving on 1.50.0.** It appears once and links to an anonymous questionnaire about how people use the extension. A newer installation never replays an older release page.
-- **First Steps**, the harness onboarding page, opens once after a first harness install. The **First Steps** sidebar row and **DeepSeek Harness: Show Harness First Steps** reopen it, and the `web_search` answer now points the model at that page.
-- **`VLLMC_WEB_SEARCH=hide`** keeps `web_search` away from the model entirely instead of answering it with instructions. It is read from the editor's own launch environment when the harness spawns, so a harness restart reuses the value it inherits and changing it needs a new editor launch. `guide` stays the default.
+- A New Year thank-you page, shown once, linking the three-minute anonymous questionnaire on how you use the extension: [tally.so/r/X5qXLz](https://tally.so/r/X5qXLz).
+- **First Steps**, the harness onboarding page, opens once after a first harness install; the sidebar row and a command reopen it.
+- `VLLMC_WEB_SEARCH=hide` keeps `web_search` away from the model entirely. Changing it takes an editor relaunch; `guide` stays the default.
 
 ### Changed
 
-- **`web_search` now explains itself and sends nothing.** The harness carries a placeholder provider that makes no request of any kind: a search answers the model that no search backend is configured and sends the user to the new **First Steps** page, which says how to get a plugin directory first and then how to add a provider and the key one may ask for. Install a provider and it answers your searches from then on, with no restart and no vLLM-Copilot setting involved.
-- **`VLLMC_SEARCH_ENGINE`, `VLLMC_SEARCH_SEARXNG_URL`, `VLLMC_SEARCH_BRAVE_API_KEY`, `VLLMC_SEARCH_TAVILY_API_KEY` and `VLLMC_SEARCH_TIMEOUT_MS` do nothing.** Nothing reads them anymore.
-- **The DeepSeek Harness sidebar section moved to third place, under Model Settings.** The section you install and open the harness from now follows the section where you configure models, and **Privacy** stays last. A window whose sections you had already rearranged by dragging keeps your arrangement until you drag it again; every other window gets the new order.
-- **The harness status-bar pill now uses its own item id (`vllm-copilot.harnessPill`).** It previously shared `vllm-copilot.harness` with the sidebar tree view. If you had hidden the pill via *Configure Status Bar*, it reappears once and can be hidden again under the new id.
-- **The Privacy sidebar now reads the doors that ship transcripts, and the switch that ships open.** It watched five Copilot settings; it watches eight doors and one baseline now. Added: `chat.sessionSync.enabled`, which uploads agent session transcripts, the file paths tools touched, and the repo and branch to your GitHub account, and Copilot's OpenTelemetry pair `github.copilot.chat.otel.enabled` and `.captureContent`. Those two also arm from the editor's launch environment, so the row, its picker and **Diagnose Connection** read `COPILOT_OTEL_ENABLED` and `OTEL_EXPORTER_OTLP_ENDPOINT` too and name the variable that opened the path. `telemetry.telemetryLevel`, VS Code's own product telemetry, is read as well and shown in its own clause rather than as a warning, because it ships open. **Diagnose Connection** now prints each watched key's effective value instead of a boolean, and the manual says what an organisation's `ChatSessionsDecisionModels` and `CopilotSessionSync` policies can pin.
-- Harness runs dsh 0.3.0-rc.5, whose `pwsh` tool runs a command that omits `description`. The web composition's row set is unchanged from `0.3.0-rc.4`, re-measured on 2026-12-27, so the privacy fence carries the same thirteen rows.
+- A `web_search` now answers that no backend is configured and points at **First Steps**. Install a provider plugin and searches work immediately, with no restart.
+- The DeepSeek Harness sidebar section moved to third place, under Model Settings. Windows you had rearranged keep your order.
+- The status-bar pill has its own item id. A pill you had hidden reappears once and can be hidden again.
+- Privacy watches eight egress doors and one baseline, up from five. New: `chat.sessionSync.enabled` (uploads agent session transcripts, the file paths tools touched, and the repo and branch to your GitHub account) and Copilot's OpenTelemetry pair, which a launch-environment variable can arm as well. **Diagnose Connection** prints each watched key's effective value, not a boolean.
+- Harness runs dsh 0.3.0-rc.5.
 
 ### Fixed
 
-- **Every hover in the Privacy section is now a caption.** Some of them ran to several paragraphs, and a hover is a label, not a document. Each is a clause or two, under 120 characters, and a test measures every row in both the calm and the alarming state. Nothing was hidden: the egress picker that row opens names each flag beside what it hands over, the **Where My Data Lives…** report lists all nine with their state and both recording files with their sizes, and the organization-policy report already carried its own detail. A door armed by an environment variable is the one caption that still names names, because a Settings search cannot find a variable.
-- **A shipped dependency's own license text was missing from the extension.** Its code enters the package through explicit exceptions to ignoring `node_modules`, and those exceptions named its manifest and its build but not its `LICENSE`, so every release of this extension has carried BSD-2-Clause code without the notice that license asks a redistributed copy to carry. `THIRD-PARTY-NOTICES.txt` named the package, which is our attribution rather than that license's substitute. The text ships now, and the payload check in the packaging test lists dependency files, which it did not before: the other two dependencies were already shipping their licenses, so the gap read as policy.
-- **A plugin install inside the harness could refuse with `ERR_PNPM_UNEXPECTED_STORE`, forever.** pnpm will not modify a package tree another major of it built, and dsh installs every plugin with pnpm: a profile created by pnpm 10 while pnpm 12 answers `pnpm` on PATH made each install from the harness's Plugins page fail, with advice to run pnpm by hand. vLLM-Copilot saw nothing of it either, because its own adapter was current and the reinstall that would have healed the tree never ran. The harness now asks the pnpm on PATH what it is, once per editor window, compares that answer with the pnpm that built the profile's tree, and recreates the tree with pnpm's own `install --force` when the two disagree. Upgrading pnpm in a terminal reaches an open window only through a window reload, which is what a stalled plugin install needs anyway.
-- **Harness process scanning silently skipped home paths containing non-ASCII characters or apostrophes.** On those Windows accounts, uninstalling reported no holder while a helper still locked the folder, and the detached-process sweep skipped every restart. The harness home now reaches the process query through the child environment and is matched as a literal substring, so no apostrophe, bracket or wildcard character in the path can widen or break the match.
-- **`editor_ask` and `editor_notify` now end when their harness turn is cancelled.** They previously waited on the editor prompt after the turn closed. The visible prompt cannot be dismissed programmatically (VS Code exposes no recall API), so the tool reports cancellation immediately instead of stranding the turn.
-- **Harness updates no longer freeze stale upstream preset definitions inside the generated patch layer.** Preparing the overlay now reads `dsh --dump-default-config` instead of `--dump-config`, so upstream preset additions and fixes (such as `tool-registry-ptc` and `tool-document` on PTC mode) flow through on the next prepare instead of echoing the previous fence forever.
-- **Restart retries queued after a failed harness start are now cancelled on Stop and window dispose.** They previously scheduled detached timers that could restart the harness after the window stopped or closed.
+- A plugin install inside the harness repairs a profile tree that a pnpm major upgrade stranded (`ERR_PNPM_UNEXPECTED_STORE`).
+- Harness process scanning works on Windows home paths with non-ASCII characters or apostrophes; uninstall detection and restart sweeps no longer skip helpers there.
+- `editor_ask` and `editor_notify` end when their harness turn is cancelled.
+- The harness `run_terminal` tool returns as soon as its editor terminal closes, preserving partial output and reporting an unknown exit code instead of waiting out the command timeout.
+- Terminal output is bounded and stripped of ANSI and shell-integration control sequences, retaining both the opening and closing output so failures at the end of a noisy build survive.
+- Editor-tool routing no longer replays a call in another VS Code window after an ambiguous disconnect, reports truncated responses as failures, and diagnoses missing shell integration only once per terminal.
+- Harness updates stop freezing stale upstream preset definitions.
+- Restart retries queued after a failed start are cancelled on Stop and window close.
+- Privacy section hovers are short captions; the detail already lived in the egress picker and the data reports.
+- A shipped dependency's BSD-2-Clause license text now ships; every earlier release carried its code without it.
 
 ### Removed
 
-- **Keyless `web_search` engines.** With no DeepSeek key the harness used to answer `web_search` by scraping DuckDuckGo's results page, with Bing's RSS feed behind it. Both are pages written for a human browser, and Bing's own feed states its results may be used only "for rendering Bing results within an RSS aggregator for your personal, non-commercial use", which a production extension does not satisfy. Neither answered well enough to be worth arguing about.
+- Keyless `web_search` engines. Without a key the harness scraped DuckDuckGo's results page and Bing's RSS feed to answer a search; Bing's own terms forbid that use in a production extension, and neither answered well.
 
 ## v1.40.12
 

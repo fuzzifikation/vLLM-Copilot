@@ -34,6 +34,147 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n[... clipped, ${text.length - max} more characters]` : text
 }
 
+const TERMINAL_OUTPUT_LIMIT = 60_000
+const TERMINAL_HEAD_LIMIT = 20_000
+// Raw caps absorb control sequences, which stripping removes before formatting.
+const TERMINAL_RAW_HEAD = 160_000
+const TERMINAL_RAW_TAIL = 240_000
+const SHELL_INTEGRATION_TIMEOUT =
+  'the editor terminal did not attach shell integration within 10 s; ' +
+  'verify terminal.integrated.shellIntegration.enabled is on and that your default shell supports it. ' +
+  'After correcting it, close the "DSH Harness" terminal so the next call can start a fresh one.'
+
+// OSC, CSI, DCS and the other string controls carry terminal styling and shell
+// integration metadata, not command output. Their payloads are dropped whole;
+// BEL, backspace and the remaining C0 controls are not model-readable text.
+function stripTerminalControl(raw: string): string {
+  let output = ''
+  let index = 0
+  const length = raw.length
+  const skipCsi = (from: number): number => {
+    let at = from
+    while (at < length) {
+      const code = raw.charCodeAt(at)
+      if (code >= 0x40 && code <= 0x7e) return at + 1
+      if (code === 0x0a || code === 0x0d || code === 0x1b) return at
+      at++
+    }
+    return at
+  }
+  const skipString = (from: number, belTerminates: boolean): number => {
+    let at = from
+    while (at < length) {
+      const code = raw.charCodeAt(at)
+      if (belTerminates && code === 0x07) return at + 1
+      if (code === 0x9c) return at + 1
+      if (code === 0x1b && raw.charCodeAt(at + 1) === 0x5c) return at + 2
+      if (code === 0x0a || code === 0x0d) return at
+      at++
+    }
+    return at
+  }
+  while (index < length) {
+    const code = raw.charCodeAt(index)
+    if (code === 0x1b) {
+      const next = raw.charCodeAt(index + 1)
+      if (next === 0x5b) {
+        index = skipCsi(index + 2)
+        continue
+      }
+      if (next === 0x5d) {
+        index = skipString(index + 2, true)
+        continue
+      }
+      if (next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+        index = skipString(index + 2, false)
+        continue
+      }
+      index++
+      while (index < length && raw.charCodeAt(index) >= 0x20 && raw.charCodeAt(index) <= 0x2f) index++
+      if (index < length && raw.charCodeAt(index) >= 0x30 && raw.charCodeAt(index) <= 0x7e) index++
+      continue
+    }
+    if (code === 0x9b) {
+      index = skipCsi(index + 1)
+      continue
+    }
+    if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+      index = skipString(index + 1, code === 0x9d)
+      continue
+    }
+    if (code === 0x0d) {
+      if (raw.charCodeAt(index + 1) !== 0x0a) output += '\n'
+      index++
+      continue
+    }
+    if (code === 0x08) {
+      if (output.length > 0 && !output.endsWith('\n')) output = output.slice(0, -1)
+      index++
+      continue
+    }
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f && !(code >= 0x80 && code <= 0x9f))) {
+      output += raw[index]
+    }
+    index++
+  }
+  return output
+}
+
+function omissionMarker(count: number): string {
+  return `\n[... ${count} characters omitted ...]\n`
+}
+
+/**
+ * Accumulates terminal output in bounded memory, then returns readable text
+ * with a bounded head and tail. Keeping the tail preserves build and test
+ * failures, which arrive after a long prefix of logs.
+ */
+class BoundedTerminalOutput {
+  private head = ''
+  private tail = ''
+  private total = 0
+
+  append(chunk: string): void {
+    if (!chunk) return
+    this.total += chunk.length
+    let rest = chunk
+    if (this.head.length < TERMINAL_RAW_HEAD) {
+      const take = Math.min(TERMINAL_RAW_HEAD - this.head.length, rest.length)
+      this.head += rest.slice(0, take)
+      rest = rest.slice(take)
+    }
+    if (!rest) return
+    if (rest.length >= TERMINAL_RAW_TAIL) {
+      this.tail = rest.slice(-TERMINAL_RAW_TAIL)
+      return
+    }
+    this.tail += rest
+    if (this.tail.length > TERMINAL_RAW_TAIL * 2) this.tail = this.tail.slice(-TERMINAL_RAW_TAIL)
+  }
+
+  text(): string {
+    const rawTail = this.tail.length > TERMINAL_RAW_TAIL ? this.tail.slice(-TERMINAL_RAW_TAIL) : this.tail
+    const omittedAtRead = Math.max(0, this.total - this.head.length - rawTail.length)
+    let head = stripTerminalControl(this.head)
+    let tail = stripTerminalControl(rawTail)
+    if (omittedAtRead === 0) {
+      const whole = head + tail
+      if (whole.length <= TERMINAL_OUTPUT_LIMIT) return whole
+      head = whole.slice(0, TERMINAL_HEAD_LIMIT)
+      tail = whole.slice(TERMINAL_HEAD_LIMIT)
+    }
+    const reserve = omissionMarker(omittedAtRead + head.length + tail.length).length
+    const available = TERMINAL_OUTPUT_LIMIT - reserve
+    let keepHead = Math.min(head.length, TERMINAL_HEAD_LIMIT, Math.max(0, available))
+    const tailBudget = Math.max(0, available - keepHead)
+    const keepTail = Math.min(tail.length, tailBudget)
+    const spare = tailBudget - keepTail
+    if (spare > 0) keepHead = Math.min(head.length, keepHead + spare)
+    const omitted = omittedAtRead + (head.length - keepHead) + (tail.length - keepTail)
+    return head.slice(0, keepHead) + omissionMarker(omitted) + tail.slice(tail.length - keepTail)
+  }
+}
+
 /**
  * Resolves when the turn that asked for a tool is cancelled, the same shape
  * `runInEditorTerminal` races on. A prompt already on screen cannot be recalled
@@ -67,10 +208,13 @@ interface TerminalResult {
   output: string
   exitCode: number | null
   timedOut: boolean
+  closed: boolean
 }
 
 /** The one wording for a harness that hung up before its command could run. */
 const CONTROL_CLOSED = 'the harness closed the control channel while waiting for the editor terminal'
+const TERMINAL_CLOSED = Symbol('terminal closed')
+const GRACE_EXPIRED = Symbol('shell execution end grace expired')
 
 export interface EditorToolsDeps {
   disposables: vscode.Disposable[]
@@ -149,16 +293,20 @@ export function pickFileOpenViewColumn(
 
 export function createEditorTools(deps: EditorToolsDeps): EditorTools {
   let harnessTerminal: vscode.Terminal | undefined
+  let shellIntegrationTimedOutFor: vscode.Terminal | undefined
   // One shared VS Code terminal cannot execute two commands simultaneously:
   // serialize concurrent callers so parallel agents never interleave on it.
   let terminalQueue: Promise<void> = Promise.resolve()
   deps.disposables.push(
     vscode.window.onDidCloseTerminal((closed) => {
       if (closed === harnessTerminal) harnessTerminal = undefined
+      if (closed === shellIntegrationTimedOutFor) shellIntegrationTimedOutFor = undefined
     }),
   )
 
   async function runInEditorTerminal(command: string, requestedTimeout: number | undefined, signal: AbortSignal): Promise<TerminalResult> {
+    let terminalCloseSubscription: vscode.Disposable | undefined
+    let endSubscription: vscode.Disposable | undefined
     const prev = terminalQueue
     let release!: () => void
     const ownTurn = new Promise<void>((resolve) => {
@@ -187,6 +335,7 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
       const terminal = harnessTerminal
       let shell = terminal.shellIntegration
       if (!shell && !signal.aborted) {
+        if (shellIntegrationTimedOutFor === terminal) throw new Error(SHELL_INTEGRATION_TIMEOUT)
         // A freshly created terminal starts its shell asynchronously (~0.5-2 s
         // for PowerShell/bash to attach shell integration). Wait for the event
         // instead of failing every first call with an immediate retry error.
@@ -216,11 +365,12 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
       }
       // Hung up during the waits above: never run a command nobody awaits.
       if (signal.aborted) throw new Error(CONTROL_CLOSED)
+      if (shell) shellIntegrationTimedOutFor = undefined
       if (!shell) {
-        throw new Error(
-          'the editor terminal did not attach shell integration within 10 s; ' +
-            'verify terminal.integrated.shellIntegration.enabled is on and that your default shell supports it',
-        )
+        // One ten-second diagnosis per terminal. Repeating it on every call
+        // cannot make an unsupported shell attach sooner.
+        if (vscode.window.terminals.includes(terminal)) shellIntegrationTimedOutFor = terminal
+        throw new Error(SHELL_INTEGRATION_TIMEOUT)
       }
       const execution = shell.executeCommand(command)
       // Do NOT call terminal.show(): even with preserveFocus=true, VS Code
@@ -230,9 +380,13 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
       // list for the user to inspect or interrupt whenever they want.
       const timeoutMs = requestedTimeout ?? 120_000
       const deadline = Date.now() + timeoutMs
+      const terminalClosed = new Promise<typeof TERMINAL_CLOSED>((resolve) => {
+        terminalCloseSubscription = vscode.window.onDidCloseTerminal((closed) => {
+          if (closed === terminal) resolve(TERMINAL_CLOSED)
+        })
+      })
       // The exit code only exists on the end event (documented contract); the
       // read stream says nothing about it.
-      let endSubscription: vscode.Disposable | undefined
       const ended = new Promise<number | undefined>((resolve) => {
         const sub = vscode.window.onDidEndTerminalShellExecution((event) => {
           if (event.execution === execution) {
@@ -243,8 +397,9 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
         endSubscription = sub
       })
       const iterator = execution.read()[Symbol.asyncIterator]()
-      let output = ''
+      const output = new BoundedTerminalOutput()
       let timedOut = false
+      let closed = false
       // The abort promise is built once for the whole command: registering a
       // listener per read iteration would pile up one permanent listener per
       // output chunk on a signal that outlives them all.
@@ -261,12 +416,13 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
           break
         }
         let timer: ReturnType<typeof setTimeout> | undefined
-        const next: IteratorResult<string> | 'timeout' | 'aborted' = await Promise.race([
+        const next: IteratorResult<string> | 'timeout' | 'aborted' | typeof TERMINAL_CLOSED = await Promise.race([
           iterator.next(),
           new Promise<'timeout'>((resolve) => {
             timer = setTimeout(() => resolve('timeout'), remaining)
           }),
           aborted,
+          terminalClosed,
         ]).finally(() => {
           // One live timer per command, not one orphan per chunk.
           if (timer) clearTimeout(timer)
@@ -284,23 +440,38 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
           void iterator.return?.()
           throw new Error('the harness closed the control channel while the command was still running')
         }
+        if (next === TERMINAL_CLOSED) {
+          closed = true
+          endSubscription?.dispose()
+          void iterator.return?.()
+          break
+        }
         if (next.done) break
-        output += next.value
+        output.append(next.value)
       }
       let exitCode: number | null = null
-      if (!timedOut) {
+      if (!timedOut && !closed) {
         // The end event trails the stream by a moment; a lost race means "no
         // exit code", which the tool reports honestly rather than guessing 0.
+        let graceTimer: ReturnType<typeof setTimeout> | undefined
         const grace = await Promise.race([
           ended,
-          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
-        ])
-        exitCode = grace ?? null
+          terminalClosed,
+          new Promise<typeof GRACE_EXPIRED>((resolve) => {
+            graceTimer = setTimeout(() => resolve(GRACE_EXPIRED), 5000)
+          }),
+        ]).finally(() => {
+          if (graceTimer) clearTimeout(graceTimer)
+        })
+        if (grace === TERMINAL_CLOSED) closed = true
+        else if (grace !== GRACE_EXPIRED) exitCode = grace ?? null
       }
       // The resolve path disposes its own listener; this covers the lost race.
       endSubscription?.dispose()
-      return { output, exitCode, timedOut }
+      return { output: output.text(), exitCode: closed ? null : exitCode, timedOut, closed }
     } finally {
+      terminalCloseSubscription?.dispose()
+      endSubscription?.dispose()
       release()
     }
   }
@@ -535,7 +706,7 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
       {
         name: 'run_terminal',
         description:
-          'Run a shell command in the user VS Code editor terminal and return its combined output and exit code. Prefer this for interactive commands the user should watch or interrupt (builds, tests, git); delegated subagents should use the built-in shell tool instead so they do not contend for the single shared editor terminal. The command runs in the terminal current directory, so cd within the command when it must run elsewhere. Keep timeoutMs generous for builds.',
+          'Run a shell command in the user VS Code editor terminal and return its combined output and exit code. Prefer this for interactive commands the user should watch or interrupt (builds, tests, git); delegated subagents should use the built-in shell tool instead so they do not contend for the single shared editor terminal. The command runs in the terminal current directory, so cd within the command when it must run elsewhere. The exit status is the one reported by the shell; PowerShell may report 0 or 1 rather than the native process code, and a later successful pipeline stage can mask an earlier failure. Keep timeoutMs generous for builds.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -550,8 +721,15 @@ export function createEditorTools(deps: EditorToolsDeps): EditorTools {
           if (!command) throw new Error('command must be a non-empty string')
           const timeoutMs = typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0 ? args.timeoutMs : undefined
           const result = await runInEditorTerminal(command, timeoutMs, signal)
-          const note = result.timedOut ? '\n[timed out; the command may still be running in the editor terminal]' : ''
-          return { text: `\`\`\`console\n${clip(result.output.replace(/\n+$/, ''), 60_000)}\n\`\`\`\n[exit code: ${result.exitCode ?? 'unknown'}]${note}` }
+          const note = result.closed
+            ? '\n[terminal closed before the command reported completion; output may be incomplete]'
+            : result.timedOut
+              ? '\n[timed out; the command may still be running in the editor terminal]'
+              : ''
+          return {
+            text: `\`\`\`console\n${result.output.replace(/\n+$/, '')}\n\`\`\`\n[exit code: ${result.exitCode ?? 'unknown'}]${note}`,
+            ...(result.closed ? { isError: true } : {}),
+          }
         },
       },
     ],

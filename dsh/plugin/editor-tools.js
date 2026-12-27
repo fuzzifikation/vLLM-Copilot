@@ -30,16 +30,37 @@ export const inject = ['tools', 'workingDirectory']
 
 const MCP_PATH = '/mcp'
 
+/** Failures that prove no HTTP request reached a listener; a reset after send is not among them. */
+const UNDELIVERED_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_INVALID_URL',
+])
+
+function undelivered(err) {
+  const queue = [err]
+  const seen = new Set()
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (!current || typeof current !== 'object' || seen.has(current)) continue
+    seen.add(current)
+    if (typeof current.code === 'string' && UNDELIVERED_CODES.has(current.code)) return true
+    // Node refuses its blocked-port list before opening a socket. The phonebook
+    // tests use port 1 as a dead endpoint and real stale entries may name one.
+    if (current.message === 'bad port') return true
+    if (Array.isArray(current.errors)) queue.push(...current.errors)
+    if (current.cause) queue.push(current.cause)
+  }
+  return false
+}
+
 /**
  * One JSON-RPC round trip against a window's control channel.
  *
- * A failure that never reached the window (nothing listening, connection
- * refused, the window died mid-request) is tagged `transport`, because it is the
- * only kind worth retrying against the next candidate. An HTTP answer, a
- * JSON-RPC `error`, and an abort the user started are all said the same way and
- * stay untagged: the window answered, so another window has nothing to add.
+ * Only a proven failure to deliver may fail over to another window. A generic
+ * fetch rejection can arrive after the command started, so retrying it would
+ * execute a mutating tool twice. `retryAnyTransport` is reserved for the
+ * read-only boot listing, whose retries have no side effects.
  */
-async function callMcp(endpoint, method, params, signal) {
+async function callMcp(endpoint, method, params, signal, retryAnyTransport = false) {
   let res
   try {
     res = await fetch(`${endpoint.url}${MCP_PATH}`, {
@@ -53,23 +74,46 @@ async function callMcp(endpoint, method, params, signal) {
     })
   } catch (err) {
     if (signal?.aborted) throw err
-    throw Object.assign(new Error(`the editor window at ${endpoint.url} did not answer (${err?.message ?? err})`), {
-      transport: true,
+    const retry = retryAnyTransport || undelivered(err)
+    const detail = err?.cause?.message ?? err?.message ?? err
+    throw Object.assign(new Error(retry
+      ? `the editor window at ${endpoint.url} did not answer (${detail})`
+      : `the connection to the editor window at ${endpoint.url} failed after ${method} may have reached it (${detail}); the tool may have run and was not retried elsewhere`), {
+      transport: retry,
     })
   }
-  const text = await res.text().catch(() => '')
-  let body
+  let text = ''
+  let readError
   try {
-    body = text ? JSON.parse(text) : null
-  } catch {
-    body = null
+    text = await res.text()
+  } catch (err) {
+    if (signal?.aborted) throw err
+    readError = err
+  }
+  let body
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      if (res.ok) throw new Error(`the editor window at ${endpoint.url} returned invalid JSON for ${method}; the tool may have run and was not retried elsewhere`)
+      body = null
+    }
   }
   if (!res.ok) {
     const reason = typeof body?.error?.message === 'string' ? body.error.message : `HTTP ${res.status}`
     throw new Error(`the editor window at ${endpoint.url} refused the request (${reason})`)
   }
+  if (readError) {
+    throw new Error(`the editor window at ${endpoint.url} lost the connection while returning the ${method} response (${readError?.message ?? readError}); the tool may have run and was not retried elsewhere`)
+  }
+  if (!text) {
+    throw new Error(`the editor window at ${endpoint.url} returned an empty ${method} response; the tool may have run and was not retried elsewhere`)
+  }
   if (body?.error) {
     throw new Error(`the editor window reported: ${body.error.message ?? JSON.stringify(body.error)}`)
+  }
+  if (!body || typeof body !== 'object' || !Object.prototype.hasOwnProperty.call(body, 'result')) {
+    throw new Error(`the editor window at ${endpoint.url} returned an incomplete ${method} response; the tool may have run and was not retried elsewhere`)
   }
   return body?.result
 }
@@ -101,7 +145,7 @@ export async function apply(ctx, config = {}) {
   for (const candidate of candidates) {
     let listed
     try {
-      listed = await callMcp(candidate, 'tools/list', {}, AbortSignal.timeout(10_000))
+      listed = await callMcp(candidate, 'tools/list', {}, AbortSignal.timeout(10_000), true)
     } catch (err) {
       ctx.logger?.debug?.(
         `vllmc editor tools: no tool list from the ${candidate.reason} window at ${candidate.url} ` +
@@ -159,11 +203,14 @@ export async function apply(ctx, config = {}) {
             ctx.logger?.debug?.(`vllmc editor tool ${tool.name} → the ${target.reason} window at ${target.url}`)
             try {
               const result = await callMcp(target, 'tools/call', params, exec?.signal)
+              if (!result || typeof result !== 'object' || !Array.isArray(result.content)) {
+                throw new Error(`the editor window at ${target.url} returned a malformed tools/call result for ${tool.name}; the tool may have run and was not retried elsewhere`)
+              }
               return { text: resultText(result), ...(result?.isError ? { isError: true } : {}) }
             } catch (err) {
               // A window that answered is a window with an answer to report:
               // the tool error goes to the model as thrown, and so does the
-              // user's own cancel. Only silence is a reason to dial again.
+              // user's own cancel. Only proven non-delivery dials again.
               if (!err?.transport) throw err
               lastError = err
               ctx.logger?.debug?.(

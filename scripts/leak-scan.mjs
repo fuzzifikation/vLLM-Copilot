@@ -95,6 +95,11 @@ export const ALLOWED_HOSTS = new Set([
   'cdn.jsdelivr.net', 't.dshmarket.com',
   'docs.searxng.org', 'searx.ononoki.org', 'search.chocolatemoo53.com',
   'devshot.co', 'dsh-otel-collector.deepseeksvc.com',
+  // the anonymous feedback survey named by resources/update.md and CHANGELOG.md.
+  // Tally is an EU-hosted form service; the link resolved live on 2026-12-27. The
+  // rail happens to skip it anyway (`.so` is not in PLAUSIBLE_TLDS), so this line
+  // is the conscious decision AGENTS.md asks for, not a silencer.
+  'tally.so',
 ]);
 
 /** Matched by suffix: a subdomain of one of these is still the same fixture domain. */

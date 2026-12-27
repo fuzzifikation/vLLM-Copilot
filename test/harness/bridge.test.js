@@ -2977,6 +2977,36 @@ describe('editor tool child: lists one window, dials the caller window', () => {
     return url
   }
 
+  /** A window that lists the tool normally, then hands each call to `onCall`. */
+  async function scriptedCallWindow(id, focusedAt, onCall) {
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => {
+        body += chunk
+      })
+      req.on('end', () => {
+        let message = {}
+        try {
+          message = JSON.parse(body)
+        } catch {
+          /* handled as a call below */
+        }
+        if (message.method === 'tools/list') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: TOOL, description: `the ${id} ${TOOL}`, inputSchema: { type: 'object' } }] } }))
+          return
+        }
+        onCall(req, res, message)
+      })
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const bound = server.address()
+    const url = `http://127.0.0.1:${typeof bound === 'object' && bound ? bound.port : 0}`
+    servers.push({ close: () => { server.closeAllConnections?.(); server.close() } })
+    registerEditorWindow(editors, id, { pid: process.pid, url, token: `tok-${id}`, folders: [], focusedAt })
+    return url
+  }
+
   function host() {
     const registered = new Map()
     const warns = []
@@ -3154,6 +3184,42 @@ describe('editor tool child: lists one window, dials the caller window', () => {
       isError: true,
     })
     expect(grumpy.resolve).toBeGreaterThan(0)
+  })
+
+  it('never replays a tool call in another window after the connection resets post-delivery', async () => {
+    // Mounting is safe to retry because tools/list changes nothing. A call is
+    // not: killing the socket after the request arrived is ambiguous. Replaying
+    // it in the fallback window could run git push, a write or a terminal twice.
+    let delivered = 0
+    await scriptedCallWindow('resetting', 9_000, (req) => {
+      delivered++
+      req.socket.destroy()
+    })
+    const healthy = await window('live', [], 100)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+
+    await expect(tool.execute({ command: 'git push' }, { agent: { session: 's-a' } })).rejects.toThrow(/may have reached it.*not retried elsewhere/)
+    expect(delivered).toBe(1)
+    expect(healthy.run).toBe(0)
+  })
+
+  it('reports a truncated successful response instead of returning an empty success', async () => {
+    await scriptedCallWindow('truncating', 9_000, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '200' })
+      res.write('{"jsonrpc":"2.0"')
+      res.flushHeaders()
+      // Let fetch resolve on the headers before the body is cut short.
+      setTimeout(() => res.destroy(), 25)
+    })
+    const healthy = await window('live', [], 100)
+    const hostA = host()
+    await applyEditorTools(hostA.ctx, { editorsDir: editors })
+    const tool = hostA.registered.get(`mcp__vllmc_editor__${TOOL}`)
+
+    await expect(tool.execute({ command: 'npm test' }, { agent: { session: 's-a' } })).rejects.toThrow(/lost the connection while returning the tools\/call response.*not retried elsewhere/)
+    expect(healthy.run).toBe(0)
   })
 
   it('rolls the whole generation back when registration dies halfway', async () => {
