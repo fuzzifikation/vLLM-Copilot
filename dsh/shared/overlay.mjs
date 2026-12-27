@@ -175,13 +175,37 @@ function restateDefaultModelEffort(carried, efforts) {
  * could not be saved" for as long as this extension exists). The row config
  * is a legitimate patch target, so the bridge states the acknowledgement the
  * owner ruled to give: the notice stops rendering instead of nagging behind a
- * button that cannot work. Re-verified `'2026-09-28.1'` in `0.3.0-rc.4`
- * (`dsh-client-ui-settings-models/lib/client.js`). Bump or drop this row
- * whenever a pin bump updates or fixes that notice constant.
+ * button that cannot work. Re-verified `'2026-09-28.1'` in `0.3.0-rc.4` and again
+ * in `0.4.0-rc.1` (`dsh-client-ui-settings-models/lib/client.js`, unchanged
+ * bytes). Bump or drop this row whenever a pin bump updates or fixes that notice
+ * constant.
  */
 export const WELCOME_NOTICE_ROW = 'ui-settings-general'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
 export const WELCOME_NOTICE_ACK_VERSION = '2026-09-28.1'
+
+/**
+ * The auxiliary model's candidate list, emptied. Since dsh 0.4.0 the shared
+ * `auxiliary-model` row resolves `model: automatic` by walking `candidates` in
+ * order, and upstream's shipped default names `deepseek-account/deepseek-flash`
+ * and `deepseek-official/deepseek-flash`. Both providers are impossible in this
+ * composition, by our own hand: `deepseek-official` is registered by
+ * `@deepseek-ai/dsh-llm-deepseek-api-key` (the `llm-deepseek` row) and
+ * `deepseek-account` by its account-bound sibling (the `llm-deepseek-account`
+ * row), and `PRIVACY_ROWS` forces both off on every prepare, so no user of this
+ * profile can ever make them resolvable. Leaving the default in place therefore
+ * shows a Settings field holding a value that can never be true, and a user who
+ * picks one of those pairs explicitly gets a dead route, because an explicit
+ * pair has no fallback (only `automatic` falls back, and it falls back to the
+ * primary model when no candidate exists). An empty list states the truth: this
+ * composition has no auxiliary candidate, so every auxiliary task follows the
+ * conversation's model, which is exactly where its content already lives. It
+ * removes an impossibility rather than substituting a preference: `model` stays
+ * `automatic` and the four `auxiliary-model-<task>` rows are left alone.
+ * Restating the row replaces its whole config, so the emit carries the dumped
+ * keys verbatim and owns only `model` and `candidates`.
+ */
+export const AUXILIARY_MODEL_ROW = 'auxiliary-model'
 
 /**
  * Agent presets that get the bridge's editor tool surface as an extra child
@@ -616,6 +640,27 @@ export function buildOverlay(dumpText, { provider = 'vllmc', model, efforts, mou
     lines.push(`- id: ${WELCOME_NOTICE_ROW}`, '  config:', ...noticeCarried, `    ${WELCOME_NOTICE_ACK_FIELD}: ${WELCOME_NOTICE_ACK_VERSION}`)
   } else {
     skipped.push(`${WELCOME_NOTICE_ROW} (preview notice will nag: row absent from the dump)`)
+  }
+
+  // Empty the auxiliary candidate list (AUXILIARY_MODEL_ROW above). A profile
+  // that composes no such row - a headless one - is skipped, not failed: the row
+  // belongs to the web surface, the same shape the subagent row has.
+  if (present.has(AUXILIARY_MODEL_ROW)) {
+    // Own `model` and `candidates`, carry the rest. A stripped key's own nested
+    // block goes with it: `candidates:` at the row's indent owns a list one level
+    // deeper, and leaving those items behind would splice them onto our empty
+    // flow sequence. Deeper values that belong to a KEPT key stay verbatim.
+    const auxCarried = []
+    let ownedIndent = 0
+    for (const line of rowConfigLines(dumpText, AUXILIARY_MODEL_ROW)) {
+      const indent = line.length - line.trimStart().length
+      if (ownedIndent && indent > ownedIndent) continue
+      ownedIndent = /^ {4}(model|candidates):/.test(line) ? 4 : 0
+      if (!ownedIndent) auxCarried.push(line)
+    }
+    lines.push(`- id: ${AUXILIARY_MODEL_ROW}`, '  config:', ...auxCarried, '    model: automatic', '    candidates: []')
+  } else {
+    skipped.push(`${AUXILIARY_MODEL_ROW} (no auxiliary row in this composition: nothing to empty)`)
   }
 
   // Mount the Copilot instruction loader and (when the caller is an editor host)

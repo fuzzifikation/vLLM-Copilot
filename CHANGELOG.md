@@ -17,7 +17,7 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 - The DeepSeek Harness sidebar section moved to third place, under Model Settings. Windows you had rearranged keep your order.
 - The status-bar pill has its own item id. A pill you had hidden reappears once and can be hidden again.
 - Privacy watches eight egress doors and one baseline, up from five. New: `chat.sessionSync.enabled` (uploads agent session transcripts, the file paths tools touched, and the repo and branch to your GitHub account) and Copilot's OpenTelemetry pair, which a launch-environment variable can arm as well. **Diagnose Connection** prints each watched key's effective value, not a boolean.
-- Harness runs dsh 0.3.0-rc.5.
+- Harness runs dsh 0.4.0-rc.1.
 - Before installation, the DeepSeek Harness sidebar is three rows: **Install DeepSeek Harness…**, **Prerequisites**, and **First Steps…**.
 
 ### Fixed

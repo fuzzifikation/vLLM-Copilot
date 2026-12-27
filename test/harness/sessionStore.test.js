@@ -85,7 +85,7 @@ function makeHome(overrides = {}) {
   // A string override goes to disk verbatim: half these tests are about what
   // happens when dsh's registry is not the JSON this module was promised.
   const registry = overrides.registry ?? {
-    unit: { name: 'workspace', version: 2 },
+    unit: { name: 'workspace', version: 3 },
     global: {
       initialized: true,
       defaultWorkspaceId: 'ws-1',
@@ -95,8 +95,13 @@ function makeHome(overrides = {}) {
     },
     tables: {
       workspaces: {
-        'ws-1': { path: 'G:\\vLLM-Copilot-public', title: 'vLLM-Copilot-public', sessionIds: ['session-new', 'session-old'], createdAt: 1 },
+        // dsh 0.4.0 shape: the row names an environment and holds no path.
+        'ws-1': { title: 'vLLM-Copilot-public', defaultEnvironmentId: 'env-1', sessionIds: ['session-new', 'session-old'], createdAt: 1 },
+        // A row from before that move, which a home dsh has not migrated still carries.
         'ws-2': { path: 'G:\\', title: 'G:\\', sessionIds: [], createdAt: 2 },
+      },
+      environments: {
+        'env-1': { resources: [{ kind: 'dir', path: 'G:\\vLLM-Copilot-public' }], createdAt: 1, updatedAt: 1 },
       },
     },
   }
@@ -316,7 +321,7 @@ describe('harness session delete', () => {
     })
     expect(report.registry.removedIds).toEqual(['session-old'])
     const written = JSON.parse(readFileSync(registryFile, 'utf8'))
-    expect(written.unit).toEqual({ name: 'workspace', version: 2 })
+    expect(written.unit).toEqual({ name: 'workspace', version: 3 })
     expect(written.global.defaultWorkspaceId).toBe('ws-1')
     expect(written.global.archivedSessionIds).toEqual(['session-archived'])
     expect(written.tables.workspaces['ws-1'].sessionIds).toEqual(['session-new'])

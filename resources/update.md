@@ -6,12 +6,16 @@
 
 # Thank you, and happy new year wishes vLLM-Copilot v1.50
 
+
 Thank you for letting vLLM-Copilot be part of your work. Every server you configured, every bug you reported, and every suggestion you sent helped shape this release.
+
+[Please give us your opinion in this quick survey!](https://tally.so/r/X5qXLz)
 
 This notice comes from the authors of the **vLLM-Copilot** extension, version **1.50.0**, installed in this editor.
 
 ## Help us improve this tool for you
-> **Help improving the extension and share your opinion: [Fill out the anonymous questionnaire](https://tally.so/r/X5qXLz)**
+> **Help improving the extension and share your opinion: 
+> [Fill out the anonymous questionnaire](https://tally.so/r/X5qXLz)**
 >
 > About three minutes. No account, sign-in, name, or email required.
 

@@ -22,7 +22,7 @@
     "vllm-copilot-core": "file:../vllm-copilot-core"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.5"
+    "@deepseek-ai/dsh-llm": "0.4.0-rc.1"
   },
   "dsh": {
     "manifestVersion": 1,

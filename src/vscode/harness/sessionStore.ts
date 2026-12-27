@@ -170,7 +170,8 @@ export interface HarnessProjectGroup {
 export interface HarnessSessionRegistry {
   /** Parsed into the shape this module understands, and so may write back. */
   usable: boolean
-  /** Workspace rows, in the registry's own order. */
+  /** Workspace rows, in the registry's own order. `path` is the folder the row
+   *  stands for, resolved through dsh's environment table when the row has none. */
   workspaces: Array<{ id: string; path?: string; title?: string; sessionIds: string[] }>
   archived: string[]
   pinned: string[]
@@ -299,6 +300,30 @@ export function readSessionProjections(
   return out
 }
 
+/**
+ * The folder a workspace row stands for. Since dsh 0.4.0 the row carries no path
+ * of its own: it names a `defaultEnvironmentId`, and the directory is a `kind: dir`
+ * entry of that environment's `resources` (the `session-environment` row composes
+ * it). A row written before that move keeps its path directly, and a home dsh has
+ * not migrated yet is read exactly as its bytes say, so the row's own path still
+ * wins when it is there. Only the first directory is taken: this module labels a
+ * project directory, and the bridge hands dsh one folder per window, so a
+ * multi-root environment's remaining folders are display noise here, not a match
+ * this module would have missed.
+ */
+function workspaceFolder(row: Record<string, unknown>, environments: Record<string, unknown> | undefined): string | undefined {
+  const direct = stringValue(row, 'path')
+  if (direct) return direct
+  const environmentId = stringValue(row, 'defaultEnvironmentId')
+  const environment = environmentId ? asRecord(environments?.[environmentId]) : undefined
+  const resources = Array.isArray(environment?.resources) ? environment.resources : []
+  for (const entry of resources) {
+    const resource = asRecord(entry)
+    if (resource?.kind === 'dir' && typeof resource.path === 'string' && resource.path.trim()) return resource.path
+  }
+  return undefined
+}
+
 /** Read the sidebar registry. `usable: false` means: read-only, never write. */
 export function readSessionRegistry(file: string): HarnessSessionRegistry | undefined {
   const parsed = asRecord(readJson(file))
@@ -307,6 +332,7 @@ export function readSessionRegistry(file: string): HarnessSessionRegistry | unde
   const tables = asRecord(parsed.tables)
   const workspaces = asRecord(tables?.workspaces)
   if (!global || !workspaces) return { usable: false, workspaces: [], archived: [], pinned: [] }
+  const environments = asRecord(tables?.environments)
   const rows: HarnessSessionRegistry['workspaces'] = []
   for (const [id, raw] of Object.entries(workspaces)) {
     const row = asRecord(raw)
@@ -314,7 +340,7 @@ export function readSessionRegistry(file: string): HarnessSessionRegistry | unde
     const sessionIds = Array.isArray(row.sessionIds)
       ? row.sessionIds.filter((value): value is string => typeof value === 'string')
       : []
-    const pathValue = stringValue(row, 'path')
+    const pathValue = workspaceFolder(row, environments)
     const title = stringValue(row, 'title')
     rows.push({ id, ...(pathValue ? { path: pathValue } : {}), ...(title ? { title } : {}), sessionIds })
   }

@@ -339,15 +339,30 @@ ok('adoption', 'second window reused the running harness')
 {
   const registryFile = path.join(paths.root, 'storages', 'workspace.json')
   const spell = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  const rows = () => {
+  // Read straight from the bytes, and NOT through `readSessionRegistry`: a rail
+  // that borrows the reader it is auditing proves nothing about the file dsh
+  // actually wrote. Since dsh 0.4.0 the workspace row carries no path; it names a
+  // `defaultEnvironmentId` and the directory is a `kind: dir` resource of that
+  // environment, so the folder is followed through the table the same way a user
+  // in the sidebar would meet it. Pre-0.4.0 rows keep their own path.
+  const readStore = () => {
     try {
-      const store = JSON.parse(readFileSync(registryFile, 'utf8'))
-      return Object.values(store.tables?.workspaces ?? {})
+      return JSON.parse(readFileSync(registryFile, 'utf8'))
     } catch {
-      return []
+      return undefined
     }
   }
-  const registered = (folder) => rows().some((row) => spell(String(row.path ?? '')) === spell(folder))
+  const rowFolder = (row, tables) => {
+    if (typeof row?.path === 'string') return row.path
+    const resources = tables.environments?.[row?.defaultEnvironmentId]?.resources
+    return (Array.isArray(resources) ? resources : []).find((resource) => resource?.kind === 'dir' && typeof resource.path === 'string')?.path
+  }
+  const entries = () => {
+    const tables = readStore()?.tables ?? {}
+    return Object.entries(tables.workspaces ?? {}).map(([id, row]) => ({ id, row, folder: rowFolder(row, tables) }))
+  }
+  const folders = () => entries().map((entry) => entry.folder)
+  const registered = (folder) => folders().some((p) => typeof p === 'string' && spell(p) === spell(folder))
   const awaitRow = async (folder, label) => {
     const deadline = Date.now() + 20_000
     while (!registered(folder) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500))
@@ -356,7 +371,7 @@ ok('adoption', 'second window reused the running harness')
       stub.close()
       fail(`${label}: "${path.basename(folder)}" never reached dsh's workspace registry`, {
         folder,
-        registry: rows().map((row) => row.path),
+        registry: folders(),
       })
     }
   }
@@ -367,10 +382,10 @@ ok('adoption', 'second window reused the running harness')
   // the hard way from a lowercase drive letter. And dsh PREPENDS a new
   // workspace to its order, which is what a UI "Add folder" click does: proof
   // the row came from dsh's registry and not from somebody editing its file.
-  const store = JSON.parse(readFileSync(registryFile, 'utf8'))
-  const rowOf = (folder) => rows().find((row) => spell(String(row.path ?? '')) === spell(folder))
-  if (!rowOf(workspaceB).createdAt) fail('the adopting window row has no createdAt, so dsh did not create it', rowOf(workspaceB))
-  if (store.global?.workspaceIds?.[0] !== Object.keys(store.tables.workspaces).find((id) => spell(String(store.tables.workspaces[id].path ?? '')) === spell(workspaceB))) {
+  const store = readStore()
+  const entryOf = (folder) => entries().find((entry) => typeof entry.folder === 'string' && spell(entry.folder) === spell(folder))
+  if (!entryOf(workspaceB)?.row?.createdAt) fail('the adopting window row has no createdAt, so dsh did not create it', entryOf(workspaceB)?.row)
+  if (store.global?.workspaceIds?.[0] !== entryOf(workspaceB)?.id) {
     fail('dsh did not lead its own registry order with the folder the adopting window handed over', store.global?.workspaceIds)
   }
   // Both windows now re-hand the SAME folders, which is exactly what a click
@@ -392,8 +407,8 @@ ok('adoption', 'second window reused the running harness')
   if (readFileSync(registryFile, 'utf8') !== before) {
     fail('re-handing a known folder rewrote dsh workspace registry, which resets its sessions', { folder: path.basename(workspaceB) })
   }
-  if (rows().length !== 2) fail('a re-hand created a duplicate workspace row', rows().map((row) => row.path))
-  ok('workspace handoff', `both folders registered by dsh itself (${rows().length} row(s), latest folder first), and a re-hand changed nothing on disk`)
+  if (entries().length !== 2) fail('a re-hand created a duplicate workspace row', folders())
+  ok('workspace handoff', `both folders registered by dsh itself (${entries().length} row(s), latest folder first), and a re-hand changed nothing on disk`)
 }
 
 // The editor tool mount must survive REAL composition, not just overlay text

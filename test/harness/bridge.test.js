@@ -902,6 +902,56 @@ describe('overlay: disabled DeepSeek account also disables its client dependents
   })
 })
 
+describe('overlay: the auxiliary model follows the conversation, not a disabled vendor', () => {
+  // Since dsh 0.4.0 the shared `auxiliary-model` row resolves `automatic` by
+  // walking `candidates`, and upstream's shipped default names
+  // deepseek-account/deepseek-flash and deepseek-official/deepseek-flash. Both
+  // providers belong to rows PRIVACY_ROWS forces off on every prepare, so those
+  // pairs can never resolve in this composition - and an explicit pair has no
+  // fallback at all, so a user who picks one gets a dead route for titles and
+  // translation. The empty list states what is true; `automatic` then follows the
+  // session's own model (measured on 0.4.0-rc.1).
+  const dump = [
+    '- id: deepseek-account',
+    '  name: dsh-deepseek-account',
+    '- id: auxiliary-model',
+    "  name: '@deepseek-ai/dsh-auxiliary-model'",
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek',
+    '    model: v4',
+  ].join('\n')
+
+  it('empties the candidate list and keeps the upstream automatic policy', () => {
+    const { yml } = buildOverlay(dump, { model: 'm-1' })
+    expect(yml).toMatch(/^- id: auxiliary-model\n {2}config:\n {4}model: automatic\n {4}candidates: \[\]$/m)
+  })
+
+  it('owns model and candidates and carries the row\'s other keys verbatim', () => {
+    const upstream = [
+      '- id: auxiliary-model',
+      '  config:',
+      '    model: { provider: deepseek-official, model: deepseek-flash }',
+      '    candidates:',
+      '      - { provider: deepseek-account, model: deepseek-flash }',
+      '    reasoningEffort: low',
+    ].join('\n')
+    const { yml } = buildOverlay(dump.replace("- id: auxiliary-model\n  name: '@deepseek-ai/dsh-auxiliary-model'", upstream), { model: 'm-1' })
+    // One model line, ours; one candidates list, empty; the unrelated key rides along.
+    expect(yml.match(/^ {4}model:/gm)).toHaveLength(2)
+    expect(yml).not.toContain('deepseek-official')
+    expect(yml).toMatch(/^ {4}candidates: \[\]$/m)
+    expect(yml).toMatch(/^ {4}reasoningEffort: low$/m)
+  })
+
+  it('says nothing about a composition that mounts no auxiliary row', () => {
+    const headless = dump.replace("- id: auxiliary-model\n  name: '@deepseek-ai/dsh-auxiliary-model'\n", '')
+    const { yml, skipped } = buildOverlay(headless, { model: 'm-1' })
+    expect(yml).not.toContain('auxiliary-model')
+    expect(skipped).toContain('auxiliary-model (no auxiliary row in this composition: nothing to empty)')
+  })
+})
+
 describe('overlay: editor tools mount as a phonebook-routed preset child', () => {
   // Named breakages: a mis-indented preset child kills the whole composition
   // at boot (agent-preset/invalid) and the harness comes up as nothing; a
