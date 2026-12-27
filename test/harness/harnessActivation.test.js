@@ -55,6 +55,7 @@ const mock = vi.hoisted(() => {
     registryThrows: undefined,
     /** URIs passed to vscode.env.openExternal and asExternalUri. */
     openedExternal: [],
+    clipboard: [],
     asExternalCalls: 0,
   }
   const listen = (name) => (fn) => {
@@ -288,7 +289,11 @@ const mock = vi.hoisted(() => {
       createDiagnosticCollection: () => ({ set: () => {}, delete: () => {}, clear: () => {}, dispose: () => {} }),
     },
     env: {
-      clipboard: { writeText: async () => {} },
+      clipboard: {
+        writeText: async (text) => {
+          rec.clipboard.push(text)
+        },
+      },
       openExternal: async (uri) => {
         rec.openedExternal.push(String(uri?.toString?.() ?? uri))
         return true
@@ -304,6 +309,12 @@ const mock = vi.hoisted(() => {
     TreeItem,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     ThemeIcon: class ThemeIcon {
+      constructor(id, color) {
+        this.id = id
+        this.color = color
+      }
+    },
+    ThemeColor: class ThemeColor {
       constructor(id) {
         this.id = id
       }
@@ -525,14 +536,11 @@ function focus() {
   fire('onDidChangeWindowState', { focused: true })
 }
 
-/** The copy the pitch state shows, straight out of `harnessView.ts`: pitch, install, the First Steps page (it answers "what am I about to install" and creates nothing), and the three session prompt controls, which are discoverable before install because they create nothing on their own. */
-const PITCH_ROWS = [
-  'Run an agent on your own models',
+/** Before installation the section offers Install, the live prerequisites row, and First Steps; the prompt controls belong to the installed control panel. */
+const UNINSTALLED_ROWS = [
   'Install DeepSeek Harness\u2026',
+  'Prerequisites',
   'First Steps\u2026',
-  'Set Harness Personality\u2026',
-  'Toggle Harness Prompt Recording',
-  'Open Harness Recording',
 ]
 
 function rows() {
@@ -556,6 +564,7 @@ beforeEach(() => {
   edges.holders = []
   edges.swept.mockClear()
   recorder.openedExternal = []
+  recorder.clipboard = []
   recorder.asExternalCalls = 0
   storage = mkdtempSync(path.join(tmpdir(), 'dsh-activation-'))
   context = {
@@ -585,7 +594,12 @@ describe('a window that activated before the harness existed', () => {
     expect(existsSync(path.join(storage, 'dsh-home'))).toBe(false)
     expect(recorder.pill.shown).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
-    expect(rows()).toEqual(PITCH_ROWS)
+    expect(rows()).toEqual(UNINSTALLED_ROWS)
+    expect(recorder.treeProvider.getChildren().map((item) => item.command?.command)).toEqual([
+      'vllm-copilot.harness.installOrUpdate',
+      'vllm-copilot.harness.checkPrerequisites',
+      'vllm-copilot.harness.firstSteps',
+    ])
   })
   it('says nothing to a window whose retired bridge was never installed', async () => {
     await activateHarness(context)
@@ -712,19 +726,210 @@ describe('a window that activated before the harness existed', () => {
     focus()
     expect(recorder.pill.shown).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
-    expect(rows()).toEqual(PITCH_ROWS)
+    expect(rows()).toEqual(UNINSTALLED_ROWS)
   })
 
   it('promises the tools it probes and no version of them', async () => {
     await activateHarness(context)
-    const [, install] = recorder.treeProvider.getChildren()
+    const [install] = recorder.treeProvider.getChildren()
     const tooltip = String(install.tooltip.value)
+    expect(tooltip).toMatch(/optional assistant.*files.*own editor tab.*model servers you configured/)
     expect(tooltip).toMatch(/Node\.js, npm and pnpm/)
     // The certified requirement is a vendor statement this product quotes in the
     // prerequisite line and enforces nowhere, so it has no business in a promise
     // (owner ruling 2026-12-17: never over-guard). A version number appearing
     // here means a gate came back without the reason it was removed for.
     expect(tooltip).not.toMatch(/\d+\.\d+/)
+  })
+
+  it('probes automatically when the uninstalled section renders and marks missing tools in place without opening a popup', async () => {
+    await activateHarness(context)
+    clearNotices()
+    let finish
+    const probe = new Promise((resolve) => {
+      finish = resolve
+    })
+    edges.preflight.mockReturnValueOnce(probe)
+
+    const before = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(before.label).toBe('Prerequisites')
+    expect(before.description).toBe('checking\u2026')
+    expect(before.iconPath.id).toBe('sync~spin')
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+
+    finish([
+      { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+      { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+      { name: 'pnpm', ok: false, summary: 'no pnpm found on PATH', fix: 'Install pnpm separately.', command: 'npm install -g pnpm@latest' },
+    ])
+    await probe
+    await settle()
+
+    const after = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(after.description).toBe('missing pnpm')
+    expect(after.iconPath.id).toBe('warning')
+    expect(after.iconPath.color.id).toBe('list.warningForeground')
+    // The sidebar warns by itself; no dialog or install/start happened.
+    expect(recorder.warnings).toEqual([])
+    expect(recorder.infos).toEqual([])
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    // Further renders reuse the answer; pressing the row is what re-probes.
+    recorder.treeProvider.getChildren()
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves the prerequisites row into Diagnostics after installation and puts a missing-tool warning on the collapsed group', async () => {
+    setInstalled(true)
+    await activateHarness(context)
+    clearNotices()
+    let finish
+    const probe = new Promise((resolve) => {
+      finish = resolve
+    })
+    edges.preflight.mockReturnValueOnce(probe)
+
+    const initial = recorder.treeProvider.getChildren()
+    expect(initial.some((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')).toBe(false)
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+    finish([
+      { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+      { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+      { name: 'pnpm', ok: false, summary: 'no pnpm found on PATH', fix: 'Install pnpm separately.', command: 'npm install -g pnpm@latest' },
+    ])
+    await probe
+    await settle()
+
+    const top = recorder.treeProvider.getChildren()
+    expect(top.some((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')).toBe(false)
+    const diagnostics = top.find((item) => item.id === 'harness:group:diagnostics')
+    expect(diagnostics.iconPath.id).toBe('warning')
+    expect(diagnostics.iconPath.color.id).toBe('list.warningForeground')
+    expect(diagnostics.description).toBe('prerequisites: missing pnpm')
+    expect(String(diagnostics.tooltip.value)).toContain('Prerequisites need attention')
+    const child = recorder.treeProvider.getChildren(diagnostics).find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(child.description).toBe('missing pnpm')
+    expect(child.iconPath.id).toBe('warning')
+    expect(recorder.warnings).toEqual([])
+
+    clearNotices()
+    edges.preflight.mockResolvedValueOnce([
+      { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+      { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+      { name: 'pnpm', ok: true, version: '12.30.1', summary: 'pnpm 12.30.1' },
+    ])
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+    expect(recorder.infos.some((message) => message.includes('prerequisites are ready') && message.includes('pnpm 12.30.1'))).toBe(true)
+    const recovered = recorder.treeProvider.getChildren()
+    expect(recovered.some((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')).toBe(false)
+    const cleanDiagnostics = recovered.find((item) => item.id === 'harness:group:diagnostics')
+    expect(cleanDiagnostics.iconPath.id).toBe('pulse')
+    expect(cleanDiagnostics.description).toBeUndefined()
+    const readyChild = recorder.treeProvider.getChildren(cleanDiagnostics).find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(readyChild.description).toBe('Node v26.15.1 \u00b7 npm 12.2.2 \u00b7 pnpm 12.30.1')
+    expect(readyChild.iconPath.id).toBe('pass-filled')
+  })
+
+  it('Prerequisites reports ready tools and their versions without installing or starting anything', async () => {
+    await activateHarness(context)
+    clearNotices()
+    edges.preflight.mockResolvedValueOnce([
+      { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+      { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+      { name: 'pnpm', ok: true, version: '12.30.1', summary: 'pnpm 12.30.1' },
+    ])
+
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+    expect(recorder.infos).toContain(
+      'DeepSeek Harness prerequisites are ready. v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1; npm 12.2.2; pnpm 12.30.1.',
+    )
+    expect(recorder.warnings).toEqual([])
+    expect(recorder.clipboard).toEqual([])
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    const row = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(row.label).toBe('Prerequisites')
+    expect(row.description).toBe('Node v26.15.1 \u00b7 npm 12.2.2 \u00b7 pnpm 12.30.1')
+    expect(row.iconPath.id).toBe('pass-filled')
+    expect(row.iconPath.color.id).toBe('testing.iconPassed')
+    expect(String(row.tooltip.value)).toContain('Prerequisites ready')
+    expect(String(row.tooltip.value)).toContain('Node v26.15.1 \u00b7 npm 12.2.2 \u00b7 pnpm 12.30.1')
+  })
+
+  it('Prerequisites names missing tools, offers only runnable copy commands first, and opens Node downloads on request', async () => {
+    await activateHarness(context)
+    clearNotices()
+    const nodeCommand = 'winget install --id OpenJS.NodeJS.LTS --exact'
+    const missing = [
+      { name: 'node', ok: false, summary: 'no Node.js found on PATH', fix: 'Install Node.js from https://nodejs.org/en/download, or run winget.', command: nodeCommand },
+      { name: 'npm', ok: false, summary: 'npm did not answer "npm --version"', fix: 'npm ships with official Node.js installers, so installing Node.js first supplies both. Restart the editor afterwards.' },
+      { name: 'pnpm', ok: false, summary: 'no pnpm found on PATH', fix: 'pnpm is separate; after npm works run npm install -g pnpm@latest.', command: 'npm install -g pnpm@latest' },
+    ]
+    edges.preflight.mockResolvedValueOnce(missing)
+    recorder.warningReply = `Copy: ${nodeCommand}`
+
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+
+    const warning = recorder.warnings.at(-1)
+    expect(warning.message).toContain('DeepSeek Harness prerequisites need attention. no Node.js found on PATH.')
+    expect(warning.message).toContain('npm did not answer')
+    expect(warning.message).toContain('pnpm is separate')
+    // The pnpm command is not offered until npm can run it.
+    expect(warning.items).toEqual([`Copy: ${nodeCommand}`, 'Open Node.js Downloads', 'Show Log'])
+    expect(recorder.clipboard).toEqual([nodeCommand])
+    expect(recorder.infos.at(-1)).toMatch(/^Copied: winget install .* Run it in your own terminal, then check again\./)
+    expect(edges.runtime).not.toHaveBeenCalled()
+    expect(edges.started).not.toHaveBeenCalled()
+    const attention = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(attention.description).toBe('missing Node.js, npm, pnpm')
+    expect(attention.iconPath.id).toBe('warning')
+    expect(attention.iconPath.color.id).toBe('list.warningForeground')
+
+    clearNotices()
+    edges.preflight.mockResolvedValueOnce(missing)
+    recorder.warningReply = 'Open Node.js Downloads'
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+    expect(recorder.openedExternal).toEqual(['https://nodejs.org/en/download'])
+  })
+
+  it('Prerequisites re-probes, offers pnpm separately when only pnpm is missing, and reports recovery', async () => {
+    await activateHarness(context)
+    clearNotices()
+    const pnpmCommand = 'npm install -g pnpm@latest'
+    edges.preflight
+      .mockResolvedValueOnce([
+        { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+        { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+        { name: 'pnpm', ok: false, summary: 'no pnpm found on PATH', fix: 'pnpm is a separate package manager and is not installed with Node.js.', command: pnpmCommand },
+      ])
+      .mockResolvedValueOnce([
+        { name: 'node', ok: true, version: 'v26.15.1', summary: 'v26.15.1 at C:\\nodejs\\node.exe, while the certified harness asks ^24.22.3 || >=26.13.1' },
+        { name: 'npm', ok: true, version: '12.2.2', summary: 'npm 12.2.2' },
+        { name: 'pnpm', ok: true, version: '12.30.1', summary: 'pnpm 12.30.1' },
+      ])
+    recorder.warningReply = `Copy: ${pnpmCommand}`
+
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+    const warning = recorder.warnings.at(-1)
+    expect(warning.message).toContain('prerequisites need attention. Available: v26.15.1')
+    expect(warning.items).toEqual([`Copy: ${pnpmCommand}`, 'Show Log'])
+    expect(recorder.clipboard).toEqual([pnpmCommand])
+    let row = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(row.description).toBe('missing pnpm')
+    expect(row.iconPath.id).toBe('warning')
+
+    clearNotices()
+    await runCommand('vllm-copilot.harness.checkPrerequisites')
+    expect(edges.preflight).toHaveBeenCalledTimes(1)
+    expect(recorder.infos.some((message) => message.includes('prerequisites are ready') && message.includes('pnpm 12.30.1'))).toBe(true)
+    expect(recorder.warnings).toEqual([])
+    row = recorder.treeProvider.getChildren().find((item) => item.command?.command === 'vllm-copilot.harness.checkPrerequisites')
+    expect(row.description).toBe('Node v26.15.1 \u00b7 npm 12.2.2 \u00b7 pnpm 12.30.1')
+    expect(row.iconPath.id).toBe('pass-filled')
   })
 
   it('ignores a window that merely lost focus', async () => {
@@ -1389,7 +1594,7 @@ describe('openInBrowser and optional autoStart', () => {
 })
 
 describe('manifest commandPalette gating (dormant until installed)', () => {
-  it('exposes only Install or Update Harness in the Command Palette before the harness is installed', () => {
+  it('offers only Install or Update Harness and Prerequisites in the Command Palette before installation', () => {
     const pkg = JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8'))
     const harnessCmds = pkg.contributes.commands
       .map((entry) => entry.command)
@@ -1397,15 +1602,19 @@ describe('manifest commandPalette gating (dormant until installed)', () => {
     const paletteById = new Map(
       pkg.contributes.menus.commandPalette.map((entry) => [entry.command, entry.when]),
     )
-    // Every harness command other than Install/Update must carry an explicit
-    // palette gate (installed, running, or false) so a user who never installed
-    // the harness is not greeted by a wall of harness commands in Ctrl+Shift+P.
+    // The two pre-install doors are deliberate: one installs, the other only
+    // reads the machine. Every other harness command carries an explicit gate
+    // so a user who never installed the harness is not greeted by a wall of
+    // harness commands in Ctrl+Shift+P.
+    const preinstall = new Set(['vllm-copilot.harness.installOrUpdate', 'vllm-copilot.harness.checkPrerequisites'])
     const ungated = harnessCmds.filter((id) => {
-      if (id === 'vllm-copilot.harness.installOrUpdate') return false
+      if (preinstall.has(id)) return false
       const when = paletteById.get(id)
       return !when || (when !== 'false' && !when.includes('vllm-copilot.harness.installed') && !when.includes('vllm-copilot.harness.running')) || when === '!vllm-copilot.harness.running'
     })
     expect(ungated).toEqual([])
+    expect(paletteById.has('vllm-copilot.harness.checkPrerequisites')).toBe(true)
+    expect(paletteById.get('vllm-copilot.harness.checkPrerequisites')).toBeUndefined()
     expect(paletteById.get('vllm-copilot.harness.start')).toBe('false')
     expect(paletteById.get('vllm-copilot.harness.openNewView')).toBe('false')
     expect(paletteById.get('vllm-copilot.harness.openSettings')).toBe('false')

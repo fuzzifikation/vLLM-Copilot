@@ -24,7 +24,7 @@ import { createUninstallHarness } from './uninstall.js'
 import { readBridgeSettings } from './settings.js'
 import { harnessBundledPersonalitiesDir, resolveHarnessPersonality } from './harnessPersonalities.js'
 import { drainActiveRequests, isProcessAlive } from './ingest.js'
-import { runPreflight, type PrereqCheck } from './preflight.js'
+import { NODE_DOWNLOADS_URL, runPreflight, type PrereqCheck } from './preflight.js'
 import { registryAdmission } from './snapshot.js'
 import { getConfig, resolveWorkspaceRelativePath } from '../state/config.js'
 import { registerHarnessPromptCommands, syncCaptureMarker } from './promptCommands.js'
@@ -34,7 +34,7 @@ import { getExternalPeaks, getLatestExternalRequest, recordExternalRequests, res
 import { foldRequestPeak, measureRequest } from '../../core/usage/speed.js'
 import { fmtCount, fmtTokPerSec } from '../ui/dashboard.js'
 import { buildRequestHover, requestIcon } from '../ui/requestHover.js'
-import { HarnessTreeProvider } from '../ui/harnessView.js'
+import { HarnessTreeProvider, type PrerequisiteSidebarState } from '../ui/harnessView.js'
 
 const RESTART_DEBOUNCE_MS = 1500
 /** Deactivate must not hold the extension host hostage, unlike a deliberate restart. */
@@ -612,9 +612,19 @@ export async function activateHarness(
   status.command = 'vllm-copilot.harness.open'
   context.subscriptions.push(status)
 
-  // The sidebar section is this extension's own entry point: the pitch until the
-  // runtime exists, the harness's command rows from then on.
-  const harnessTree = new HarnessTreeProvider(context.extension, isInstalled, () => bridge.supervisor.running, describeUpdateRow)
+  // The sidebar section is this extension's own entry point: the install and
+  // prerequisite rows until the runtime exists, the harness command rows from then on.
+  let prerequisiteStatus: PrerequisiteSidebarState = { kind: 'unchecked' }
+  let prerequisiteProbe: Promise<PrereqCheck[]> | undefined
+  let preflightChecks: Promise<PrereqCheck[]> | undefined
+  const harnessTree = new HarnessTreeProvider(
+    context.extension,
+    isInstalled,
+    () => bridge.supervisor.running,
+    describeUpdateRow,
+    () => prerequisiteStatus,
+    () => ensurePrerequisiteStatus(),
+  )
   context.subscriptions.push(
     harnessTree,
     vscode.window.createTreeView('vllm-copilot.harness', { treeDataProvider: harnessTree }),
@@ -1116,18 +1126,59 @@ export async function activateHarness(
   sweepNow()
 
   /**
-   * Machine prerequisites, asked once per window. The extension host's PATH is
-   * frozen when the editor launches, so a fix performed mid-session is
-   * invisible until a restart anyway: caching the first answer cannot go
-   * stale, and no start pays for the probes twice.
+   * Machine prerequisites. Lifecycle gates share the first answer so one start
+   * does not pay for the probes twice; the explicit check passes `refresh` to
+   * replace that memo, as a tool installed while the window stayed open may be
+   * visible immediately even though a new Node directory still needs a restart.
    */
-  let preflightChecks: Promise<PrereqCheck[]> | undefined
-  async function missingPrereqs(): Promise<PrereqCheck[]> {
-    preflightChecks ??= runPreflight(path.join(context.extensionPath, 'dsh')).then((checks) => {
+  const prereqNames: Record<PrereqCheck['name'], string> = { node: 'Node.js', npm: 'npm', pnpm: 'pnpm' }
+  function prerequisiteSidebarState(checks: PrereqCheck[]): PrerequisiteSidebarState {
+    if (checks.length === 0) return { kind: 'unchecked' }
+    const missing = checks.filter((check) => !check.ok)
+    if (missing.length) return { kind: 'attention', missing: missing.map((check) => prereqNames[check.name]).join(', ') }
+    const versions = checks.map((check) => check.version ? `${check.name === 'node' ? 'Node' : check.name} ${check.version}` : check.summary)
+    return { kind: 'ready', versions: versions.join(' \u00b7 ') }
+  }
+  async function readPrereqs(refresh = false): Promise<PrereqCheck[]> {
+    if (refresh || !preflightChecks) preflightChecks = runPreflight(path.join(context.extensionPath, 'dsh')).then((checks) => {
       for (const check of checks) (check.ok ? logger.info : logger.warn)(`prerequisite ${check.name}: ${check.summary}`)
+      prerequisiteStatus = prerequisiteSidebarState(checks)
+      harnessTree.refresh()
       return checks
     })
-    return (await preflightChecks).filter((check) => !check.ok)
+    return preflightChecks
+  }
+  async function missingPrereqs(): Promise<PrereqCheck[]> {
+    return (await readPrereqs()).filter((check) => !check.ok)
+  }
+
+  /** One fresh probe at a time, whether triggered by the sidebar render or a click. */
+  function startPrerequisiteProbe(): Promise<PrereqCheck[]> {
+    prerequisiteStatus = { kind: 'checking' }
+    if (!prerequisiteProbe) prerequisiteProbe = readPrereqs(true).finally(() => { prerequisiteProbe = undefined })
+    return prerequisiteProbe
+  }
+
+  /** First render of the section checks in the background; later renders reuse the result until clicked. */
+  function ensurePrerequisiteStatus(): void {
+    if (prerequisiteStatus.kind !== 'unchecked' || prerequisiteProbe) return
+    void startPrerequisiteProbe().catch((err: Error) => {
+      logger.warn(`prerequisite probe failed: ${err.message}`)
+      prerequisiteStatus = { kind: 'attention', missing: 'probe failed' }
+      harnessTree.refresh()
+    })
+  }
+
+  /** One copy button per distinct command, and no pnpm installer until npm can run it. */
+  function copyablePrereqFixes(checks: PrereqCheck[]): PrereqCheck[] {
+    const npmWorks = !checks.some((check) => check.name === 'npm' && !check.ok)
+    const seen = new Set<string>()
+    return checks.filter((check) => {
+      if (!check.command || seen.has(check.command)) return false
+      if (check.name === 'pnpm' && !npmWorks) return false
+      seen.add(check.command)
+      return true
+    })
   }
 
   /**
@@ -1140,7 +1191,7 @@ export async function activateHarness(
    */
   function announceMissingPrereqs(missing: PrereqCheck[], verb: string): void {
     const sentences = missing.map((check) => `${check.summary}. ${check.fix ?? ''}`.trim()).join(' ')
-    const copyables = missing.filter((check) => check.command)
+    const copyables = copyablePrereqFixes(missing)
     const copyLabel = (check: PrereqCheck): string => `Copy: ${check.command}`
     void vscode.window
       .showErrorMessage(`The DeepSeek Harness cannot ${verb} on this machine: ${sentences}`, ...copyables.map(copyLabel), 'Show Log')
@@ -1149,6 +1200,71 @@ export async function activateHarness(
         const picked = copyables.find((check) => copyLabel(check) === choice)
         if (picked?.command) void vscode.env.clipboard.writeText(picked.command)
       })
+  }
+
+  /**
+   * Explicit, read-only machine check. Unlike the lifecycle gates this always
+   * re-probes: the user may have installed a tool since the last start, and an
+   * npm-global pnpm can become visible without the editor restart that a new
+   * Node installation still requires. Commands are only offered for copying;
+   * this function never runs an installer.
+   */
+  async function checkPrerequisites(): Promise<void> {
+    prerequisiteStatus = { kind: 'checking' }
+    harnessTree.refresh()
+    let checks: PrereqCheck[]
+    try {
+      checks = await startPrerequisiteProbe()
+    } catch (err) {
+      const message = (err as Error).message
+      prerequisiteStatus = { kind: 'attention', missing: 'probe failed' }
+      harnessTree.refresh()
+      logger.warn(`prerequisite check failed: ${message}`)
+      void vscode.window.showErrorMessage(`DeepSeek Harness prerequisite check failed: ${message}`, 'Show Log').then((choice) => {
+        if (choice === 'Show Log') output?.show()
+      })
+      return
+    }
+    const missing = checks.filter((check) => !check.ok)
+    if (missing.length === 0) {
+      void vscode.window.showInformationMessage(
+        `DeepSeek Harness prerequisites are ready. ${checks.map((check) => check.summary).join('; ')}.`,
+      )
+      return
+    }
+    const available = checks.filter((check) => check.ok)
+    const sentences = missing.map((check) => `${check.summary}. ${check.fix ?? ''}`.trim()).join(' ')
+    const copyables = copyablePrereqFixes(checks)
+    const copyLabel = (check: PrereqCheck): string => `Copy: ${check.command}`
+    const openDownloads = 'Open Node.js Downloads'
+    const buttons = [
+      ...copyables.map(copyLabel),
+      ...(missing.some((check) => check.name === 'node' || check.name === 'npm') ? [openDownloads] : []),
+      'Show Log',
+    ]
+    const message =
+      'DeepSeek Harness prerequisites need attention. ' +
+      (available.length ? `Available: ${available.map((check) => check.summary).join('; ')}. ` : '') +
+      sentences
+    const choice = await vscode.window.showWarningMessage(message, ...buttons)
+    if (choice === openDownloads) {
+      await vscode.env.openExternal(vscode.Uri.parse(NODE_DOWNLOADS_URL))
+      return
+    }
+    if (choice === 'Show Log') {
+      output?.show()
+      return
+    }
+    const picked = copyables.find((check) => copyLabel(check) === choice)
+    if (!picked?.command) return
+    try {
+      await vscode.env.clipboard.writeText(picked.command)
+      void vscode.window.showInformationMessage(
+        `Copied: ${picked.command}. Run it in your own terminal, then check again. Restart the editor if the tool is still not found.`,
+      )
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Could not copy the command: ${(err as Error).message}. Copy it from this message: ${picked.command}`)
+    }
   }
 
   /**
@@ -1947,6 +2063,9 @@ export async function activateHarness(
     }),
     vscode.commands.registerCommand('vllm-copilot.harness.installOrUpdate', async () => {
       await installOrUpdateHarness()
+    }),
+    vscode.commands.registerCommand('vllm-copilot.harness.checkPrerequisites', async () => {
+      await checkPrerequisites()
     }),
     // Reachable before any install as well: the page is the honest answer to
     // "what am I about to install", and the search-off ruling belongs in it.

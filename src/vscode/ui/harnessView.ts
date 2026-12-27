@@ -4,8 +4,10 @@ import * as vscode from 'vscode';
  * The "DeepSeek Harness (Optional)" sidebar section: the entry point to the
  * harness that ships inside vLLM-Copilot.
  *
- * Not installed, the section shows the pitch, the install action, and the
- * pre-install prompt controls. Installed, the top level shows only the
+ * Not installed, the section shows three rows: Install, Prerequisites,
+ * and First Steps. The prerequisites row is clickable in every state and turns
+ * into a green checked summary with detected versions when all tools answer,
+ * or a warning naming the missing tools. Installed, the top level shows the
  * state-relevant daily actions (stopped: Open + Start; running: Open, Another
  * View, Restart, Stop) followed by three collapsible groups so the sidebar
  * stays compact while keeping every contributed `vllm-copilot.harness.*`
@@ -45,6 +47,7 @@ const BOTTOM_TOP_IDS = [
   'vllm-copilot.harness.addCopilotModels',
 ] as const;
 
+const CHECK_PREREQUISITES_ID = 'vllm-copilot.harness.checkPrerequisites';
 const ALL_TOP_IDS = new Set<string>([...STOPPED_TOP_IDS, ...RUNNING_TOP_IDS, ...BOTTOM_TOP_IDS]);
 
 interface GroupSpec {
@@ -76,6 +79,7 @@ const GROUPS: readonly GroupSpec[] = [
     label: 'Diagnostics',
     icon: 'pulse',
     commands: [
+      CHECK_PREREQUISITES_ID,
       'vllm-copilot.harness.showLogs',
       'vllm-copilot.harness.report',
       'vllm-copilot.harness.sweepStaleTabs',
@@ -124,12 +128,6 @@ const SIDEBAR_META: Record<string, { label?: string; description?: string; icon:
   'vllm-copilot.harness.uninstall': { label: 'Uninstall', icon: 'trash' },
 };
 
-const PITCH = [
-  'The DeepSeek Harness is an agent that works in its own window tab - inside VS Code or VSCodium - on the models you configured here.',
-  'Your modes and parameters come along, the harness carries its own session-wide personality (Set Harness Personality…), and its usage lands in the same dashboard totals.',
-  'It needs no Copilot. Your own servers do the thinking.',
-].join('\n\n');
-
 /**
  * What the install row promises: a probe, then one download. The probe names the
  * tools it needs and no version of them, so this sentence names no version
@@ -138,12 +136,20 @@ const PITCH = [
  * drifted out of the gate would get caught still promising something.
  */
 const INSTALL_TOOLTIP =
-  'Checks that a model is configured and that Node.js, npm and pnpm are available, then downloads the DeepSeek Harness once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
+  'DeepSeek Harness is an optional assistant that works on your files in its own editor tab, using the model servers you configured in vLLM-Copilot. ' +
+  'Installing checks that a model is configured and that Node.js, npm and pnpm are available, then downloads it once into vLLM-Copilot\u2019s own directory. A few minutes the first time; later starts take seconds.';
 
 interface ManifestCommand {
   id: string;
   title: string;
 }
+
+/** What the prerequisites row shows between explicit checks. */
+export type PrerequisiteSidebarState =
+  | { kind: 'unchecked' }
+  | { kind: 'checking' }
+  | { kind: 'ready'; versions: string }
+  | { kind: 'attention'; missing: string };
 
 export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<vscode.TreeItem | undefined>();
@@ -158,12 +164,19 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
    * @param describeUpdate the description for the Install or Update row: what dsh
    * version is on disk against what this build certifies. Undefined when nothing is
    * installed, where the row is an install and has nothing to compare.
+   * @param readPrerequisiteState the latest sidebar probe's outcome. It starts
+   * unchecked, and the provider asks its owner to start one background probe
+   * when the tree first renders.
+   * @param onPrerequisiteView called when the tree renders; the owner starts one
+   * background probe on the first unchecked render, never on every refresh.
    */
   constructor(
     private readonly extension: vscode.Extension<unknown>,
     private readonly isInstalled: () => boolean,
     private readonly isRunning: () => boolean = () => false,
     private readonly describeUpdate: () => string | undefined = () => undefined,
+    private readonly readPrerequisiteState: () => PrerequisiteSidebarState = () => ({ kind: 'unchecked' }),
+    private readonly onPrerequisiteView: () => void = () => {},
   ) {
     // The feedback row sits among the harness rows, but an external link needs
     // env.openExternal and no shipped workbench command promises that for an
@@ -212,7 +225,35 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     return byId;
   }
 
+  /** The one clickable prerequisites row: neutral, checking, green when ready, or actionable when incomplete. */
+  private buildPrerequisiteItem(): vscode.TreeItem {
+    const state = this.readPrerequisiteState();
+    const row = new vscode.TreeItem('Prerequisites', vscode.TreeItemCollapsibleState.None);
+    row.id = 'harness:prerequisites';
+    row.command = { command: CHECK_PREREQUISITES_ID, title: 'Prerequisites' };
+    let tooltip: string;
+    if (state.kind === 'ready') {
+      row.description = state.versions;
+      row.iconPath = new vscode.ThemeIcon('pass-filled', new vscode.ThemeColor('testing.iconPassed'));
+      tooltip = `**Prerequisites ready**\n\n${state.versions}\n\nClick to check again. Nothing is installed or started by this check.`;
+    } else if (state.kind === 'attention') {
+      row.description = `missing ${state.missing}`;
+      row.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('list.warningForeground'));
+      tooltip = `**Missing: ${state.missing}**\n\nClick for installation instructions. vLLM-Copilot only copies a command; you run it yourself.`;
+    } else if (state.kind === 'checking') {
+      row.description = 'checking\u2026';
+      row.iconPath = new vscode.ThemeIcon('sync~spin');
+      tooltip = 'Checking Node.js, npm and pnpm on this machine.';
+    } else {
+      row.iconPath = new vscode.ThemeIcon('checklist');
+      tooltip = 'Check whether Node.js, npm and pnpm are available. Reads versions only; installs and starts nothing.';
+    }
+    row.tooltip = new vscode.MarkdownString(tooltip);
+    return row;
+  }
+
   private buildActionItem(entry: ManifestCommand): vscode.TreeItem {
+    if (entry.id === CHECK_PREREQUISITES_ID) return this.buildPrerequisiteItem();
     const meta = SIDEBAR_META[entry.id];
     const row = new vscode.TreeItem(meta?.label ?? entry.title, vscode.TreeItemCollapsibleState.None);
     if (meta?.description) row.description = meta.description;
@@ -233,6 +274,7 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
   }
 
   getChildren(element?: vscode.TreeItem): vscode.TreeItem[] {
+    this.onPrerequisiteView();
     if (element) {
       const group = GROUPS.find((g) => g.id === element.id);
       if (!group || !this.isInstalled()) return [];
@@ -254,13 +296,6 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
     }
 
     if (!this.isInstalled()) {
-      const pitch = new vscode.TreeItem(
-        'Run an agent on your own models',
-        vscode.TreeItemCollapsibleState.None
-      );
-      pitch.iconPath = new vscode.ThemeIcon('rocket');
-      pitch.tooltip = new vscode.MarkdownString(PITCH);
-
       const install = new vscode.TreeItem(
         'Install DeepSeek Harness\u2026',
         vscode.TreeItemCollapsibleState.None
@@ -268,34 +303,16 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       install.iconPath = new vscode.ThemeIcon('cloud-download');
       install.tooltip = new vscode.MarkdownString(INSTALL_TOOLTIP);
       install.command = { command: 'vllm-copilot.harness.installOrUpdate', title: 'Install or Update Harness\u2026' };
-      // The prompt controls answer before any install: a personality file is
-      // just a file, and recording is just a setting until the harness exists
-      // to write it into. They surface here so the session-prompt story is
-      // findable before the runtime is, without starting or installing work.
-      const promptRows: vscode.TreeItem[] = [
-        ['vllm-copilot.harness.setPersonality', 'Set Harness Personality\u2026', 'person', 'Choose the session-wide harness personality: Default (upstream prompt untouched), one of the four bundled voices, or one of your own persona template files (a find/replace rules file stays supported as a dormant vllmc-only escape hatch). Voices and persona templates apply natively across every provider in the harness. Works before install.'],
-        ['vllm-copilot.harness.toggleRecording', 'Toggle Harness Prompt Recording', 'record', 'Turn harness system-prompt recording on or off. Recordings stay on this machine; a running harness starts or stops recording with its next request, and OFF drops queued, not-yet-committed writes on the spot.'],
-        ['vllm-copilot.harness.openRecording', 'Open Harness Recording', 'output', 'Open the newest prompt recording the harness wrote (nothing exists before a recording session).'],
-      ].map(([command, label, icon, tooltip]) => {
-        const row = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
-        row.iconPath = new vscode.ThemeIcon(icon);
-        row.tooltip = new vscode.MarkdownString(tooltip);
-        row.command = { command, title: label };
-        return row;
-      });
       // The same page the installed sidebar offers, reachable before anything is
       // installed: it answers "what am I about to install" honestly, including
       // that web search stays off by design until the user turns it on.
-      const firstStepsRow = (): vscode.TreeItem => {
-        const row = new vscode.TreeItem('First Steps…', vscode.TreeItemCollapsibleState.None);
-        row.iconPath = new vscode.ThemeIcon('rocket');
-        row.tooltip = new vscode.MarkdownString(
-          'What the harness is and where its privacy switches live, including how to turn web search on when you want it. Opens a Markdown page; installs nothing and starts nothing.',
-        );
-        row.command = { command: 'vllm-copilot.harness.firstSteps', title: 'Show Harness First Steps' };
-        return row;
-      };
-      return [pitch, install, firstStepsRow(), ...promptRows];
+      const firstSteps = new vscode.TreeItem('First Steps…', vscode.TreeItemCollapsibleState.None);
+      firstSteps.iconPath = new vscode.ThemeIcon('rocket');
+      firstSteps.tooltip = new vscode.MarkdownString(
+        'What the harness is and where its privacy switches live, including how to turn web search on when you want it. Opens a Markdown page; installs nothing and starts nothing.',
+      );
+      firstSteps.command = { command: 'vllm-copilot.harness.firstSteps', title: 'Show Harness First Steps' };
+      return [install, this.buildPrerequisiteItem(), firstSteps];
     }
 
     const byId = this.readManifestCommands();
@@ -309,6 +326,19 @@ export class HarnessTreeProvider implements vscode.TreeDataProvider<vscode.TreeI
       const item = new vscode.TreeItem(group.label, vscode.TreeItemCollapsibleState.Collapsed);
       item.id = group.id;
       item.iconPath = new vscode.ThemeIcon(group.icon);
+      if (group.id === 'harness:group:diagnostics') {
+        const prerequisites = this.readPrerequisiteState();
+        if (prerequisites.kind === 'attention') {
+          // Installed, the row lives inside this collapsed group. Put the
+          // warning on the heading too, so a missing tool is still visible
+          // without expanding Diagnostics or pressing anything.
+          item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('list.warningForeground'));
+          item.description = `prerequisites: missing ${prerequisites.missing}`;
+          item.tooltip = new vscode.MarkdownString(
+            `**Prerequisites need attention:** missing ${prerequisites.missing}. Expand Diagnostics and click Prerequisites for installation guidance.`,
+          );
+        }
+      }
       return item;
     });
 

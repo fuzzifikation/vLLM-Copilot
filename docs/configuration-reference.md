@@ -610,7 +610,7 @@ The maintenance tools carry the **vLLM-Copilot: Utilities** category, `Diagnose 
 
 ### DeepSeek Harness commands
 
-Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` command prefix. The table follows the installed sidebar section: the daily rows on top (running state), then the **Prompts**, **Diagnostics**, and **Maintenance** groups, then the row pinned at the bottom. Before an install the same section offers **Install DeepSeek Harness…**, **First Steps…**, and the three prompt controls.
+Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` command prefix. The table follows the installed sidebar section: the daily rows on top (running state), then the **Prompts**, **Diagnostics**, and **Maintenance** groups, then the row pinned at the bottom. Before an install the sidebar offers **Install DeepSeek Harness…**, the live **Prerequisites** row, and **First Steps…**, while the Command Palette offers **Install or Update Harness…** and **Prerequisites**.
 
 | Command | Command id | Placement |
 |---|---|---|
@@ -621,13 +621,14 @@ Palette category **DeepSeek Harness**, all under the `vllm-copilot.harness.` com
 | **Stop Harness** | `vllm-copilot.harness.stop` | Top row while running |
 | **Start Harness** | `vllm-copilot.harness.start` | Top row while stopped, in place of Restart and Stop; sidebar only |
 | **Show Harness First Steps** | `vllm-copilot.harness.firstSteps` | Last top row, running and stopped; the `web_search` answer sends the model's user here |
+| **Prerequisites** | `vllm-copilot.harness.checkPrerequisites` | Top-level sidebar row before install; first row of the **Diagnostics** group after install; always available in the palette. The first render starts one read-only probe; clicking always re-probes. Shows versions when ready, missing tools when not, and copyable install guidance on click |
 | **Set Harness Personality…** | `vllm-copilot.harness.setPersonality` | **Prompts** group |
 | **Toggle Harness Prompt Recording** | `vllm-copilot.harness.toggleRecording` | **Prompts** group |
 | **Open Harness Recording** | `vllm-copilot.harness.openRecording` | **Prompts** group |
 | **Show Harness Logs** | `vllm-copilot.harness.showLogs` | **Diagnostics** group |
 | **Show Harness Status** | `vllm-copilot.harness.report` | **Diagnostics** group |
 | **Close Stale Harness Browser Tabs** | `vllm-copilot.harness.sweepStaleTabs` | **Diagnostics** group; sidebar only |
-| **Install or Update Harness…** | `vllm-copilot.harness.installOrUpdate` | **Maintenance** group; the only harness command the palette shows before an install |
+| **Install or Update Harness…** | `vllm-copilot.harness.installOrUpdate` | **Maintenance** group; always available in the palette |
 | **Open Harness Settings** | `vllm-copilot.harness.openSettings` | **Maintenance** group; sidebar only |
 | **Clean Sessions…** | `vllm-copilot.harness.cleanSessions` | **Maintenance** group |
 | **Uninstall Harness** | `vllm-copilot.harness.uninstall` | **Maintenance** group, last |

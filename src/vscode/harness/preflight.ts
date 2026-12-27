@@ -40,6 +40,8 @@ const execFileAsync = promisify(execFile)
 export interface PrereqCheck {
   name: 'node' | 'npm' | 'pnpm'
   ok: boolean
+  /** The detected version banner when ok; absent on a failed probe. */
+  version?: string
   /** One honest line: the version found, or the tool that is not there. */
   summary: string
   /** What the human must do, including the editor restart the fix implies. Absent when ok. */
@@ -51,6 +53,26 @@ export interface PrereqCheck {
    * command in the clipboard's reach instead of reaching for the shell.
    */
   command?: string
+}
+
+export const NODE_DOWNLOADS_URL = 'https://nodejs.org/en/download';
+
+/** What installing Node.js means on this platform, for a human reading the check. */
+export function nodeInstallHint(platform: NodeJS.Platform = process.platform): Pick<PrereqCheck, 'fix' | 'command'> {
+  const tail =
+    'Official Node.js distributions include npm. VS Code\u2019s own runtime cannot run the harness; ' +
+    'vLLM-Copilot launches dsh with the node from your PATH, so restart the editor after installing.';
+  if (platform === 'win32') {
+    const command = 'winget install --id OpenJS.NodeJS.LTS --exact';
+    return { command, fix: `Install Node.js from ${NODE_DOWNLOADS_URL}, or run "${command}" in PowerShell. ${tail}` };
+  }
+  if (platform === 'darwin') {
+    const command = 'brew install node';
+    return { command, fix: `Install Node.js from ${NODE_DOWNLOADS_URL}, or run "${command}" with Homebrew. ${tail}` };
+  }
+  return {
+    fix: `Install Node.js from ${NODE_DOWNLOADS_URL} or through your system\u2019s package manager, then restart the editor. ${tail}`,
+  };
 }
 
 /**
@@ -97,9 +119,9 @@ export async function runPreflight(metadataDir: string): Promise<PrereqCheck[]> 
   // "asks", not "needs": the clause states the certified version's own claim so
   // a person can compare it with their machine, and the check passes either way.
   const askNote = asks ? `, while the certified harness asks ${asks}` : ''
-  const nodeFix = `Install Node.js from https://nodejs.org and restart the editor. VS Code's own runtime cannot run the harness; vLLM-Copilot launches dsh with the node from your PATH.`
+  const nodeHint = nodeInstallHint()
   if (!nodePath) {
-    checks.push({ name: 'node', ok: false, summary: 'no Node.js found on PATH', fix: nodeFix })
+    checks.push({ name: 'node', ok: false, summary: 'no Node.js found on PATH', ...nodeHint })
   } else {
     try {
       const { stdout } = await execFileAsync(nodePath, ['--version'], { timeout: 15_000, windowsHide: true })
@@ -109,15 +131,24 @@ export async function runPreflight(metadataDir: string): Promise<PrereqCheck[]> 
           name: 'node',
           ok: false,
           summary: `the node at ${nodePath} answered --version with "${stdout.trim().slice(0, 60)}"`,
-          fix: nodeFix,
+          ...nodeHint,
         })
       } else {
-        checks.push({ name: 'node', ok: true, summary: `${banner} at ${nodePath}${askNote}` })
+        checks.push({ name: 'node', ok: true, version: banner, summary: `${banner} at ${nodePath}${askNote}` })
       }
     } catch (err) {
-      checks.push({ name: 'node', ok: false, summary: `the node at ${nodePath} could not run: ${(err as Error).message}`, fix: nodeFix })
+      checks.push({ name: 'node', ok: false, summary: `the node at ${nodePath} could not run: ${(err as Error).message}`, ...nodeHint })
     }
   }
+  const nodeWorks = checks[0]?.ok === true
+  const npmHint: Pick<PrereqCheck, 'fix' | 'command'> = nodeWorks
+    ? {
+        ...(nodeHint.command ? { command: nodeHint.command } : {}),
+        fix:
+          'Node.js was found but npm did not answer. Reinstall or repair Node.js with its official installer or your Node distribution; ' +
+          'npm ships with Node.js and must be on PATH. Restart the editor afterwards.',
+      }
+    : { fix: 'npm ships with official Node.js installers, so installing Node.js first supplies both. Restart the editor afterwards.' }
   // npm and pnpm are asked whatever the Node verdict was, so one run names every
   // missing tool at once instead of one per attempt.
   try {
@@ -128,15 +159,15 @@ export async function runPreflight(metadataDir: string): Promise<PrereqCheck[]> 
     const version = stdout.trim()
     checks.push(
       version
-        ? { name: 'npm', ok: true, summary: `npm ${version}` }
-        : { name: 'npm', ok: false, summary: 'npm answered "npm --version" with nothing', fix: 'Reinstall Node.js (npm ships with it) and restart the editor.' },
+        ? { name: 'npm', ok: true, version, summary: `npm ${version}` }
+        : { name: 'npm', ok: false, summary: 'npm answered "npm --version" with nothing', ...npmHint },
     )
   } catch {
     checks.push({
       name: 'npm',
       ok: false,
       summary: 'npm did not answer "npm --version"',
-      fix: 'Install Node.js from https://nodejs.org (npm ships with it) and restart the editor. If Node is already installed, its directory must be on PATH.',
+      ...npmHint,
     })
   }
   // pnpm is not a formality we chose: dsh installs every profile plugin by
@@ -150,7 +181,7 @@ export async function runPreflight(metadataDir: string): Promise<PrereqCheck[]> 
     const version = stdout.trim()
     checks.push(
       version
-        ? { name: 'pnpm', ok: true, summary: `pnpm ${version}` }
+        ? { name: 'pnpm', ok: true, version, summary: `pnpm ${version}` }
         : { name: 'pnpm', ok: false, summary: 'pnpm answered "pnpm --version" with nothing', fix: pnpmFix, command: PNPM_COMMAND },
     )
   } catch {
@@ -165,6 +196,8 @@ export async function runPreflight(metadataDir: string): Promise<PrereqCheck[]> 
   return checks
 }
 
-const PNPM_COMMAND = 'npm install -g pnpm'
+const PNPM_COMMAND = 'npm install -g pnpm@latest'
 const pnpmFix =
-  `Install pnpm and restart the editor: "${PNPM_COMMAND}" works on every platform ("corepack enable" also provides it, and a global npm install may need sudo where Node is system-owned). The harness installs its plugins with pnpm; npm cannot do this step.`
+  `pnpm is a separate package manager and is not installed with Node.js. After npm is available, run "${PNPM_COMMAND}" ` +
+  `(or "npx get-pnpm"), then retry this check; restart the editor if pnpm is still not found. A global npm install may need ` +
+  `an administrator terminal where Node.js is system-owned. The harness installs its plugins with pnpm; npm cannot do this step.`

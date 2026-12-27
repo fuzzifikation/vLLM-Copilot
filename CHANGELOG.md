@@ -8,6 +8,7 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 
 - A New Year thank-you page, shown once, linking the three-minute anonymous questionnaire on how you use the extension: [tally.so/r/X5qXLz](https://tally.so/r/X5qXLz).
 - **First Steps**, the harness onboarding page, opens once after a first harness install; the sidebar row and a command reopen it.
+- **DeepSeek Harness: Prerequisites** checks Node.js, npm and pnpm on first view and installs or starts nothing. A missing tool shows as a warning naming it, with copyable install commands on click.
 - `VLLMC_WEB_SEARCH=hide` keeps `web_search` away from the model entirely. Changing it takes an editor relaunch; `guide` stays the default.
 
 ### Changed
@@ -17,6 +18,7 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 - The status-bar pill has its own item id. A pill you had hidden reappears once and can be hidden again.
 - Privacy watches eight egress doors and one baseline, up from five. New: `chat.sessionSync.enabled` (uploads agent session transcripts, the file paths tools touched, and the repo and branch to your GitHub account) and Copilot's OpenTelemetry pair, which a launch-environment variable can arm as well. **Diagnose Connection** prints each watched key's effective value, not a boolean.
 - Harness runs dsh 0.3.0-rc.5.
+- Before installation, the DeepSeek Harness sidebar is three rows: **Install DeepSeek Harness…**, **Prerequisites**, and **First Steps…**.
 
 ### Fixed
 
@@ -34,6 +36,7 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 ### Removed
 
 - Keyless `web_search` engines. Without a key the harness scraped DuckDuckGo's results page and Bing's RSS feed to answer a search; Bing's own terms forbid that use in a production extension, and neither answered well.
+- The harness sidebar's tagline and prompt controls before installation; both belong to an installed harness.
 
 ## v1.40.12
 

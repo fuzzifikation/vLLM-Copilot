@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { parseNodeBanner, runPreflight } from '../../src/vscode/harness/preflight.js'
+import { nodeInstallHint, parseNodeBanner, runPreflight } from '../../src/vscode/harness/preflight.js'
 
 const repo = path.resolve(import.meta.dirname, '..', '..')
 /** The shipped certification: where the quoted Node requirement comes from. */
@@ -53,6 +53,20 @@ describe('what a node banner is', () => {
   })
 })
 
+describe('what installing the missing tools means', () => {
+  it('offers a copyable Node install command on Windows and macOS, and honest platform guidance on Linux', () => {
+    const windows = nodeInstallHint('win32')
+    expect(windows.command).toBe('winget install --id OpenJS.NodeJS.LTS --exact')
+    expect(windows.fix).toMatch(/https:\/\/nodejs\.org\/en\/download.*PowerShell.*Official Node\.js distributions include npm/)
+    const mac = nodeInstallHint('darwin')
+    expect(mac.command).toBe('brew install node')
+    expect(mac.fix).toMatch(/Homebrew.*include npm/)
+    const linux = nodeInstallHint('linux')
+    expect(linux.command).toBeUndefined()
+    expect(linux.fix).toMatch(/https:\/\/nodejs\.org\/en\/download.*package manager.*include npm/)
+  })
+})
+
 describe('the prerequisite probe', () => {
   it('answers node, npm and pnpm without throwing', async () => {
     // Vitest runs on plain node, so the in-process execPath is a legal harness
@@ -67,7 +81,10 @@ describe('the prerequisite probe', () => {
     if (!pnpm.ok) {
       expect(pnpm.fix).toMatch(/pnpm/i)
       // The ask must be copy-able: the human installs it, the bridge only hands over the command.
-      expect(pnpm.command).toBe('npm install -g pnpm')
+      expect(pnpm.command).toBe('npm install -g pnpm@latest')
+      expect(pnpm.fix).toContain('not installed with Node.js')
+      expect(pnpm.fix).toContain('npx get-pnpm')
+      expect(pnpm.fix).not.toContain('corepack')
     }
   }, 60_000)
 

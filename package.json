@@ -284,6 +284,11 @@
         "category": "DeepSeek Harness"
       },
       {
+        "command": "vllm-copilot.harness.checkPrerequisites",
+        "title": "Prerequisites",
+        "category": "DeepSeek Harness"
+      },
+      {
         "command": "vllm-copilot.harness.uninstall",
         "title": "Uninstall Harness",
         "category": "DeepSeek Harness"
@@ -438,6 +443,9 @@
         },
         {
           "command": "vllm-copilot.harness.installOrUpdate"
+        },
+        {
+          "command": "vllm-copilot.harness.checkPrerequisites"
         },
         {
           "command": "vllm-copilot.harness.uninstall",
