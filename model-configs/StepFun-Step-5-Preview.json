@@ -1,6 +1,5 @@
 // Step 5 Preview (StepFun) - Model configuration
 // Source: https://huggingface.co/stepfun-ai/Step-5-Preview
-// Model page: https://www.stepfun.com/step-5-preview
 // Verified 2026-12-27 against the model card, config.json, the tokenizer chat
 // template and the repo file list.
 //
@@ -18,12 +17,13 @@
 // THERE IS NO HONEST EFFORT LADDER HERE, AND THAT IS A PROPERTY OF THE TEMPLATE.
 // When "reasoning_effort" is defined, the template pastes the string straight
 // into the prompt as a line reading "Reasoning: " plus whatever was sent, and it
-// validates nothing: no closed set, no raise, no mapping. The card publishes only
-// that its headline results used the High setting, and names no vocabulary.
+// validates nothing: no closed set, no raise, no mapping. Neither the card nor
+// any shipped config names an effort vocabulary or a default setting, so nothing
+// in the checkpoint says which words it was trained on.
 // Inventing low or medium strings that the checkpoint may not have been trained
 // on would be a guess with a parameter-shaped costume, so this preset ships a
 // single "high" mode that sends no effort at all and leaves thinking at the
-// checkpoint default. If the serving stack you run documents its own effort
+// checkpoint default; the name marks thinking-on, not a vendor tier. If the serving stack you run documents its own effort
 // words, add chat_template_kwargs with reasoning_effort to your own model entry;
 // the template will pass them through verbatim.
 //

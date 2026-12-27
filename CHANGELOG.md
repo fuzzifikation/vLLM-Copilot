@@ -10,6 +10,7 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 - **First Steps**, the harness onboarding page, opens once after a first harness install; the sidebar row and a command reopen it.
 - **DeepSeek Harness: Prerequisites** checks Node.js, npm and pnpm on first view and installs or starts nothing. A missing tool shows as a warning naming it, with copyable install commands on click.
 - `VLLMC_WEB_SEARCH=hide` keeps `web_search` away from the model entirely. Changing it takes an editor relaunch; `guide` stays the default.
+- Nine model presets: **GLM-5.4**, **Ling 3.3-flash** (one file also serves 3.2-flash and 3.2-air), **Mistral 5 Nano** and **Mistral 5 Flash** (published under the repository codename NemoChonk), **Muse Glimmer 1.5**, **Hy4-flash**, **Step 5 Preview**, **Nemotron-3.5 Super-VL**, **Nemotron-Labs Dory** and **Nemotron-Labs Cascade-3**. Every effort ladder, thinking switch and sampling pair comes from the vendor's own card, config and chat template, and presets are served live from GitHub, so these reach you even before this VSIX.
 
 ### Changed
 
@@ -32,6 +33,8 @@ The DeepSeek Harness integration is finished and out of beta: your configured mo
 - Restart retries queued after a failed start are cancelled on Stop and window close.
 - Privacy section hovers are short captions; the detail already lived in the egress picker and the data reports.
 - A shipped dependency's BSD-2-Clause license text now ships; every earlier release carried its code without it.
+- **DeepSeek V4.1 Flash** no longer asks for reasoning tiers the served checkpoint lacks. Its default mode sent `xhigh` and its off mode sent `none`, while the base repository's chat template maps only `low`, `medium`, `high` and `max` and rejects every other value outright; only the two dated refreshes accept the longer names. The ladder is now what all three checkpoints accept, and the default still asks for the same effort it sent before, under a name the server answers. `medium` is left unsent on purpose: it means 62 on the base and 75 on the refreshes.
+- **Hy4-flash** keeps its vision. The bare `Hy4` pattern matched the flash model ids first and declared them text-only, so a model that can see images never received one; the flash line now carries its own preset with the longer pattern.
 
 ### Removed
 
