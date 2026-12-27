@@ -1,7 +1,7 @@
 <!-- updatePage: 1.50.0 -->
 
 <div align="center">
-<img src="new-year-2027.gif" width="640" alt="Happy New Year 2027: gold lettering on a midnight-blue sky with twinkling stars and fireworks">
+<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/new-year-2027.gif" width="640" alt="Happy New Year 2027: gold lettering on a midnight-blue sky with twinkling stars and fireworks">
 </div>
 
 # Thank you, and happy new year wishes vLLM-Copilot v1.50

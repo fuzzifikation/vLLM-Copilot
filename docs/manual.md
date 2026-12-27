@@ -291,9 +291,10 @@ None of these change where our requests go. VS Code registers only its own vendo
 
 ### What this extension sends itself
 
-Those eight doors and the telemetry line are VS Code's own settings, and the **Privacy** sidebar reads exactly them. Three more doors exist, two of them ours, one of them yours, and no sidebar row covers them.
+Those eight doors and the telemetry line are VS Code's own settings, and the **Privacy** sidebar reads exactly them. Four more doors exist, three of them ours, one of them yours, and no sidebar row covers them.
 
 - **Model metadata, and only when you ask.** **Add or Reconfigure Server/Model** and **Auto-Configure Model** look the model up: its id goes to HuggingFace (`/api/models/<id>` and that model's `generation_config.json`), and the preset files for it come from this repository on GitHub. Nothing fetches on a timer, and no prompt, code or file content travels. The id is the payload, so an observer on that network learns which model you run and nothing about what you asked it.
+- **The update notice pulls its banner from GitHub, once per release.** After an update, the extension opens the shipped `resources/update.md` in the editor's own Markdown preview, and that preview fetches the page's banner image from this repository to render it. The request names one fixed public file: no prompt, model id, or file content travels, and on a machine with no route to GitHub the image's alt text shows in its place.
 - **`web_fetch` in a harness session goes where the model points.** `web_search` sends no query, because this extension registers no backend. `web_fetch` is a separate tool and stays live: the model names a URL and your machine retrieves it, over local HTTP. It has no vLLM-Copilot switch, because it is dsh's tool and the model decides the destination.
 - **The GitHub Copilot door is signed in, by you.** **DeepSeek Harness: Add GitHub Copilot Models…** runs GitHub's device sign-in and stores the grant in the harness credential store. Sessions on those models are served by GitHub's Copilot API and billed by your plan, so they leave the machine by design and never appear in the Dashboard totals.
 
