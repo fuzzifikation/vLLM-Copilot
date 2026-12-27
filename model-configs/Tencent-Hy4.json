@@ -9,6 +9,14 @@
 // Hy3 preset, and NOT the same knob set: Hy3 offers no_think/low/high, Hy4's
 // template accepts only high and no_think.
 //
+// THIS FILE'S PATTERN IS THE BARE "Hy4", AND THE FLASH LINE NEEDS ITS OWN FILE:
+// "Hy4-flash" and "Hy4.1-flash" are model_type "hy_v4_flash" and ship a vision
+// encoder, so the request parameters here happen to fit them while
+// imageInput: false does not. "Tencent-Hy4-flash.json" carries the two longer
+// patterns and wins on the longest-match rule; this file stays the full-size
+// text-only checkpoint. Verified 2026-12-27 on the current template: nothing in
+// this file drifted, the split is purely about matching and vision.
+//
 // Chat template parameters (chat_template_kwargs):
 //   - `reasoning_effort`: "high" | "no_think". Template default is "high"; any
 //     other value raises `reasoning_effort error : ..., should be no_think/high`.

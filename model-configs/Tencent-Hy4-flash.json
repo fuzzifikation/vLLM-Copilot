@@ -1,0 +1,81 @@
+// Hy4 flash (Tencent Hunyuan) - Model configuration
+// Sources: https://huggingface.co/tencent/Hy4-flash
+//          https://huggingface.co/tencent/Hy4.1-flash
+// Verified 2026-12-27 against both cards, config.json files,
+// generation_config.json files and chat_template.jinja files.
+//
+// ONE FILE FOR BOTH: Hy4-flash and Hy4.1-flash share model_type
+// "hy_v4_flash", the same 1,048,576-token window, the same thinking control and
+// the same sampling pair. The only config difference is the drafter keys
+// (fuse012 against slot0), which is a server-side concern.
+//
+// WHY THIS FILE EXISTS AT ALL: "Tencent-Hy4.json" carries the bare pattern
+// "Hy4", which has been matching these flash ids since before they shipped and
+// publishing imageInput false on models that carry a vision encoder. Longest
+// pattern wins, so these two longer patterns now route flash ids here and the
+// full-size model keeps its own file. That older header points at this one.
+//
+// VISION IS REAL: config.json ships a vision_config, image_token_id 120120 with
+// the image start and end tokens, a video token set, and
+// processor_class HYV4FlashProcessor. The card says the model natively accepts
+// text and image inputs. Video tokens exist in the config but neither card
+// claims video input, so nothing is claimed here; the schema has no video key.
+//
+// THE EFFORT VOCABULARY IS TWO STRINGS AND NOTHING ELSE. The template accepts
+// exactly "high" and "no_think", defaults to "high", and raises
+// "reasoning_effort error" for anything else. There is NO "low" rung: the
+// third rung that "Tencent-Hy3-config.json" ships was deleted in the v4 line, so
+// copying a low mode across from Hy3 would fail the request.
+//
+// "no_think" is a real off switch, but it still emits an empty thinking pair in
+// the generation prompt, and the template reads assistant reasoning back from
+// "reasoning_content" for turns after the last real user message. With tools in
+// play, "preserved_thinking" defaults to on, which is the behaviour an agent loop
+// needs, so that kwarg is left at its default rather than restated.
+//
+// Sampling: temperature 0.9 and top_p 1.0, stated by both cards and shipped by
+// both generation_config.json files. The same files carry top_k -1, which means
+// off, so it is not sent.
+//
+// Neither card publishes an output-length cap, so the ladder below inherits the
+// head that "Tencent-Hy4.json" uses for the same 1M window: 65,536 output tokens
+// leaves roughly 983K for input.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Hy4.1-flash", "Hy4-flash"],
+  "meta": {
+    "source": "https://huggingface.co/tencent/Hy4-flash",
+    "verified": "2026-12-27",
+    "notes": "hy_v4_flash, natively multimodal (image), 1M context, one file for Hy4-flash and Hy4.1-flash. Effort is exactly high or no_think and the template raises on anything else, so there is no low rung. Card and checkpoint sampling agree at temp 0.9, top_p 1.0. This file takes over from the bare Hy4 pattern, which mislabelled these as text-only."
+  },
+  "config": {
+    "displayName": "Hy4 flash",
+    "family": "hy_v4_flash",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 0.9,
+      "top_p": 1.0
+    },
+    "modelModes": {
+      "high": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "high"
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "no_think"
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

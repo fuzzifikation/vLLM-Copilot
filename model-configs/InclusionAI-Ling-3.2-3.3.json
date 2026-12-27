@@ -1,0 +1,90 @@
+// Ling 3.3-flash / 3.2-flash / 3.2-air (InclusionAI, Ant Group) - Model configuration
+// Sources: https://huggingface.co/inclusionAI/Ling-3.3-flash
+//          https://huggingface.co/inclusionAI/Ling-3.2-flash
+//          https://huggingface.co/inclusionAI/Ling-3.2-air
+// Verified 2026-12-27 against all three cards, config.json files,
+// generation_config.json files and chat_template.jinja files.
+//
+// ONE FILE FOR THREE CHECKPOINTS, AND WHY: all three are model_type
+// "bailing_moe_v3_vl" and their chat templates expose the same controls, their
+// generation_config.json files are identical, so one preset is the truth here.
+// What differs is size and window, which a client-side budget ladder absorbs.
+//
+// NEW LINEAGE, NOT LING-3.1: the 3.0 and 3.1 files stay separate and must not
+// be merged into this one. Those are text-only "bailing_hybrid" checkpoints that
+// hardcode preserved thinking; this generation is multimodal and exposes a real
+// "preserve_thinking" kwarg (see below). Copying a 3.1 note into this file would
+// describe a template that no longer exists.
+//
+// VISION IS REAL: config.json carries image_token_id, video_token_id and the
+// vision start/end quartet plus a full vision_config ("qwen3_moe_vit"), and the
+// template renders picture and video blocks. Ling-3.2-flash sets no
+// pipeline_tag at all, which is metadata sloppiness, not evidence against
+// vision: the config and the template both speak multimodal.
+//
+// DECLARED WINDOWS DIFFER PER CHECKPOINT:
+//   - Ling-3.3-flash: 1,048,576 native (text_config, no scaling applied)
+//   - Ling-3.2-flash: 262,144, and its card says 256K rather than the 1M
+//     headline its README carries
+//   - Ling-3.2-air: 1,048,576 at the top level with a YaRN scaling block whose
+//     original_max_position_embeddings is 262,144
+// A server-reported window outranks any preset number anyway, so the ladder
+// heads at 65,536 output tokens: that fits the 262K checkpoint with room for
+// input and leaves the 1M checkpoints free to use a longer context.
+//
+// THINKING IS A SWITCH, NOT A LADDER: "enable_thinking" is read from the chat
+// template and defaults to true. No Ling generation reads "reasoning_effort" at
+// all (grep of all three templates returns nothing), so "high" and "none" are
+// the entire honest ladder and no effort string is invented here.
+//
+// "preserve_thinking" is a real kwarg in this generation and defaults to true,
+// which keeps earlier reasoning in the history - the right default for an agent
+// loop, so it is left unset rather than restated.
+//
+// Sampling: all three repos ship an identical generation_config.json with
+// temperature 1.0, top_p 0.95 and top_k 20. Ling-3.1-flash ships no such file
+// and had to lean on its card; these checkpoints ship the values themselves.
+//
+// NOTE: "Ling-3.3-flash-dspark" is a speculative draft repository and the
+// substring matches it. It ships no tokenizer and no template, so it is not a
+// chat target; a preset cannot exclude it, because matching is substring only.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Ling-3.3-flash", "Ling-3.2-flash", "Ling-3.2-air"],
+  "meta": {
+    "source": "https://huggingface.co/inclusionAI/Ling-3.3-flash",
+    "verified": "2026-12-27",
+    "notes": "bailing_moe_v3_vl, natively multimodal (image + video). enable_thinking on or off is the whole ladder, no effort string exists. Shipped generation_config: temp 1.0, top_p 0.95, top_k 20. Windows differ per checkpoint (1M, 256K, 1M YaRN)."
+  },
+  "config": {
+    "displayName": "Ling flash (3.2/3.3)",
+    "family": "bailing_moe_v3_vl",
+    "maxOutputTokens": [65536, 32768, 16384],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20
+    },
+    "modelModes": {
+      "high": {
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

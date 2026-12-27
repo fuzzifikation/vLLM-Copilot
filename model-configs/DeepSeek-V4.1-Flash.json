@@ -29,13 +29,25 @@
 // Thinking mode:
 //   V4.1 uses a NUMERIC reasoning budget (integer 1-100), rendered into the
 //   prompt as a "Reasoning Effort: N" prefix on the first turn. Top-level
-//   reasoning_effort takes an int 1-100 or a name. The -1214 chat template
-//   maps minimal=50, low=50, medium=75, high=75, xhigh=75, max=100, and
-//   "none" turns thinking off. The modes below send max (100), xhigh (75)
-//   and none only, so the tiers this family disagrees about never reach
-//   the wire. DeepSeek's own API tiers (tech report Table 2) are max=100,
-//   high=75, low=50, so this preset's "xhigh" is DeepSeek's "high" tier.
-//   TRAP: with no effort set, thinking is ON at the template default, so a
+//   reasoning_effort takes an int 1-100 or a name.
+//
+// RE-CHECKED 2026-12-27 ON ALL THREE TEMPLATES, AND THEY DO NOT AGREE. The dated
+// checkpoints (-1017 and -1214) map none=75, minimal=50, low=50, medium=75,
+// high=75, xhigh=75, max=100. The BASE checkpoint on main maps ONLY low=50,
+// medium=62, high=75 and max=100, and raises "Invalid reasoning effort" for any
+// other value - so the strings "xhigh", "minimal" and even a literal "none" are
+// hard request failures on the repository this preset's pattern matches and its
+// meta.source names. Earlier revisions of this file read only the -1214 template
+// and shipped exactly those three strings, with "xhigh" as the default mode.
+//   "medium" is legal on all three but means 62 on the base and 75 on the dated
+//   pair, so it is not sent either. What every one of these templates accepts is
+//   low, high and max, plus thinking off through "enable_thinking": false. The
+//   modes below stay inside that intersection, so one preset serves every V4.1
+//   Flash checkpoint without a server-side surprise.
+//   DeepSeek's own API tiers (tech report Table 2) are max=100, high=75, low=50,
+//   so the "high" mode below is the 75 tier the earlier "xhigh" mode already sent
+//   on the dated checkpoints: the budget did not move, only the name did.
+//   TRAP: with no effort set, thinking is ON at the template default of 75, so a
 //   request with a small max_tokens spends its budget on the trace and
 //   returns empty content with finish_reason=length. The explicit modes
 //   below always pin the effort, so this cannot happen via the picker.
@@ -51,10 +63,14 @@
 //     full 1M server context. On smaller serve windows pick a shorter length
 //     in the Output Length dropdown - output + input must fit max_model_len.
 //
-// Modes:
-//   - max:    effort 100 - benchmark settings, best accuracy
-//   - xhigh:   effort 75 - DeepSeek's API "high" tier (default)
-//   - none:       thinking off (reasoning_effort "none"), direct answers
+// Modes (every value below is accepted by the base, the -1017 and the -1214
+// chat templates):
+//   - max:   effort 100 - benchmark settings, best accuracy
+//   - high:  effort 75 - DeepSeek's API "high" tier (default, and the template's
+//            own default when no effort is sent at all)
+//   - none:  thinking off through enable_thinking:false, the one off alias all
+//            three templates share. No effort string is sent, because the base
+//            template rejects the string "none" outright
 
 {
   "presetVersion": 1,
@@ -62,7 +78,7 @@
   "meta": {
     "source": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
     "verified": "2026-11-06",
-    "notes": "1M-context multimodal MoE (native vision). Numeric reasoning budget via reasoning_effort (max=100/xhigh=75/none); card sampling temp=1.0, top_p=1.0 (endorsed by the base and -1017 cards). Matches the dated checkpoints -1017 and -1214 by substring; the effort tiers were re-checked against the -1214 chat template on 2026-12-20."
+    "notes": "1M-context multimodal MoE (native vision). Numeric reasoning budget via reasoning_effort: max=100, high=75, thinking off through enable_thinking:false. Card sampling temp=1.0, top_p=1.0. Matches the dated checkpoints -1017 and -1214 by substring; only tiers all three chat templates accept are shipped, because the base repo rejects xhigh, minimal and a literal none."
   },
   "config": {
     "displayName": "DeepSeek V4.1 Flash",
@@ -80,13 +96,15 @@
       "max": {
         "reasoning_effort": "max"
       },
-      "xhigh": {
-        "reasoning_effort": "xhigh"
+      "high": {
+        "reasoning_effort": "high"
       },
       "none": {
-        "reasoning_effort": "none"
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
-    "defaultMode": "xhigh"
+    "defaultMode": "high"
   }
 }

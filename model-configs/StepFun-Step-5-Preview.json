@@ -1,0 +1,74 @@
+// Step 5 Preview (StepFun) - Model configuration
+// Source: https://huggingface.co/stepfun-ai/Step-5-Preview
+// Model page: https://www.stepfun.com/step-5-preview
+// Verified 2026-12-27 against the model card, config.json, the tokenizer chat
+// template and the repo file list.
+//
+// model_type "step5_vl", 600B total / 27B active sparse MoE. The card publishes
+// 1M context and up to 1M output, with input and output sharing the one window;
+// config.json agrees at text_config max_position_embeddings 1,048,576.
+//
+// VISION AND VIDEO ARE BOTH FIRST CLASS: a "perception_encoder" vision tower with
+// image_token_id 128001 sits in config.json, and the card states the model
+// accepts text, images and video.
+//
+// THINKING CANNOT BE TURNED OFF: the template reads no enable_thinking switch, so
+// this preset ships no "none" mode. Any request thinks.
+//
+// THERE IS NO HONEST EFFORT LADDER HERE, AND THAT IS A PROPERTY OF THE TEMPLATE.
+// When "reasoning_effort" is defined, the template pastes the string straight
+// into the prompt as a line reading "Reasoning: " plus whatever was sent, and it
+// validates nothing: no closed set, no raise, no mapping. The card publishes only
+// that its headline results used the High setting, and names no vocabulary.
+// Inventing low or medium strings that the checkpoint may not have been trained
+// on would be a guess with a parameter-shaped costume, so this preset ships a
+// single "high" mode that sends no effort at all and leaves thinking at the
+// checkpoint default. If the serving stack you run documents its own effort
+// words, add chat_template_kwargs with reasoning_effort to your own model entry;
+// the template will pass them through verbatim.
+//
+// NO REPOSITORY-SHIPPED SAMPLING. There is no generation_config.json in this
+// repo, so every value below comes from the card: temperature 1.0, top_p 0.95
+// and top_k 0, where 0 means the top-k filter is off.
+//
+// Historical thinking is preserved by default: the template sets
+// "preserve_thinking" to true when the caller does not pass it and reads
+// assistant reasoning back from "reasoning_content". The kwarg is therefore left
+// at its default rather than restated.
+//
+// NOTE: the -BF16 and -NVFP4 repositories, and NVIDIA's quantized copy, all
+// contain this pattern and share the template. The user model entry keeps its
+// exact server model id.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Step-5-Preview"],
+  "meta": {
+    "source": "https://huggingface.co/stepfun-ai/Step-5-Preview",
+    "verified": "2026-12-27",
+    "notes": "step5_vl, 1M shared input and output window, image and video input, thinking always on. The template pastes reasoning_effort into the prompt unvalidated and the card names no vocabulary, so this preset ships no effort ladder on purpose. Card sampling temp 1.0, top_p 0.95, top_k 0. No generation_config.json exists in the repo."
+  },
+  "config": {
+    "displayName": "Step 5 Preview",
+    "family": "step5_vl",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 0
+    },
+    "modelModes": {
+      // The only honest rung: thinking is always on and no effort string is
+      // documented, so this mode restates nothing and the checkpoint decides.
+      "high": {}
+    },
+    "defaultMode": "high"
+  }
+}

@@ -134,18 +134,20 @@ describe('existing model mode migration', () => {
   });
 
   it('keeps a mode name that would lie about the effort it sends', async () => {
-    // DeepSeek-V4.1-Flash's old "Think-High" asks vLLM for "xhigh" (its "high"
-    // is DeepSeek's 75-tier). The generic rename would publish "high" for a
-    // request that still thinks at xhigh, so the name stays.
+    // The case is user state, not a shipped preset: before 2026-12-27 the
+    // DeepSeek-V4.1-Flash preset itself asked for "xhigh" (DeepSeek's 75 tier on
+    // the dated checkpoints), so installs migrated from it carry a "Think (High)"
+    // mode whose parameters still send "xhigh". The generic rename would publish
+    // "high" for a request that still thinks at xhigh, so the name has to stay.
     const file = 'DeepSeek-V4.1-Flash.json';
     const preset = parsePresetFile(readFileSync(join(import.meta.dirname, '..', 'model-configs', file), 'utf8'), file)!;
-    expect(preset.config.modelModes!.xhigh).toMatchObject({ reasoning_effort: 'xhigh' });
+    const legacyXhigh = { reasoning_effort: 'xhigh' };
     bundled.presets = [preset];
     models = [{
       id: file, server: 'srv', vllmModelId: preset.match[0],
       modelModes: structuredClone({
         'Think (Max)': preset.config.modelModes!.max,
-        'Think (High)': preset.config.modelModes!.xhigh,
+        'Think (High)': legacyXhigh,
         'No Think': preset.config.modelModes!.none,
       }),
       defaultMode: 'Think (High)',
@@ -153,7 +155,7 @@ describe('existing model mode migration', () => {
     await run();
     expect(models[0].modelModes).toEqual({
       max: preset.config.modelModes!.max,
-      'Think (High)': preset.config.modelModes!.xhigh,
+      'Think (High)': legacyXhigh,
       none: preset.config.modelModes!.none,
     });
     expect(models[0].defaultMode).toBe('Think (High)');

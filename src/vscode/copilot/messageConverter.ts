@@ -89,6 +89,14 @@ export function convertMessages(
       }
 
       if (textParts.length > 0 || reasoningParts.length > 0 || toolCalls.length > 0) {
+        // The thinking goes back under `reasoning`, the name current vLLM listens
+        // for. Its request validator renames an inbound `reasoning_content` onto
+        // `reasoning` (vllm/entrypoints/openai/chat_completion/protocol.py:631),
+        // and the renderer then hands the chat template both names, the older one
+        // marked "keep compatibility" (vllm/renderers/chat_utils/chat_message.py:681).
+        // Verified against vLLM main and v0.36.0 on 2026-12-27. A template reading
+        // either name therefore sees the echo, and sending both keys ourselves would
+        // only let the deprecated name win nowhere.
         otherMessages.push({
           role: 'assistant',
           content: textParts.join('\n') || '',

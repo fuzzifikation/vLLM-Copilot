@@ -9,6 +9,12 @@
 // NOTE: The broad "Inkling-2" pattern covers Inkling-2-Mini and Inkling-2-Small.
 // Re-checked 2026-12-20: both repos publish a byte-identical chat_template.jinja
 // (6,868 bytes, sha256 53a9035f32559457...), so Small uses this same effort ladder.
+// Re-checked 2026-12-27 on the same two files: still byte-identical, and the two
+// model_types differ, "inkling2_loop" here against "inkling2" for Small, so the
+// family field names the Mini while Small's own checkpoint reports its own type
+// through auto-discovery. Small also ships no temperature in its
+// generation_config.json, so the temperature below is the Mini's official value
+// carried across a shared template, not a Small vendor number.
 // An "Inkling" model from another generation is not covered and should not be: the map
 // below is this template's own.
 //
@@ -41,7 +47,7 @@
   "meta": {
     "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
     "verified": "2026-12-10",
-    "notes": "Inkling-2-Mini (inkling2_loop, looped MoE, multimodal, 1M context, Apache 2.0). chat_template_kwargs reasoning_effort maps none/minimal/low/medium/high/xhigh to 0.0-0.99; template default 0.9 = high. Only temperature 1.0 is official."
+    "notes": "Inkling-2-Mini (inkling2_loop, looped MoE, multimodal, 1M context, Apache 2.0) and Inkling-2-Small (inkling2, 594B/17B), which share this template byte for byte. chat_template_kwargs reasoning_effort maps none/minimal/low/medium/high/xhigh to 0.0-0.99; template default 0.9 = high. Only Mini's temperature 1.0 is official."
   },
   "config": {
     "displayName": "Inkling-2-Mini",

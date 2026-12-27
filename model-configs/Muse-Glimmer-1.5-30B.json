@@ -1,0 +1,90 @@
+// Muse Glimmer 1.5 30B (meta-models) - Model configuration
+// Source: https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B
+// Verified 2026-12-27 against the model card, GETTING_STARTED.md, config.json,
+// tokenizer_config.json, processor_config.json, generation_config.json and
+// chat_template.jinja.
+//
+// OPEN WEIGHTS, NO HOSTED ENDPOINT. Neither this card nor the 1.0 card names an
+// inference endpoint, so the card and the template are the whole authority for
+// this preset and nothing here comes from an API price list.
+//
+// model_type "muse_glimmer", a 30B causal model with its own perception
+// encoder. text_config max_position_embeddings is 1,048,576 and the card states
+// 1M+ context.
+//
+// VISION AND VIDEO ARE BOTH REAL: config.json carries image_token_id 200092 and
+// video_token_id 200091 with a muse_glimmer_vision tower, the repo ships
+// processor_config.json with image and video processors, the template renders
+// image and video content parts, and the card's modality row reads
+// "Input: text + image + video, Output: text". Audio is not supported.
+//
+// THE EFFORT VOCABULARY IS A CLOSED SET, AND THE TEMPLATE ENFORCES IT:
+//   low maps to 8, medium to 32, high to 256, xhigh to 512. Any other string
+//   fails the request outright with "Unsupported reasoning_effort ... Expected
+//   one of: low, medium, high, xhigh", which is why "none", "minimal" and "max"
+//   are absent from this preset rather than merely unadvertised. Sending one of
+//   those is not a quieter tier, it is a failed turn.
+//   Default is xhigh (template default, card agrees), so defaultMode is xhigh.
+//   The value travels top level as reasoning_effort; the template also accepts it
+//   as a chat-template kwarg, and the top-level route is what the card shows.
+//
+// THINKING CANNOT BE TURNED OFF. The template reads no enable_thinking, thinking,
+// clear_thinking or preserve_thinking switch; reasoning is a recipient channel
+// that is always available. There is therefore no "none" mode here.
+//
+// Sampling: temperature 1.0, top_p 0.95, top_k 64. The card's best-practices
+// block, GETTING_STARTED.md and generation_config.json all agree, so the values
+// below are the checkpoint's own.
+//
+// NOT TO BE MERGED WITH MUSE GLIMMER 1.0 (meta-models/Muse-Glimmer-30B): that
+// generation reads a different kwarg, "reasoning_strength", validates nothing,
+// defaults to high and runs a 131,072-token window. A 1.5-style request sent to
+// a 1.0 checkpoint is silently ignored there, so the two generations cannot
+// share one file.
+//
+// NOTE ON SUBSTRING MATCHING: the "-assistant" repositories carry a speculative
+// drafter, not a chat checkpoint, and outsell the canonical repo by downloads.
+// The pattern above matches them; a drafter is not something to chat with, so
+// point a model entry at the real weights.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Muse-Glimmer-1.5"],
+  "meta": {
+    "source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B",
+    "verified": "2026-12-27",
+    "notes": "muse_glimmer, open weights with no hosted endpoint. 1M context, image and video input. Effort is a closed set low, medium, high, xhigh (default xhigh) and the template fails any other value, so no none or max mode exists. Card sampling temp 1.0, top_p 0.95, top_k 64."
+  },
+  "config": {
+    "displayName": "Muse Glimmer 1.5 30B",
+    "family": "muse_glimmer",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 64
+    },
+    "modelModes": {
+      "xhigh": {
+        "reasoning_effort": "xhigh"
+      },
+      "high": {
+        "reasoning_effort": "high"
+      },
+      "medium": {
+        "reasoning_effort": "medium"
+      },
+      "low": {
+        "reasoning_effort": "low"
+      }
+    },
+    "defaultMode": "xhigh"
+  }
+}

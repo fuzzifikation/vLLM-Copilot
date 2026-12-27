@@ -1,0 +1,81 @@
+// Nemotron-Labs Dory 4B, first and second generation (NVIDIA) - Model configuration
+// Sources: https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16
+//          https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16
+// Verified 2026-12-27 against both cards, both config.json files, both
+// generation_config.json files and both chat_template.jinja files.
+//
+// ONE FILE FOR BOTH GENERATIONS because their thinking controls are identical:
+// both templates read "enable_thinking" (default true) and "medium_effort"
+// (default false), both declare 262,144 tokens and both are text-only with no
+// vision keys and no image tokens anywhere in config.json.
+//
+// NO FAMILY FIELD, AND WHY: Dory 1.0 is model_type "dory" and Dory 2.0 is
+// "dory2". One preset holds one family string, and inventing a blend of the two
+// would be a guess, so the field is omitted. Auto-Configure fills it from the
+// served checkpoint's own model_type; until then the picker estimates the family
+// from the org prefix, which is cosmetic only.
+//
+// THE LIGHTER RUNG IS A CHAT-TEMPLATE KEYWORD, NOT AN EFFORT STRING.
+// "medium_effort" makes the template append a prompt hint reading
+// "{reasoning effort: efficient}" to the last user message. There is no
+// "low_effort" in either Dory template, so there is no "low" mode here, and no
+// "reasoning_effort" string appears in either template either, so sending one
+// would be ignored by the template and mistaken by the user for a tier.
+//
+// Every mode restates "enable_thinking" because that keyword object replaces the
+// baseline wholesale instead of merging into it.
+//
+// THINKING OFF IS TEMPLATE-BACKED, AND THE 1.0 CARD DISAGREES WITH ITS OWN
+// TEMPLATE: the Dory 1.0 card states that reasoning is always on under the launch
+// flags it shows, while the template it ships reads "enable_thinking" and has a
+// non-thinking branch. The "none" mode below follows the template, because the
+// template is what renders the prompt. On a server that refuses the keyword, drop
+// the mode from your own model entry.
+//
+// Sampling: both cards recommend temperature 1.0 with top_p 0.95, and both
+// generation_config.json files ship that pair. The Dory 1.0 quickstart text shows
+// a lower temperature for its own example, which is why the checkpoint pair is
+// what this preset sends.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Nemotron-Labs-Dory"],
+  "meta": {
+    "source": "https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+    "verified": "2026-12-27",
+    "notes": "Dory 1.0 and 2.0, 4B text-only at 262,144 tokens, same thinking control in both templates. Rungs are enable_thinking plus the medium_effort keyword, and neither template has low_effort or an effort string. Family is omitted because the two generations are two model types. Checkpoint sampling temp 1.0, top_p 0.95."
+  },
+  "config": {
+    "displayName": "Nemotron-Labs Dory 4B",
+    "maxOutputTokens": [32768, 16384, 8192, 4096],
+    "capabilities": {
+      "toolCalling": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95
+    },
+    "modelModes": {
+      "high": {
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "medium": {
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "medium_effort": true
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

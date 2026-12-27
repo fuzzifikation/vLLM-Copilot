@@ -1,0 +1,66 @@
+// Nemotron-Labs Cascade-3 30B-A3B (NVIDIA) - Model configuration
+// Source: https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B
+// Verified 2026-12-27 against the card, config.json, generation_config.json and
+// chat_template.jinja.
+//
+// model_type "nemotron_h" (hybrid Mamba and attention), 1,048,576 tokens in
+// config.json, text-only: no vision keys and no image or video token ids, so
+// imageInput stays false.
+//
+// THINKING IS A SWITCH AND NOTHING MORE. This template reads "enable_thinking"
+// (default true) and "truncate_history_thinking", and it defines no effort knob of
+// any kind: no "medium_effort", no "low_effort", no "reasoning_effort". So "high"
+// and "none" are the whole ladder here, and any third rung would be a keyword the
+// template silently ignores while the picker pretends otherwise.
+//
+// "truncate_history_thinking" is left alone on purpose. The vendor's own serve
+// line sets it to false, which keeps earlier reasoning in the history, and that is
+// already what the template default gives an agent loop; restating it buys nothing.
+//
+// Sampling: generation_config.json ships no sampling values at all, only token
+// ids, so the pair below comes from the card. Its serve recipe overrides the
+// generation config with temperature 1.0, top_p 0.95 and top_k -1 (which means
+// off, so top_k is not sent), and its own coding-agent evaluation recipes use the
+// same temperature and top_p.
+//
+// The second pattern is not a quantization: the card tells clients to set the
+// model field to "nemotron-cascade-3", so a server started that way never carries
+// the repository name in the served id.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Nemotron-Labs-Cascade-3", "nemotron-cascade-3"],
+  "meta": {
+    "source": "https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+    "verified": "2026-12-27",
+    "notes": "nemotron_h hybrid, text-only, 1M context. enable_thinking is the whole control: this template defines no effort knob at all, so high and none are the only honest rungs. No sampling in generation_config.json; temp 1.0 and top_p 0.95 come from the card's own recipe."
+  },
+  "config": {
+    "displayName": "Nemotron-Labs Cascade-3 30B-A3B",
+    "family": "nemotron_h",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95
+    },
+    "modelModes": {
+      "high": {
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

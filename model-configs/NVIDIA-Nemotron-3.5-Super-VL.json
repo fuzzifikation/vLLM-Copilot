@@ -1,0 +1,84 @@
+// Nemotron-3.5 Super VL 120B-A12B (NVIDIA) - Model configuration
+// Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16
+// Verified 2026-12-27 against the card, config.json, generation_config.json and
+// chat_template.jinja.
+//
+// NOT THE SAME FILE AS "NVIDIA-Nemotron-3-Super.json", AND NOT MERGEABLE WITH IT.
+// This is model_type "nemotron_h_omni" (an omni stack whose llm_config is
+// "nemotron_h" and whose vision tower is "radio"), while the older 3 Super is
+// plain "nemotron_h" text-only. The thinking knobs differ in name: this template
+// reads "medium_effort", the 3 Super template reads "low_effort", and neither
+// template defines the other's knob, so a merged file would send a keyword one of
+// the two templates silently ignores.
+//
+// CONTEXT: llm_config max_position_embeddings is 1,048,576. The output ladder
+// heads at 65,536 rather than at the full window because NVIDIA publishes no
+// output cap for this checkpoint.
+//
+// VISION IS REAL: a radio vision tower with image and video token ids in
+// config.json, and the template renders both media types.
+//
+// THE RUNGS: "enable_thinking" defaults to true, and the lighter rung is the
+// "medium_effort" chat-template keyword, which the template turns into a prompt
+// hint on the last user message reading "{reasoning effort: efficient}". There is
+// no "low_effort" in this template, so there is no "low" mode here, and an effort
+// string is not what moves this model: it is a chat-template keyword, which is why
+// the modes below send chat_template_kwargs rather than reasoning_effort.
+//
+// Every mode restates "enable_thinking" because that keyword object replaces the
+// baseline wholesale rather than merging into it.
+//
+// THINKING OFF IS AVAILABLE IN THE TEMPLATE but this model is meant to be driven
+// with tools, and the Copilot harness always sends them, so "none" exists here for
+// Local users who want a direct answer and should not be reached from the Agent
+// Host by accident.
+//
+// Sampling: the card publishes a split recipe, temperature 1.0 with top_p 0.95 for
+// text and temperature 0.6 with top_p 0.95 for vision. A preset cannot branch on
+// the modality of a turn, and generation_config.json ships the text pair, so the
+// single pair below is the one the checkpoint itself carries.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["Nemotron-3.5-Super-VL"],
+  "meta": {
+    "source": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
+    "verified": "2026-12-27",
+    "notes": "nemotron_h_omni with a radio vision tower, 1M llm window, image and video input. Rungs are enable_thinking plus the medium_effort chat-template keyword; this template has no low_effort, unlike the text-only 3 Super. Checkpoint sampling temp 1.0, top_p 0.95."
+  },
+  "config": {
+    "displayName": "Nemotron-3.5 Super VL 120B-A12B",
+    "family": "nemotron_h_omni",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95
+    },
+    "modelModes": {
+      "high": {
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        }
+      },
+      "medium": {
+        "chat_template_kwargs": {
+          "enable_thinking": true,
+          "medium_effort": true
+        }
+      },
+      "none": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "defaultMode": "high"
+  }
+}

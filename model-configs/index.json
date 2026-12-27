@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-12-20",
+  "updated": "2026-12-27",
   "presets": [
     {
       "match": [
@@ -46,6 +46,12 @@
     },
     {
       "match": [
+        "GLM-5.4"
+      ],
+      "file": "GLM-5.4.json"
+    },
+    {
+      "match": [
         "gemma-4-31B",
         "gemma-4-26B-A4B",
         "gemma-4-E4B",
@@ -73,6 +79,14 @@
     },
     {
       "match": [
+        "Ling-3.3-flash",
+        "Ling-3.2-flash",
+        "Ling-3.2-air"
+      ],
+      "file": "InclusionAI-Ling-3.2-3.3.json"
+    },
+    {
+      "match": [
         "Kimi-K3.1-Pro"
       ],
       "file": "Kimi-K3.1-Pro.json"
@@ -97,6 +111,15 @@
     },
     {
       "match": [
+        "NemoChonk-Nano",
+        "NemoChonk-Flash",
+        "mistral-5-nano",
+        "mistral-5-flash"
+      ],
+      "file": "Mistral-5-Nano-Flash.json"
+    },
+    {
+      "match": [
         "Mistral-Large-4"
       ],
       "file": "Mistral-Large-4.json"
@@ -106,6 +129,12 @@
         "Mistral-Small-4"
       ],
       "file": "Mistral-Small-4.json"
+    },
+    {
+      "match": [
+        "Muse-Glimmer-1.5"
+      ],
+      "file": "Muse-Glimmer-1.5-30B.json"
     },
     {
       "match": [
@@ -136,6 +165,25 @@
         "Nemotron-3.5-Lightning"
       ],
       "file": "NVIDIA-Nemotron-3.5-Lightning.json"
+    },
+    {
+      "match": [
+        "Nemotron-3.5-Super-VL"
+      ],
+      "file": "NVIDIA-Nemotron-3.5-Super-VL.json"
+    },
+    {
+      "match": [
+        "Nemotron-Labs-Cascade-3",
+        "nemotron-cascade-3"
+      ],
+      "file": "NVIDIA-Nemotron-Labs-Cascade-3.json"
+    },
+    {
+      "match": [
+        "Nemotron-Labs-Dory"
+      ],
+      "file": "NVIDIA-Nemotron-Labs-Dory.json"
     },
     {
       "match": [
@@ -216,9 +264,22 @@
     },
     {
       "match": [
+        "Step-5-Preview"
+      ],
+      "file": "StepFun-Step-5-Preview.json"
+    },
+    {
+      "match": [
         "Hy3"
       ],
       "file": "Tencent-Hy3-config.json"
+    },
+    {
+      "match": [
+        "Hy4.1-flash",
+        "Hy4-flash"
+      ],
+      "file": "Tencent-Hy4-flash.json"
     },
     {
       "match": [

@@ -1,0 +1,93 @@
+// GLM-5.4 (Z.ai) - Model configuration
+// Source: https://huggingface.co/zai-org/GLM-5.4
+// Hosted model page: https://docs.z.ai/guides/llm/GLM-5.4
+// Verified 2026-12-27 against the model card, config.json,
+// generation_config.json, tokenizer_config.json and chat_template.jinja.
+//
+// model_type "glm_loop". 1,048,576-token context (text_config
+// max_position_embeddings, tokenizer model_max_length agrees); the hosted page
+// caps one response at 128K tokens, which is what the ladder below heads at.
+//
+// VISION IS REAL, THE HUGGING FACE TAG IS NOT: pipeline_tag still says
+// "text-generation", but config.json ships a full vision_config
+// ("glm_loop_vision") plus image_token_id and the video token ids, the repo
+// ships processor_config.json, and the chat template emits image and video
+// markers where the text-only GLM-5.3 template injects a "no multi-modal
+// input ability" reminder. imageInput is therefore true; the hosted page lists
+// image and video input too.
+//
+// NOTE: Substring matching means this preset also covers GLM-5.4-BF16,
+// GLM-5.4-FP8 and the third-party quantizations, all of which ship the same
+// template and the same generation_config. The user model entry keeps its
+// exact server model id.
+//
+// THINKING IS ALWAYS ON. The template has no "enable_thinking" anywhere and
+// the hosted thinking-mode page states that GLM-5.4 uses forced thinking that
+// cannot be disabled. This preset therefore ships NO "none" mode; the lowest
+// rung is "low", not off.
+//
+// Reasoning effort (template line 2 plus the hosted page):
+//   - "low" | "high" | "max", default "max". The template keeps the value only
+//     when it is exactly "low" or "high" and otherwise resolves to "max", so
+//     any other string silently thinks at max.
+//   - The effort travels top level as "reasoning_effort", exactly as the GLM-5.3
+//     presets already send it.
+//
+// "clear_thinking" is DELIBERATELY NOT SENT. The template defaults it to false,
+// which keeps earlier thinking blocks in the history - what an agent loop needs
+// to keep its own reasoning across tool calls. The GLM-5.3 pair sends true
+// because their cards ask for that in plain chat; here the vendor default is
+// the honest choice, and restating false would be dead config.
+//
+// Sampling: generation_config.json ships temperature 1.0 and top_p 0.95
+// (marked _from_model_config), and the hosted page recommends the same pair, so
+// the card itself carries no sampling section at all.
+//
+// Token budgets:
+//   - Context window: 1,048,576 tokens
+//   - maxOutputTokens ladder heads at 131,072 (the 128K hosted output cap).
+//     On smaller serve windows pick a shorter length in the Output Length
+//     dropdown; output plus input must fit the server's own window.
+//
+// Modes (thinking cannot be turned off, so "low" is the fast mode):
+//   - max:  default, deepest reasoning
+//   - high: balanced depth and latency
+//   - low:  least reasoning the model still performs
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["GLM-5.4"],
+  "meta": {
+    "source": "https://huggingface.co/zai-org/GLM-5.4",
+    "verified": "2026-12-27",
+    "notes": "glm_loop, natively multimodal (image + video) despite a stale text-only tag, 1M context. Thinking forced on: no off mode. Effort max/high/low via reasoning_effort; unknown values become max. clear_thinking left at the template default so history keeps its thinking."
+  },
+  "config": {
+    "displayName": "GLM-5.4",
+    "family": "glm_loop",
+    "maxOutputTokens": [131072, 65536, 32768, 16384],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 0.95
+    },
+    "modelModes": {
+      "max": {
+        "reasoning_effort": "max"
+      },
+      "high": {
+        "reasoning_effort": "high"
+      },
+      "low": {
+        "reasoning_effort": "low"
+      }
+    },
+    "defaultMode": "max"
+  }
+}

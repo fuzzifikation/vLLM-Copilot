@@ -1,0 +1,91 @@
+// Mistral 5 Nano and Mistral 5 Flash (Preview) - Model configuration
+// Sources: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
+//          https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview
+// Verified 2026-12-27 against both cards, both params.json files and the effort
+// allow-list carried inside each repo's tekken.json.
+//
+// WHY THE MATCH LIST LOOKS LIKE TWO PRODUCTS AND TWO CODENAMES: "Mistral 5 Nano"
+// and "Mistral 5 Flash" are the product names the cards print; "NemoChonk" is
+// the repository codename, and no repository is named Mistral-5-*, so a pattern
+// built from the product name alone would match nothing that ships. Both
+// spellings are listed because the id the server answers to is whatever path was
+// passed to it unless the operator renames the model.
+//
+// PREVIEW, AND IT SHOWS: both repositories are dated 2026-12-16 and the cards
+// still describe them as Preview, so the weights and the request contract can
+// both move. This preset states what today's files say.
+//
+// ONE FILE FOR BOTH SIZES: Nano (95.2B total, 6.7B active) and Flash (422.1B
+// total, 24.1B active) share the context window, the modality set, the effort
+// vocabulary and the sampling recipe. Size and parallelism are not client-side
+// facts.
+//
+// NO FAMILY FIELD, ON PURPOSE: these checkpoints ship params.json and
+// tekken.json and carry no model_type anywhere, so any family string here would
+// be invented. Auto-Configure leaves it unset; the picker then estimates the
+// family from the org prefix, which is cosmetic only. Same reasoning the Ornith
+// preset records for its architecture split.
+//
+// Context: 1,048,576 tokens, from max_position_embeddings in params.json and
+// from the "Context window 1M tokens" row on both cards. No max-output figure is
+// published by either, so the ladder below is a client-side choice for a 1M
+// window, not a vendor cap.
+//
+// VISION IS REAL: params.json carries a complete vision encoder block (image
+// token, image break and image end ids, 30 layers, patch 14) and both cards
+// list vision alongside language.
+//
+// Reasoning effort: the checkpoints themselves decide this one. Each repo's
+// tekken.json carries a model_settings_builder entry declaring reasoning_effort
+// as an enum of exactly "low", "high" and "max" with default "high". That is why
+// all three modes restate their effort explicitly instead of trusting a server
+// default, and why no "none" mode is offered: the enum's accepts_none flag means
+// a null value falls back to the default effort, not that thinking stops.
+//
+// NEVER SEND chat_template_kwargs FOR THIS MODEL. The tokenizer path these
+// checkpoints require rejects a chat template override outright, so a kwargs
+// block would fail the request rather than be ignored. The effort travels top
+// level, which is also how both cards send it.
+//
+// Sampling: both cards recommend temperature 1.0, top_p 1.0 and min_p 0.005, one
+// recipe for all three efforts. The vendor also warns that lower top_p values,
+// 0.95 for example, raise the chance of endless generations, so top_p stays at
+// 1.0 here rather than at the value most other presets in this folder use.
+//
+// To apply manually, merge "config" into an existing model entry.
+// Keep that entry's id, server and actual server model ID unchanged.
+
+{
+  "presetVersion": 1,
+  "match": ["NemoChonk-Nano", "NemoChonk-Flash", "mistral-5-nano", "mistral-5-flash"],
+  "meta": {
+    "source": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "verified": "2026-12-27",
+    "notes": "Mistral 5 Nano and Flash, Preview, repo codename NemoChonk. 1M context, vision. Effort low, high, max from the shipped tokenizer allow-list, default high, no off value. Card sampling temp 1.0, top_p 1.0, min_p 0.005. Chat template overrides are rejected by this tokenizer."
+  },
+  "config": {
+    "displayName": "Mistral 5 Nano / Flash (Preview)",
+    "maxOutputTokens": [65536, 32768, 16384, 8192],
+    "capabilities": {
+      "toolCalling": true,
+      "imageInput": true
+    },
+    "defaultParams": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "min_p": 0.005
+    },
+    "modelModes": {
+      "max": {
+        "reasoning_effort": "max"
+      },
+      "high": {
+        "reasoning_effort": "high"
+      },
+      "low": {
+        "reasoning_effort": "low"
+      }
+    },
+    "defaultMode": "high"
+  }
+}
