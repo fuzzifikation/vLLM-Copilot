@@ -41,7 +41,13 @@ Rules the bootstrap follows:
 
 Current VS Code versions synchronize the BYOK model bridge to a running Agent Host. If the extension started with no models and you add the first one while the Agents window is already open, reload that window or VS Code; it then reads the configured models through the normal activation path. A reload is the accepted fallback for this case (owner ruling 2026-12-23).
 
-![vLLM-Copilot models in the Agents window picker](images/Agents-Window.png)
+<div align="center">
+
+<a href="images/Agents-Window.png">
+<img src="images/Agents-Window.png" width="860" alt="The vLLM-Copilot provider tab in the Agents window model picker listing DeepSeek, MoonshotAI Kimi, and Qwen models, with Qwen3.8-Flash-Next selected and its Extra High · 410K chip visible">
+</a>
+
+</div>
 
 ## Which harness runs your chat
 

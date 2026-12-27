@@ -44,7 +44,13 @@ Copilot supplies the chat, tools, and agent loop. vLLM-Copilot adds your own mod
 
 A **model mode** is a named bundle of request parameters. Bundled modes cover reasoning levels, coding, and structured extraction; you can add modes with other parameters your backend accepts. **Output Length** is a separate model setting for models with a length menu, and a shorter output budget gives more of the context window back to the prompt. **Open in Agents** carries the same configured models and personalities into the Agents window.
 
-> **Screenshot placeholder, s4:** the model picker open on the **vLLM-Copilot** provider tab, with the selected model's chip in the chat input below. Save it as `docs/images/picker-agent-host.png`.
+<div align="center">
+
+<a href="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/picker-agent-host.png">
+<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/picker-agent-host.png" width="560" alt="The Copilot agent-host model picker open on the vLLM-Copilot provider tab, listing DeepSeek, MoonshotAI Kimi, and Qwen models, with the selected Qwen3.8-Flash-Next model chip reading Extra High · 410K in the chat input below">
+</a>
+
+</div>
 
 VS Code's agent host maps reasoning modes to its own effort labels. [Current VS Code limits](#known-issues) lists what the host changes; [Manual → Model Settings and the model picker][manual-picker] covers the controls.
 
@@ -54,7 +60,13 @@ The optional **DeepSeek Harness** is a second interface over the same server reg
 
 The harness brings its own agent loop. It can run subagents on models from configured providers, work with editor files, diffs, diagnostics, and the terminal, and load plugins you choose to install. Each session can have one persona that reaches every provider the harness can see. Its usage through vLLM-Copilot lands in the same Dashboard totals. It does not provide inline completions or the Agents window.
 
-> **Screenshot placeholder, s1:** the DeepSeek Harness open in an editor tab, with its left rail, a session header, and a short exchange answered by a configured model. Save it as `docs/images/harness-tab.png`.
+<div align="center">
+
+<a href="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/harness-tab.png">
+<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/harness-tab.png" width="760" alt="The DeepSeek Harness open in an editor tab beside the VLLM sidebar, with its own left rail, a session header, and a short product-related exchange answered by Qwen3.8-Flash-Next">
+</a>
+
+</div>
 
 Prerequisites, installation, extra providers, personas, and prompt recording: [Manual → DeepSeek Harness][manual-harness].
 
@@ -64,7 +76,13 @@ The **Dashboard** shows only the rows a backend reports. For vLLM that includes 
 
 **Model Settings** edits the per-model registry without hand-editing `settings.json`, including sampling, modes, token budgets, headers, capabilities, and personalities. The Dashboard also opens the read-only **Deep-Dive** webview for a vLLM server. [Manual → Observability and cost][manual-observability] covers the metrics and pricing rules.
 
-> **Screenshot placeholder, s3:** the VLLM sidebar Dashboard with a server expanded to its live metrics, a Last Request breakdown, and a priced model in Token Usage and Cost. Save it as `docs/images/Dashboard-sidebar.png`.
+<div align="center">
+
+<a href="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Dashboard-sidebar.png">
+<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Dashboard-sidebar.png" width="440" alt="The VLLM sidebar Dashboard with a gateway-backed server expanded to its version, model IDs, context window, KV cache, latency, throughput, speculative-decoding metrics, and token usage totals">
+</a>
+
+</div>
 
 ## Supported servers
 
@@ -83,7 +101,13 @@ Inference requests go from your editor to the server or provider you configured.
 
 Two extension actions need separate mention. Adding or auto-configuring a model sends the model id to HuggingFace and fetches preset files from this repository on GitHub. Inside a harness session, the separate `web_fetch` tool retrieves URLs chosen by the model; `web_search` sends nothing because this extension registers no search backend. Optional harness providers, plugins, and GitHub Copilot models in the harness use their own services and billing. [Manual → Teams and managed machines][manual-privacy] lists every data flow and setting.
 
-> **Screenshot placeholder, s7:** the Privacy section of the VLLM sidebar, showing the Editor Egress Flags status, prompt recording, session cleanup commands, and local data tools. Save it as `docs/images/Privacy-sidebar.png`.
+<div align="center">
+
+<a href="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Privacy-sidebar.png">
+<img src="https://github.com/fuzzifikation/vLLM-Copilot/raw/main/docs/images/Privacy-sidebar.png" width="520" alt="The Privacy section of the VLLM sidebar showing the Editor Egress Flags status, prompt recording off, cleanup commands for Copilot and harness sessions and debug logs, and the local data report">
+</a>
+
+</div>
 
 ## Known issues
 

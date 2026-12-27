@@ -64,9 +64,13 @@ Use Model Settings for guided editing, or ask Copilot through the bundled config
 
 **Model Settings** is a visual editor for the per-model registry, the second section of the **V** sidebar, under **Dashboard**. Server and model selectors reach unconfigured models too, **Auto-Configure** re-runs preset and HuggingFace discovery, and the sections cover General, Token Budget, Capabilities, Request Params, Transport, Model Modes and System Prompt. The parameter picker knows the parameter names and their types, so enum and boolean params arrive as dropdowns rather than as your memory of the vLLM docs.
 
-<!-- SHOT s2 (P1): images/Model-Settings.png, once captured.
-<img src="images/Model-Settings.png" width="620" alt="Model Settings with a model selected: the section list and two model modes expanded">
--->
+<div align="center">
+
+<a href="images/Model-Settings.png">
+<img src="images/Model-Settings.png" width="420" alt="Model Settings with the Known Parameters menu open over a model's configuration, with token-budget, capability, and request-parameter fields visible below">
+</a>
+
+</div>
 
 A **model mode** merges its parameters over the model defaults when you pick it, and [Model modes](#model-modes) owns the naming rules. Bundled presets carry `enable_thinking` toggles, temperature and `top_p` pairs for creative against precise output, and JSON schema enforcement for extraction. Anything else vLLM accepts works too, such as `bad_words`, `min_tokens`, stop-token control and `structured_outputs`.
 
@@ -111,11 +115,13 @@ The **V** sidebar is a native tree, not a webview: no extra ports, no browser. T
 - **Token Usage and Cost**: a model-first tree, one line per model carrying the price (`$11.51 today and $31.13 total`), expanding to **Today** and **Overall**. Sub-cent costs keep precision; OpenRouter models use their **actual reported cost** (`usage.cost`) rather than an estimate. **Reset Usage** is a right-click
 - **Status bar**: the last request's model glyph and speed, hover for cost, token split and timings, click to open the Dashboard
 
-<!-- SHOT s3 (P2): images/Dashboard-sidebar.png, once captured.
 <div align="center">
-<img src="images/Dashboard-sidebar.png" width="440" alt="The VLLM sidebar Dashboard with a server expanded to its live metrics, a Last Request breakdown, and a priced model in Token Usage and Cost">
+
+<a href="images/Dashboard-sidebar.png">
+<img src="images/Dashboard-sidebar.png" width="440" alt="The VLLM sidebar Dashboard with a gateway-backed server expanded to its version, model IDs, context window, KV cache, latency, throughput, speculative-decoding metrics, and token usage totals">
+</a>
+
 </div>
--->
 
 Right-click a **vLLM** server for the **Deep-Dive** webview: histogram breakdowns for TTFT, TPOT and token counts as hoverable bars, the cache configuration, and the raw metric dump. Deep-Dive is read-only and vLLM-only. It takes one fresh reading when opened or re-invoked, because a background poller against `/metrics` on a server you share with your colleagues is not free. It does not leave a poller running in the background. Non-vLLM backends do not expose `/metrics`, so they show client-measured throughput instead.
 
@@ -131,9 +137,11 @@ Copilot keeps taking controls away, and editors such as VSCodium ship no Copilot
 4. **First Steps.** The onboarding page is described under [First Steps page](#first-steps-page).
 
 <div align="center">
-<!-- SHOT s6 (P3): images/first-steps.png, scrolled to "What leaves your machine".
-<img src="images/first-steps.png" width="620" alt="The harness First Steps page showing the section that states what leaves the machine">
--->
+
+<a href="images/first-steps.png">
+<img src="images/first-steps.png" width="680" alt="The DeepSeek Harness First Steps page open beside the VLLM sidebar, scrolled to the section headed What leaves your machine">
+</a>
+
 </div>
 
 **No Copilot needed.** In VSCodium from Open VSX, the same four steps give you a complete agent on your own servers.
@@ -298,9 +306,11 @@ Those eight doors and the telemetry line are VS Code's own settings, and the **P
 The **Privacy** section sits at the bottom of the **V** sidebar, collapsed by default. It shows live status for the VS Code and Copilot egress flags, debug file logging, and `.vllm/` prompt recording including whether a `.gitignore` covers it. From there you launch **Clean Copilot Sessions…**, **Clean Harness Sessions…** when the harness is installed, and **Clear Debug Log Files**, or open the on-demand **Where My Data Lives…** report that lists every storage path and size on the machine, sibling editor installs and `~/.dsh` included.
 
 <div align="center">
-<!-- SHOT s7 (P2): images/Privacy-sidebar.png, the section expanded.
-<img src="images/Privacy-sidebar.png" width="460" alt="The Privacy section of the VLLM sidebar showing the Editor Egress Flags status, prompt recording, session cleanup commands, and local data tools">
--->
+
+<a href="images/Privacy-sidebar.png">
+<img src="images/Privacy-sidebar.png" width="520" alt="The Privacy section of the VLLM sidebar showing the Editor Egress Flags status, prompt recording off, cleanup commands for Copilot and harness sessions and debug logs, and the local data report">
+</a>
+
 </div>
 
 **Clean Copilot Sessions** (`Ctrl+Shift+P` → Utilities) is a security cleanup, not a disk cleaner. Pick workspaces; it removes their session history and reports anything it cannot finish: the session lists in each workspace's `state.vscdb` plus `chatSessions/`, `chatEditingSessions/`, `transcripts/`, `debug-logs/` and `chat-session-resources/`; the workspace's rows in Copilot's session catalog, which is where **the actual prompts and replies** live, together with the full-text index over them. The database is then compacted so deleted text leaves the freed pages and the WAL, or the report says physical cleanup is still needed. Restart VS Code afterwards.
