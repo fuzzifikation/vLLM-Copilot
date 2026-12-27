@@ -83,9 +83,12 @@ export const ALLOWED_HOSTS = new Set([
   'opensource.org', 'sourceforge.net', 'sodipodi.sourceforge.net', 'inkscape.org', 'www.inkscape.org',
   'w3.org', 'www.w3.org', 'purl.org', 'creativecommons.org', 'bevry.me', 'feross.org', 'hovlandsdal.com',
   'github.blog', 'git-scm.com', 'npm.foundation', 'dependency-cruiser.com', 'vitest.dev', 'v8.dev',
-  // fixture and vendor sites named by presets, docs and generated metadata
+  // fixture and vendor sites named by presets, docs and generated metadata: the
+  // `funding` arrays npm writes into package-lock.json for third-party packages,
+  // so no service this extension contacts and no site its docs recommend.
+  // `liberapay.com` arrived with `underscore` 1.13.9 on the 2026-12-27 lock refresh.
   'poolside.ai', 'qwen.ai', 'golang.org', 'json-schema.org', 'vscode.dev', 'opencollective.com',
-  'paulmillr.com', 'tidelift.com', 'patreon.com',
+  'paulmillr.com', 'tidelift.com', 'patreon.com', 'liberapay.com',
   // fixture domains that read like infrastructure and must stay pinned here
   'example-corp.com', 'ghe.com', 'proxy.corp', 'evil.com', 'myserver.com', 'promptendpoint.name',
   // third-party infrastructure that docs name as other people's systems: the harness
