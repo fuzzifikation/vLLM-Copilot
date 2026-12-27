@@ -201,13 +201,23 @@ class ServerTreeItem extends vscode.TreeItem {
     // entry's credential; several OR entries can carry separate auths/funds).
     const isOpenRouterRelay = serverType === 'openrouter';
     // No "degraded" label — every backend is a first-class dashboard citizen.
-    this.description = metrics.online
-      ? (isOpenRouterRelay
-          ? openRouterFundsLabel(metrics.account, metrics.credits) + staleSuffix
-          : requestBadge
-            ? staleNote
-            : (isVllm ? 'idle' : 'Online') + staleSuffix)
-      : loading ? 'Loading' : 'Offline';
+    // A gateway card's routing provenance matters more than the status text:
+    // the dot already shows reachability, while `idle` and `Online` only repeat
+    // what that dot means. Use the description slot for the gateway name so it
+    // renders less prominently than the backend name; retain Loading/Offline
+    // and the stale warning where the dot alone can mislead.
+    const viaGateway = gatewayBackend && gatewayVia ? `via ${gatewayVia.name}` : '';
+    this.description = viaGateway
+      ? metrics.online
+        ? stale ? `${viaGateway} · ${staleNote}` : viaGateway
+        : loading ? `${viaGateway} · Loading` : `${viaGateway} · Offline`
+      : metrics.online
+        ? (isOpenRouterRelay
+            ? openRouterFundsLabel(metrics.account, metrics.credits) + staleSuffix
+            : requestBadge
+              ? staleNote
+              : (isVllm ? 'idle' : 'Online') + staleSuffix)
+        : loading ? 'Loading' : 'Offline';
     const modelsLine = isOpenRouterRelay ? '' : `\n*${metrics.models.join(', ') || 'no models'}*`;
     const contextLine = isOpenRouterRelay || metrics.maxModelLen == null
       ? ''
@@ -889,6 +899,7 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
               // deployment with suffixed mode twins gets its window from the
               // runtime path, same as before this feature existed.
               const gatewayFallbacks = fallbacksByEntry.get(entry.id) ?? {};
+              const gatewayName = entry.displayName?.trim() || entry.id;
               for (const v of cardsFor(entry.id, topologies)) {
                 const virtualId = `${entry.id}:${v.backendId}`;
                 const vEngine = getMetricsEngine(
@@ -909,13 +920,13 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
                   serverId: virtualId,
                   url: normalizeServerUrl(v.serverUrl),
                   serverType: v.serverType,
-                  serverDisplayName: `${v.name} (via ${entry.displayName?.trim() || entry.id})`,
+                  serverDisplayName: v.name,
                   metrics: vEngine.getCachedAggregated() ?? emptyMetrics('Loading…'),
                   dispose: vSub.dispose,
                   gatewayBackend: true,
                   gatewayHeaders: entry.requestHeaders ?? {},
                   gatewayVia: {
-                    name: entry.displayName?.trim() || entry.id,
+                    name: gatewayName,
                     url: normalizeServerUrl(entry.serverUrl),
                     // The gateway's own version rides the card row; refreshed
                     // once per pass below, shown only while it answers with one.
@@ -1122,7 +1133,9 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<vscode.Tre
                 serverUrl: sub.url,
                 requestHeaders: sub.gatewayHeaders ?? {},
                 serverType: sub.serverType ?? 'vllm',
-                displayName: sub.serverDisplayName,
+                displayName: sub.gatewayVia
+                  ? `${sub.serverDisplayName ?? shortUrl(sub.url)} (via ${sub.gatewayVia.name})`
+                  : sub.serverDisplayName,
               }
             : undefined,
           sub.gatewayVia,
