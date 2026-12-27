@@ -2,10 +2,11 @@
 
 ## v1.50.0
 
-The DeepSeek Harness integration is finished. The harness now takes its agent presets fresh from the runtime it is installed against instead of carrying an old copy forward, keeps its own tool and instruction mounts without freezing what upstream ships, and leaves choices made inside the harness UI alone. Around that: harness web search read results pages that are not ours to read, and that is gone, the harness now sends no search query to anyone, and search becomes something you turn on by choosing a provider. A new **First Steps** page is where a new user learns how the harness works, what leaves the machine, and how to add a plugin.
+The DeepSeek Harness integration is finished and out of beta. The harness now takes its agent presets fresh from the runtime it is installed against instead of carrying an old copy forward, keeps its own tool and instruction mounts without freezing what upstream ships, and leaves choices made inside the harness UI alone. Around that: harness web search read results pages that are not ours to read, and that is gone, the harness now sends no search query to anyone, and search becomes something you turn on by choosing a provider. A new **First Steps** page is where a new user learns how the harness works, what leaves the machine, and how to add a plugin.
 
 ### Added
 
+- **A New Year thank-you page greets users arriving on 1.50.0.** It appears once and links to an anonymous questionnaire about how people use the extension. A newer installation never replays an older release page.
 - **First Steps**, the harness onboarding page, opens once after a first harness install. The **First Steps** sidebar row and **DeepSeek Harness: Show Harness First Steps** reopen it, and the `web_search` answer now points the model at that page.
 - **`VLLMC_WEB_SEARCH=hide`** keeps `web_search` away from the model entirely instead of answering it with instructions. It is read from the editor's own launch environment when the harness spawns, so a harness restart reuses the value it inherits and changing it needs a new editor launch. `guide` stays the default.
 

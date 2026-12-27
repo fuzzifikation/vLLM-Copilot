@@ -131,21 +131,15 @@ export async function ensureAgentHostModelsEnabled(): Promise<void> {
 }
 
 /**
- * Show the packaged guide once per PAGE revision, including first installs.
- *
- * UNHOOKED at activation since 1.40.12, by owner decision (see the note in
- * `src/extension.ts`), so a rent census reports this export as test-only
- * while the page stays shipped and stamped. Putting the one call back in
- * `activate()` is all it takes to resume; nothing here needs changing.
+ * Show the packaged guide once on the release it belongs to, including first
+ * installs.
  *
  * The marker key comes from the `<!-- updatePage: X.Y.Z -->` stamp at the top of
  * `resources/update.md`, which names the release that page belongs to, not from
- * `package.json`. A page's news says "what shipped in X", so re-showing it after
- * a patch bump that changed nothing on the page would announce stale news as
- * what's new; rewriting the page is what brings it back, exactly once. Stamping
- * the page with the release it ships in reuses that release's existing marker,
- * so anyone who already saw it stays quiet through every later patch. A page
- * with no stamp falls back to the old per-version behavior.
+ * `package.json`. The running extension must be that exact release: a user who
+ * already has it or a newer one never receives an older page after skipping a
+ * version. The flag then keeps it to once per page revision. A page with no
+ * stamp keeps the old per-version behavior.
  *
  * Commit the marker only after the preview command succeeds, so a window that
  * failed to open the page retries on the next start.
@@ -157,6 +151,7 @@ export async function maybeShowUpdatePage(context: vscode.ExtensionContext): Pro
   // that does not start with a digit is not a stamp.
   const stamp = /<!--\s*updatePage:\s*([0-9][\w.+-]*)/.exec(text)?.[1]
     ?? context.extension.packageJSON.version;
+  if (stamp !== context.extension.packageJSON.version) return;
   const flag = `vllmCopilot.updatePage.${stamp}`;
   if (context.globalState.get<boolean>(flag) === true) return;
   await vscode.commands.executeCommand('markdown.showPreview', uri, undefined, { locked: true });

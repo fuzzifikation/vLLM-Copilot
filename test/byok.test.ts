@@ -143,11 +143,12 @@ describe('startup update page', () => {
   beforeEach(() => {
     const extensionUri = vscode.Uri.file('extension');
     flags = new Map();
+    const version = (JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
     context = {
       extensionUri,
       extension: {
         id: 'System-Sciences.vllm-copilot', extensionUri,
-        extensionKind: vscode.ExtensionKind.Workspace, packageJSON: { version: '1.38.0' },
+        extensionKind: vscode.ExtensionKind.Workspace, packageJSON: { version },
       },
       globalState: {
         get<T>(key: string): T | undefined { return flags.get(key) as T | undefined; },
@@ -180,7 +181,10 @@ describe('startup update page', () => {
     const text = readFileSync(join(import.meta.dirname, '..', 'resources', 'update.md'), 'utf8');
     const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
     expect(text.startsWith(`<!-- updatePage: ${pkg.version} -->`)).toBe(true);
-    expect(text).toContain(`This notice comes from the **vLLM-Copilot** extension, version **${pkg.version}**`);
+    const notice = text.split(/\n\s*\n/).find(paragraph => paragraph.startsWith('This notice comes from'));
+    expect(notice).toBeDefined();
+    expect(notice).toContain('**vLLM-Copilot**');
+    expect(notice).toContain(`**${pkg.version}**`);
   });
 
   it('opens the packaged Markdown on a fresh install and does not repeat for that page revision', async () => {
@@ -199,16 +203,24 @@ describe('startup update page', () => {
   it('stays quiet across a version bump and returns when the page itself changes', async () => {
     flags.set('vllmCopilot.newPickerNotice.v1', 'seen');
     await run();
-    context.extension.packageJSON.version = '1.38.1';
+    context.extension.packageJSON.version = '1.50.1';
     await run();
     expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(1);
-    // A rewritten page is news again, and news again exactly once.
+    // A page for the new release is news again, and news again exactly once.
     vi.mocked(vscode.workspace.fs.readFile).mockResolvedValueOnce(
-      new TextEncoder().encode('<!-- updatePage: 9.9.9 -->\n\n# news'));
+      new TextEncoder().encode('<!-- updatePage: 1.50.1 -->\n\n# news'));
     await run();
     expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
     await run();
     expect(vscode.commands.executeCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replay an older page on a newer installed extension', async () => {
+    context.extension.packageJSON.version = '1.51.0';
+    await run();
+    await run();
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+    expect(flags.has('vllmCopilot.updatePage.1.50.0')).toBe(false);
   });
 
   it.each(['read', 'preview'])('retries a failed %s without recording the page as shown', async stage => {

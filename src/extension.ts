@@ -8,6 +8,7 @@ import {
   registerConfigureUtilityModelCommand,
   ensureByokUtilityDefault,
   ensureAgentHostModelsEnabled,
+  maybeShowUpdatePage,
 } from './vscode/commands/byok.js';
 import { setSessionManagerOutput } from './vscode/copilot/sessionManager.js';
 import { syncBundledPersonalities, migratePersonalityPathRefs } from './vscode/state/personalityStore.js';
@@ -292,12 +293,11 @@ export async function activate(context: vscode.ExtensionContext) {
       outputChannel.appendLine(`[WARN] Output length migration offer failed: ${err}`);
     });
 
-    // The update page is shipped but unhooked, by owner decision 2026-12-23:
-    // this release announces itself in the changelog alone. To bring the page
-    // back, call maybeShowUpdatePage(context) here as before (import included)
-    // and send its rejection to the Output channel; the function reads its own
-    // stamp from the page, so the release that re-hooks it is the release whose
-    // page opens, once per user.
+    // Show the packaged release note once to users arriving on the release
+    // named by its stamp. Newer extensions never replay an older page.
+    maybeShowUpdatePage(context).catch(err => {
+      outputChannel.appendLine(`[WARN] Update page failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     // Expose the model-entry schema to Copilot Chat as an on-demand LM tool so
     // the user's AI can build valid vllm-copilot.models entries (server, params,

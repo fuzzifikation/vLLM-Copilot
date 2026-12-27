@@ -28,7 +28,7 @@ The extension itself has no subscription, no central service, and no telemetry f
 
 **GitHub Copilot.** In VS Code, open Copilot Chat and sign in if prompted. Click the model picker chip in the chat input, select the **vLLM-Copilot** provider tab, and choose your model. Copilot's own plan and billing rules apply.
 
-**DeepSeek Harness (beta).** This path needs no Copilot sign-in. Put Node.js, npm, and pnpm on `PATH`, and open a workspace folder. In the vLLM sidebar, click **Install DeepSeek Harness…**, then **Open Harness** or the **DSH** status-bar pill. The extension never installs Node.js, npm, or pnpm for you.
+**DeepSeek Harness.** This path needs no Copilot sign-in. Put Node.js, npm, and pnpm on `PATH`, and open a workspace folder. In the vLLM sidebar, click **Install DeepSeek Harness…**, then **Open Harness** or the **DSH** status-bar pill. The extension never installs Node.js, npm, or pnpm for you.
 
 **Using OpenRouter?** In step 3, enter `https://openrouter.ai` and your key from [openrouter.ai/keys](https://openrouter.ai/keys), then pick a model from the live catalog. Pasting a model page URL such as `https://openrouter.ai/poolside/laguna-s-2.1:free` takes you straight to that model; the `:free` suffix stays on the free route. See the [OpenRouter guide][openrouter].
 
@@ -56,7 +56,7 @@ VS Code's agent host maps reasoning modes to its own effort labels. [Current VS 
 
 ### DeepSeek Harness
 
-The optional **DeepSeek Harness** is a second interface over the same server registry, modes, headers, and token budgets. It runs as a chromeless tab inside the editor. It is built on upstream `@deepseek-ai/dsh` and is in beta.
+The optional **DeepSeek Harness** is a second interface over the same server registry, modes, headers, and token budgets. It runs as a chromeless tab inside the editor. It is built on upstream `@deepseek-ai/dsh` and is out of beta.
 
 The harness brings its own agent loop. It can run subagents on models from configured providers, work with editor files, diffs, diagnostics, and the terminal, and load plugins you choose to install. Each session can have one persona that reaches every provider the harness can see. Its usage through vLLM-Copilot lands in the same Dashboard totals. It does not provide inline completions or the Agents window.
 
