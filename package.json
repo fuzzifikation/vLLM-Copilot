@@ -90,7 +90,7 @@
           "id": "vllm-copilot.serverSettings",
           "type": "webview",
           "name": "⚙ Model Settings",
-          "icon": "$(settings-gear)"
+          "icon": "$(copilot)"
         },
         {
           "id": "vllm-copilot.harness",
